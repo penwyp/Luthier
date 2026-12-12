@@ -1,0 +1,87 @@
+import Foundation
+import KeyboardKit
+import Testing
+
+struct TemplateTests {
+    @Test func bundledLayoutsAndMatches() throws {
+        let templates = try isolatedRegistry().load().templates
+        #expect(templates.map(\.id) == [
+            "asus.rog.azoth-extreme-se.ansi", "asus.rog.azoth-extreme.ansi", "generic.mac.ansi", "sim.generic-60",
+        ])
+        #expect(templates.map { $0.layout.keys.count } == [81, 81, 73, 61])
+        for template in templates { try TemplateValidator.validate(template) }
+
+        let se = templates[0]
+        #expect(se.layout.keys.filter { $0.y == 0 }.map(\.ledId) == [0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96])
+        #expect(se.layout.keys.filter { $0.y == 5 }.map(\.ledId) == [5, 13, 21, 53, 85, 93, 101, 109, 117, 125])
+        #expect(se.layout.keys.first(where: { $0.id == "KeyA" })?.fwCode == 31)
+        #expect(se.layout.keys.first(where: { $0.id == "KeyA" })?.macKeyCode == 0)
+        #expect(se.layout.oledRect == RectU(x: 13.75, y: 0, w: 2.25, h: 1))
+        #expect(se.matches.map(\.pid) == [0x1cef, 0x1ace])
+        #expect(se.matches[1].pairedPid == 0x1cf1)
+        #expect(se.matches[0].endpoints.map(\.reportId) == [nil, 3])
+        #expect(se.matches[1].endpoints.map(\.reportId) == [1, 2, 4])
+        #expect(templates[1].layout == se.layout)
+        #expect(templates[1].matches[0].pid == 0x1b3f)
+        #expect(templates[1].matches[1].pairedPid == 0x1b42)
+        #expect(templates[3].oled == nil)
+        #expect(templates[3].layout.knob == nil)
+    }
+
+    @Test func rejectsInvalidKeysAndMatches() throws {
+        let original = try #require(try isolatedRegistry().load().templates.first)
+        var template = original
+        template.layout.keys[1].id = template.layout.keys[0].id
+        #expect(throws: TemplateError.self) { try TemplateValidator.validate(template) }
+        template = original
+        template.layout.keys[1].ledId = template.layout.keys[0].ledId
+        #expect(throws: TemplateError.self) { try TemplateValidator.validate(template) }
+        template = original
+        template.layout.keys[1].x = template.layout.keys[0].x
+        #expect(throws: TemplateError.self) { try TemplateValidator.validate(template) }
+        template = original
+        template.layout.keys[1].w = 0
+        #expect(throws: TemplateError.self) { try TemplateValidator.validate(template) }
+        template = original
+        template.matches[1].pairedPid = nil
+        #expect(throws: TemplateError.self) { try TemplateValidator.validate(template) }
+        template = original
+        template.matches[0].endpoints[0].reportId = 0
+        #expect(throws: TemplateError.self) { try TemplateValidator.validate(template) }
+
+        let data = try JSONEncoder().encode(original)
+        var json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var layout = try #require(json["layout"] as? [String: Any])
+        var keys = try #require(layout["keys"] as? [[String: Any]])
+        keys[0]["ledId"] = 256
+        layout["keys"] = keys
+        json["layout"] = layout
+        let invalid = try JSONSerialization.data(withJSONObject: json)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(KeyboardTemplate.self, from: invalid) }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func watchesOverrideChangesAndFallsBackOnRemoval() async throws {
+        let registry = isolatedRegistry()
+        let directory = registry.overrideDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("override.json")
+        var updates = registry.updates(every: .milliseconds(50)).makeAsyncIterator()
+        let initial = try #require(try await updates.next())
+        var override = try #require(initial.templates.first)
+        override.model = "Test override"
+        try JSONEncoder().encode(override).write(to: url, options: .atomic)
+        let changed = try #require(try await updates.next())
+        #expect(changed.templates.first?.model == "Test override")
+        try Data("{}".utf8).write(to: url, options: .atomic)
+        let invalid = try #require(try await updates.next())
+        #expect(invalid.issues.count == 1)
+        #expect(invalid.templates == initial.templates)
+        try FileManager.default.removeItem(at: url)
+        #expect(try await updates.next() == initial)
+    }
+
+    private func isolatedRegistry() -> TemplateRegistry {
+        TemplateRegistry(overrideDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    }
+}

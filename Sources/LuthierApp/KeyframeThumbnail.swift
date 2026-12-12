@@ -1,0 +1,150 @@
+import AppKit
+import KeyboardKit
+import LightingEngine
+import SwiftUI
+
+enum FillScope: String, CaseIterable {
+    case row = "整行", group = "区域", all = "全键盘"
+
+    func includes(_ candidate: KeyDescriptor, from source: KeyDescriptor) -> Bool {
+        switch self {
+        case .row: abs(candidate.y - source.y) < 0.01
+        case .group: source.group.map { candidate.group == $0 } ?? (candidate.id == source.id)
+        case .all: true
+        }
+    }
+}
+
+enum FramePattern {
+    // Pair opposite rows by nearest key centre. Unpaired keys retain their color,
+    // so mirroring twice also restores staggered and unequal rows.
+    static func mirror(_ colors: [String: RGB], layout: KeyboardLayout, horizontal: Bool) -> [String: RGB] {
+        let rows = Dictionary(grouping: layout.keys, by: \.y).sorted { $0.key < $1.key }
+            .map { $0.value.sorted { $0.x < $1.x } }
+        var result = colors
+        func swapColors(_ a: KeyDescriptor, _ b: KeyDescriptor) {
+            result[a.id] = colors[b.id]
+            result[b.id] = colors[a.id]
+        }
+        if horizontal {
+            for row in rows {
+                for (a, b) in zip(row.prefix(row.count / 2), row.reversed()) { swapColors(a, b) }
+            }
+        } else {
+            func distance(_ a: KeyDescriptor, _ b: KeyDescriptor) -> Double {
+                abs(a.x + a.w / 2 - b.x - b.w / 2)
+            }
+            for (top, bottom) in zip(rows.prefix(rows.count / 2), rows.reversed()) {
+                var free = bottom
+                for key in top {
+                    guard let i = free.indices.min(by: { distance(key, free[$0]) < distance(key, free[$1]) }) else { break }
+                    swapColors(key, free.remove(at: i))
+                }
+            }
+        }
+        return result
+    }
+
+    static func transition(from first: Keyframe, to next: Keyframe) -> Keyframe {
+        let pair = KeyframeClip(name: "", templateID: "", frames: [first, next], interpolate: true)
+        let keys = Set(first.colors.keys).union(next.colors.keys)
+        return Keyframe(holdMs: first.holdMs, colors: pair.sample(at: Double(first.durationMs) / 2, keys: Array(keys)))
+    }
+}
+
+struct KeyframeThumbnail: View, Equatable {
+    let layout: KeyboardLayout
+    let colors: [String: RGB]
+
+    var body: some View {
+        Canvas { context, size in
+            let scale = min(size.width / layout.width, size.height / layout.height)
+            context.translateBy(x: (size.width - layout.width * scale) / 2, y: (size.height - layout.height * scale) / 2)
+            for key in layout.keys {
+                let rect = CGRect(x: key.x * scale, y: key.y * scale, width: key.w * scale, height: key.h * scale)
+                let rgb = colors[key.id] ?? RGB(0, 0, 0)
+                let color = rgb == RGB(0, 0, 0) ? Color(white: 0.19) : Color(rgb: rgb)
+                context.fill(Path(roundedRect: rect.insetBy(dx: 0.4, dy: 0.4), cornerRadius: 0.8), with: .color(color))
+            }
+        }
+        .frame(width: 104, height: 40)
+        .background(Color(white: 0.055), in: .rect(cornerRadius: 5))
+    }
+}
+
+struct FrameDurationButton: View {
+    let frame: Keyframe
+    let link: DeviceLink?
+    let apply: (Int, Bool) -> Void
+    @State private var presented = false
+    @State private var input = ""
+    @State private var all = false
+
+    var body: some View {
+        Button("\(frame.holdMs) ms") {
+            input = String(frame.holdMs)
+            all = false
+            presented = true
+        }
+        .buttonStyle(.link)
+        .popover(isPresented: $presented) {
+            VStack(alignment: .leading, spacing: 12) {
+                StudioSectionTitle(title: "帧停留时长", icon: "timer")
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
+                    ForEach([50, 100, 120, 200, 300, 500, 1000], id: \.self) { value in
+                        StudioChip(title: String(value), selected: Int(input) == value) { input = String(value) }
+                    }
+                }
+                HStack {
+                    TextField("10–10000", text: $input).textFieldStyle(.roundedBorder)
+                    Text("ms")
+                }
+                if let link, let ms = Int(input) {
+                    let interval = Int(ceil(1000 / Double(LightingScheduler.frameRate(for: link))))
+                    if ms < interval {
+                        Text("当前连接约每 \(interval) ms 刷新一次，部分帧可能跳过。").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle("应用到全部帧", isOn: $all)
+                HStack {
+                    Spacer()
+                    Button("应用") {
+                        if let ms = Int(input) { apply(ms, all) }
+                        presented = false
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!(10...10_000).contains(Int(input) ?? 0))
+                }
+            }.frame(width: 260).padding()
+        }
+    }
+}
+
+// Handle only events in the attached window. Text editors keep native undo and navigation.
+struct WindowKeyMonitor: NSViewRepresentable {
+    let handle: (NSEvent) -> Bool
+
+    final class Host: NSView {
+        var handle: ((NSEvent) -> Bool)?
+        var monitor: Any?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, window.isKeyWindow, event.window === window,
+                      !(window.firstResponder is NSText), self.handle?(event) == true else { return event }
+                return nil
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+    }
+
+    func makeNSView(context: Context) -> Host { Host() }
+    func updateNSView(_ view: Host, context: Context) { view.handle = handle }
+    static func dismantleNSView(_ view: Host, coordinator: ()) { view.stop() }
+}

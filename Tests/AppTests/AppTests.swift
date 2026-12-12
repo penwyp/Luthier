@@ -1,0 +1,313 @@
+import AppKit
+import DriverSimulated
+import KeyboardKit
+import LightingEngine
+import MacRemap
+import OledStudio
+import Testing
+@testable import LuthierApp
+
+@MainActor
+struct KeymapWorkspaceTests {
+    @Test func escapeShortcutsUsePhysicalHIDUsagesAndKeepTheirOrder() throws {
+        let templates = try TemplateRegistry(overrideDirectory: FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)).load().templates
+        let full = try #require(templates.first { $0.capabilities.firmwareKeymap && $0.layout.keys.contains { $0.hidUsage == 0x4c } })
+        let compact = try #require(templates.first { $0.formFactor == "61-key ANSI" })
+        let shortcuts = KeymapWorkspace.escapeShortcuts(in: full.layout)
+        #expect(shortcuts.map(\.title) == ["Del → Esc", "Backspace → Esc"])
+        #expect(shortcuts.map(\.source.hidUsage) == [0x4c, 0x2a])
+        #expect(shortcuts.map(\.source.macKeyCode) == [117, 51])
+        #expect(shortcuts.first?.source.fwCode == 76)
+        #expect(shortcuts.allSatisfy { $0.target.hidUsage == 0x29 })
+        #expect(KeymapWorkspace.escapeShortcuts(in: compact.layout).map(\.title) == ["Backspace → Esc"])
+
+        let delete = try #require(shortcuts.first?.source)
+        #expect(FirmwareMapping(keyID: delete.id, layer: .base, action: 0).action == .disabled)
+        #expect(FirmwareMapping(keyID: delete.id, layer: .fn, action: 0).action == .restoreDefault)
+    }
+
+    @Test func functionRowUsesLegendsForAllActiveDefaultActions() {
+        let codes: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
+        let legends = codes.map { RuleEvaluator.functionRow[$0].flatMap(KeymapWorkspace.functionRowLegend) }
+        #expect(legends == ["☀−", "☀+", "⊞", "🔍", nil, nil, "⏮", "⏯", "⏭", "🔇", "🔉", "🔊"])
+    }
+
+    @Test func knobPickerKeepsZeroAsAPresetAndParsesCustomHex() {
+        #expect(KnobOptions().knobPresets.map(\.code) ==
+            [0xBB, 0xBC, 0xB8, 0xB7, 0xB4, 0xB5, 0x1E8, 0x1E9, 0x1F2, 0xBD, 0xBE, 0xC7, 0xC8, 0])
+        #expect(KnobOptions().knobModes.count == 8)
+        #expect(KeymapWorkspace.parseKnobAction(" 0X01e8 ") == 0x01e8)
+        #expect(KeymapWorkspace.parseKnobAction("0000") == 0)
+        for invalid in ["", "0x", "+1", "10000", "00GG"] {
+            #expect(KeymapWorkspace.parseKnobAction(invalid) == nil)
+        }
+    }
+}
+
+@MainActor
+struct StudioModelTests {
+    @Test func shutdownWaitsForAnActiveLeaseToReturn() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = KeyframeClipStore(url: directory.appendingPathComponent("clips.json"))
+        let (studio, simulator) = try demoStudio(StudioModel(workspaceNotifications: NotificationCenter(), clipStore: store))
+        studio.startLighting(.init(mode: .paint, primary: RGB(0, 0, 0), secondary: RGB(0, 0, 0), speed: 1))
+        try await wait { studio.directState == .running && !studio.busy }
+
+        await studio.prepareToQuit()
+
+        #expect(studio.directState == .stopped)
+        #expect(await simulator.snapshot().status.directLighting == false)
+        #expect(!studio.canWriteHardware)
+    }
+
+    @Test func colorPreviewCoalescesChangesAndOnlyWritesRAM() async throws {
+        let (studio, simulator) = try demoStudio()
+        let first = LightingEffect(kind: .static, color: RGB(10, 0, 0))
+        let latest = LightingEffect(kind: .static, color: RGB(20, 30, 40))
+        studio.previewEffect(first)
+        studio.previewEffect(latest)
+        #expect(await simulator.snapshot().effect != first)
+        let timeout = ContinuousClock.now + .seconds(2)
+        while studio.mirror?.lighting != latest, ContinuousClock.now < timeout {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await simulator.snapshot().effect == latest)
+        #expect(studio.isDirty)
+
+        studio.previewEffect(first)
+        studio.cancelEffectPreview()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await simulator.snapshot().effect == latest)
+    }
+
+    @Test func sleepRestoresDirectLightingAndWakeUnblocksControls() async throws {
+        let workspace = NotificationCenter()
+        let studio = StudioModel(workspaceNotifications: workspace)
+        studio.demo = true
+        await studio.start()
+        let simulator = try #require(studio.device as? SimulatedDevice)
+        #expect(!studio.busy && studio.canWriteHardware)
+        #expect(studio.status.firmware == "sim.1.0")
+        #expect(await simulator.snapshot().clock != nil)
+        studio.startLighting(.init(mode: .paint, primary: RGB(0, 0, 0), secondary: RGB(0, 0, 0), speed: 1))
+        try await wait { studio.directState == .running && !studio.busy }
+
+        workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+        try await wait { studio.directState == .restoring }
+        #expect(studio.restorationStartedAt != nil)
+        #expect(!studio.canWriteHardware)
+        try await wait { studio.directState == .stopped }
+        #expect(await simulator.snapshot().status.directLighting == false)
+        #expect(!studio.canWriteHardware)
+
+        workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        try await wait { studio.canWriteHardware }
+    }
+
+    @Test func reboundChoiceMatchesSerialAndTemplateAndPrefersWired() throws {
+        let templates = try TemplateRegistry(overrideDirectory: FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)).load().templates
+        let template = try #require(templates.first)
+        let otherTemplate = try #require(templates.dropFirst().first)
+        func choice(_ link: DeviceLink, _ serial: String, template: KeyboardTemplate) -> StudioModel.DeviceChoice {
+            StudioModel.DeviceChoice(id: UUID(), device: ReboundDevice(template: template,
+                identity: DeviceIdentity(link: link, vid: 1, pid: link == .wired ? 1 : 2, serial: serial)))
+        }
+        let wired = choice(.wired, "DEVICE-1", template: template)
+        let receiver = choice(.receiver, "DEVICE-1", template: template)
+        let wrongSerial = choice(.wired, "DEVICE-2", template: template)
+        let wrongTemplate = choice(.wired, "DEVICE-1", template: otherTemplate)
+        let preferred = StudioModel.DeviceKey(wired.device)
+        #expect(StudioModel.reboundChoice(in: [wrongSerial, wrongTemplate, receiver], preferred: preferred)?.id == receiver.id)
+        #expect(StudioModel.reboundChoice(in: [wrongTemplate, receiver, wired], preferred: preferred)?.id == wired.id)
+        #expect(StudioModel.reboundChoice(in: [wrongSerial, wrongTemplate], preferred: preferred)?.id == wrongSerial.id)
+    }
+
+    @Test func themeChangesKeepBothLightingColors() throws {
+        let suite = "LuthierTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults)
+        let primary = RGB(12, 34, 56)
+        let secondary = RGB(210, 190, 80)
+        studio.lightPrimary = primary
+        studio.lightSecondary = secondary
+        for theme in [AppTheme.obsidianPro, .sakuraCream, .obsidianPro] {
+            studio.theme = theme
+            #expect(studio.lightPrimary == primary && studio.lightSecondary == secondary)
+            #expect(defaults.string(forKey: "luthier.appearance") == theme.rawValue)
+        }
+    }
+
+    @Test func directActivityRejectsBoardWritesAndStillAllowsLiveBrightness() async throws {
+        let (studio, simulator) = try demoStudio()
+        let key = try #require(studio.template?.layout.keys.first { $0.ledId != nil })
+        let color = RGB(200, 100, 40)
+        studio.startLighting(.init(mode: .paint, primary: color, secondary: RGB(0, 0, 0), speed: 1,
+                                   paint: [key.id: color]))
+        try await wait { studio.directState == .running && !studio.busy && studio.liveColors[key.id] == color }
+        studio.setBacklight(enabled: true, brightness: 25)
+        #expect(studio.message == HardwareActivity.directLighting.notice)
+        #expect(studio.errorMessage == nil)
+        #expect(await simulator.snapshot().effect == nil)
+
+        studio.setDirectBrightness(0.25)
+        try await wait { studio.liveColors[key.id] == RGB(50, 25, 10) }
+        #expect(studio.directBrightness == 0.25)
+        #expect(await simulator.snapshot().colors[key.id] == RGB(50, 25, 10))
+        #expect(studio.errorMessage == nil)
+        studio.stopLighting()
+        try await wait { studio.canWriteHardware }
+    }
+
+    @Test func oledSyncKeepsFirstSlotWhenSecondIsCancelledAndRetried() async throws {
+        let suite = "LuthierTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (studio, simulator) = try demoStudio(StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults))
+        let slots = try #require(studio.template?.oled?.slots)
+        let first = try #require(slots.first?.id)
+        let second = try #require(slots.dropFirst().first?.id)
+        let assets = OledLibraryStore.builtIns
+        studio.assets = assets
+        studio.assignAsset(assets[0].id, to: first)
+        studio.assignAsset(assets[1].id, to: second)
+        #expect(!studio.isOledSynced(first))
+        studio.previewOledSlot(first)
+        #expect(studio.selectedOledAssetID == assets[0].id)
+        #expect(studio.activeOledSlot == nil)
+        #expect(await simulator.snapshot().selectedSlot == nil)
+        studio.syncOledSlots([(first, assets[0]), (second, assets[1])])
+        try await wait {
+            guard let state = studio.syncJob?.items.first(where: { $0.slotID == second })?.state,
+                  case let .uploading(progress, _) = state else { return false }
+            return progress.completedPackets > 0
+        }
+        let finished = try #require(studio.syncJob?.items.first { $0.slotID == first })
+        #expect(finished.state == .succeeded)
+        studio.cancelUpload()
+        try await wait { !studio.isUploading }
+        #expect(studio.syncJob?.items.first { $0.slotID == first } == finished)
+        #expect(studio.syncJob?.items.first { $0.slotID == second }?.state == .cancelled)
+        #expect(studio.interruptedSlots == [second])
+        let savedFirst = try #require(await simulator.snapshot().oledSlots[first])
+        #expect(studio.canWriteHardware)
+
+        studio.syncOledSlots([(second, assets[1])])
+        try await wait { !studio.isUploading }
+        #expect(studio.syncJob?.items.first { $0.slotID == first } == finished)
+        #expect(studio.syncJob?.items.first { $0.slotID == second }?.state == .succeeded)
+        #expect(studio.interruptedSlots.isEmpty)
+        #expect(await simulator.snapshot().oledSlots[first] == savedFirst)
+        #expect(await simulator.snapshot().oledSlots[second] != nil)
+        #expect(studio.mirror?.oledReceipts[first] == assets[0].receipt)
+        #expect(studio.mirror?.oledReceipts[second] == assets[1].receipt)
+        #expect(studio.isOledSynced(first) && studio.isOledSynced(second))
+        studio.assets[0].recipeRevision += 1
+        #expect(!studio.isOledSynced(first))
+        studio.assignAsset(assets[0].id, to: second)
+        #expect(!studio.isOledSynced(second))
+    }
+
+    @Test func oledAssignmentsPersistPerTemplate() throws {
+        let suite = "LuthierTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (studio, original) = try demoStudio(StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults))
+        let slots = try #require(original.template.oled?.slots)
+        let first = try #require(slots.first?.id)
+        let second = try #require(slots.dropFirst().first?.id)
+        let templates = try studio.registry.templates.load().templates
+        let otherTemplate = try #require(templates.first { $0.id != original.template.id && $0.oled?.slots == slots })
+        let alternative = try SimulatedDevice(template: otherTemplate)
+        let alternativeID = UUID()
+        studio.choices.append(.init(id: alternativeID, device: alternative))
+        let assets = OledLibraryStore.builtIns
+        studio.assets = assets
+        studio.assignAsset(assets[0].id, to: first)
+        studio.assignAsset(assets[1].id, to: second)
+        studio.selection = alternativeID
+        #expect(studio.assignedAsset(first) == nil && studio.assignedAsset(second) == nil)
+        studio.assignAsset(assets[1].id, to: first)
+
+        let reopened = StudioModel(workspaceNotifications: NotificationCenter(), defaults: try #require(UserDefaults(suiteName: suite)))
+        reopened.choices = studio.choices
+        reopened.assets = assets
+        reopened.selection = studio.choices.first?.id
+        #expect(reopened.assignedAsset(first)?.id == assets[0].id)
+        #expect(reopened.assignedAsset(second)?.id == assets[1].id)
+        reopened.selection = alternativeID
+        #expect(reopened.assignedAsset(first)?.id == assets[1].id)
+        #expect(reopened.assignedAsset(second) == nil)
+    }
+
+    @Test func deletingDemoRemapRuleSupportsUndoAndRedoWithoutPersistence() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = MacRemapStore(url: directory.appendingPathComponent("rules.json"))
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), remapStore: store)
+        studio.demo = true
+        let rule = HostRemapRule(input: .init(keyCode: 18, modifiers: .command), action: .missionControl,
+                                 appScope: ["com.example.editor"], enabled: false)
+        studio.remapConfig.customRules = [rule]
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        #expect(studio.removeRule(rule.id, undoManager: undo))
+        undo.endUndoGrouping()
+        #expect(try store.load().customRules.isEmpty)
+        #expect(studio.message?.contains("撤销") == true)
+        undo.undo()
+        #expect(studio.demoRemap.customRules == [rule])
+        #expect(try store.load().customRules.isEmpty)
+        #expect(studio.message?.contains("重做") == true)
+        undo.redo()
+        #expect(studio.demoRemap.customRules.isEmpty)
+        #expect(try store.load().customRules.isEmpty)
+    }
+
+    private struct ReboundDevice: KeyboardDevice {
+        let template: KeyboardTemplate
+        let identity: DeviceIdentity
+        func readStatus() -> DeviceStatus { DeviceStatus() }
+        func capability<C>(_ type: C.Type) -> C? { nil }
+    }
+
+    @Test func demoDiagnosticsAreScopedToTestPopover() throws {
+        let (studio, _) = try demoStudio()
+        let key = try #require(studio.template?.layout.keys.first { $0.macKeyCode != nil && !$0.fnReserved })
+        let input = KeyCombo(keyCode: try #require(key.macKeyCode), modifiers: .command)
+        let rule = HostRemapRule(input: input, action: .spotlight)
+        #expect(studio.saveRule(rule) == .simulated)
+        studio.inspectPhysical(key, layer: .base, modifiers: .command)
+        #expect(studio.diagnostic == nil)
+        studio.testingInput = true
+        studio.inspectPhysical(key, layer: .base, modifiers: .command)
+        #expect(studio.diagnostic?.resolved?.matchedRuleID == rule.id)
+        #expect(studio.diagnostic?.resolved?.finalAction == .spotlight)
+        #expect(studio.diagnostic?.decision == nil)
+        #expect(!studio.tapRunning)
+        studio.testingInput = false
+        #expect(studio.diagnostic == nil)
+    }
+
+    private func demoStudio(_ studio: StudioModel = StudioModel(workspaceNotifications: NotificationCenter()))
+        throws -> (StudioModel, SimulatedDevice) {
+        studio.demo = true
+        let simulator = try #require(try studio.registry.demo() as? SimulatedDevice)
+        let id = UUID()
+        studio.choices = [.init(id: id, device: simulator)]
+        studio.selection = id
+        return (studio, simulator)
+    }
+
+    private func wait(for condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(6)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(condition())
+    }
+}

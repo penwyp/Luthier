@@ -1,0 +1,308 @@
+import AppKit
+import Darwin
+import KeyboardKit
+import LightingEngine
+import SwiftUI
+
+@main
+struct LuthierApplication: App {
+    @NSApplicationDelegateAdaptor(StudioLifecycle.self) private var lifecycle
+    private var studio: StudioModel { lifecycle.studio }
+
+    var body: some Scene {
+        Window("Luthier", id: "studio") {
+            StudioWindow(studio: studio)
+                .frame(minWidth: 1110, minHeight: 660)
+        }
+        .defaultSize(width: 1330, height: 820)
+        .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .saveItem) {
+                Button(studio.isBoardDirty ? studio.saveTitle : "保存到键盘") { studio.saveKeyboard() }
+                    .keyboardShortcut("s", modifiers: .command)
+                    .disabled(!studio.isBoardDirty && studio.interruptedSlots.isEmpty)
+            }
+        }
+
+        MenuBarExtra {
+            MenuBarQuickSwitcher(studio: studio)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "keyboard")
+                if let battery = studio.status.battery { Text("\(battery.percent)%") }
+                Text(studio.connectionTitle)
+                if studio.isDirty { Text("●").foregroundStyle(.orange) }
+            }
+            .accessibilityLabel("Luthier · \(studio.connectionTitle)")
+        }
+        .menuBarExtraStyle(.window)
+    }
+}
+
+@MainActor
+final class StudioLifecycle: NSObject, NSApplicationDelegate {
+    let studio = StudioModel()
+    private var signals: [any DispatchSourceSignal] = []
+    private var terminating = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        for number in [SIGTERM, SIGINT] {
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { Task { @MainActor in NSApp.terminate(nil) } }
+            source.resume()
+            signals.append(source)
+        }
+        Task { await studio.start() }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !terminating else { return .terminateLater }
+        terminating = true
+        Task {
+            await studio.prepareToQuit()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+
+private enum StudioPage: String {
+    case lighting = "动画与灯光"
+    case keymap = "键位与 Mac 增强"
+}
+
+private struct StudioWindow: View {
+    @Bindable var studio: StudioModel
+    @State private var page: StudioPage = .lighting
+    @State private var settings = false
+    @State private var importing = false
+    @State private var exporting = false
+    @State private var exportDocument: LocalStudioDocument?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if case let .playing(source) = studio.playback {
+                HStack(spacing: 8) {
+                    Circle().fill(studio.theme.accent).frame(width: 6, height: 6)
+                    Text("正在播放「\(studio.playbackName(source))」").font(.caption.weight(.medium)).lineLimit(1)
+                    StudioChip(title: "停止播放", icon: "stop.fill", compact: true) { studio.stopLighting() }
+                }
+                .padding(.top, 6)
+            }
+            if studio.template != nil {
+                ZStack {
+                    if page == .lighting { LightingWorkspace(studio: studio) }
+                    else {
+                        KeymapWorkspace(studio: studio) {
+                            studio.openOledWorkspace = true
+                            page = .lighting
+                        }
+                    }
+                }
+            } else {
+                ContentUnavailableView {
+                    Label(studio.reconnecting ? "正在查找键盘" : "未连接键盘", systemImage: "keyboard")
+                } description: {
+                    Text("连接键盘后会自动发现设备。")
+                } actions: {
+                    StudioChip(title: "打开演示模式", icon: "play.circle", selected: true) { studio.setDemo(true) }
+                }
+                .frame(maxHeight: .infinity)
+            }
+        }
+        .overlay(alignment: .bottom) { notice }
+        .background { studio.theme.background.ignoresSafeArea() }
+        .environment(\.studioTheme, studio.theme)
+        .preferredColorScheme(studio.theme.scheme)
+        .tint(studio.theme.accent)
+        .alert("操作未完成", isPresented: Binding(get: { studio.errorMessage != nil }, set: {
+            if !$0 { studio.errorMessage = nil }
+        })) {
+            Button("好", role: .cancel) { studio.errorMessage = nil }
+        } message: { Text(studio.errorMessage ?? "") }
+        .modifier(ProfileSwitchDialog(studio: studio))
+        .onChange(of: studio.localFileAction) {
+            guard let action = studio.localFileAction else { return }
+            studio.localFileAction = nil
+            settings = false
+            switch action {
+            case .importConfig: importing = true
+            case .exportConfig:
+                exportDocument = studio.exportConfig()
+                exporting = true
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+            switch result {
+            case let .success(url): studio.importConfig(url)
+            case let .failure(error): studio.present(error)
+            }
+        }
+        .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .json,
+                      defaultFilename: "Luthier") { result in
+            switch result {
+            case .success: studio.message = "本机配置已导出"
+            case let .failure(error): studio.present(error)
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Circle().fill(studio.device == nil ? .secondary : Color.green).frame(width: 6, height: 6)
+                deviceMenu
+                Text(studio.connectionTitle).foregroundStyle(studio.theme.muted).lineLimit(1).fixedSize()
+                BatteryLabel(battery: studio.status.battery)
+                StudioChip(title: "", icon: "gearshape") { settings.toggle() }
+                    .accessibilityLabel("设备设置")
+                    .popover(isPresented: $settings, arrowEdge: .bottom) { DeviceSettingsPopover(studio: studio) }
+            }
+            .padding(.leading, 9).padding(.trailing, 3).padding(.vertical, 3)
+            .background(studio.theme.surface.opacity(0.8), in: Capsule())
+            .overlay { Capsule().strokeBorder(studio.theme.line) }
+
+            Spacer(minLength: 0)
+            HStack(spacing: 4) {
+                StudioChip(title: StudioPage.lighting.rawValue, icon: "sparkles", selected: page == .lighting) { page = .lighting }
+                StudioChip(title: StudioPage.keymap.rawValue, icon: "command", selected: page == .keymap) { page = .keymap }
+            }
+            .fixedSize()
+            Spacer(minLength: 0)
+
+            ProfilePills(studio: studio)
+            BoardSaveButton(studio: studio)
+            StudioChip(title: studio.theme.isDark ? "暗黑" : "甜美", icon: studio.theme.isDark ? "moon" : "sun.max") {
+                studio.theme = studio.theme.isDark ? .sakuraCream : .obsidianPro
+            }
+            .help(studio.theme.title)
+        }
+        .font(.caption)
+        .padding(.leading, 78)
+        .padding(.trailing, 14)
+        .padding(.vertical, 9)
+        .background(.bar)
+        .overlay(alignment: .bottom) { studio.theme.line.frame(height: 1) }
+    }
+
+    private var deviceMenu: some View {
+        Menu {
+            if studio.demo || studio.choices.count > 1 {
+                ForEach(studio.choices) { choice in
+                    Button {
+                        studio.selectDevice(choice.id)
+                    } label: {
+                        if studio.selection == choice.id { Label(choice.device.template.model, systemImage: "checkmark") }
+                        else { Text(choice.device.template.model) }
+                    }
+                }
+                Divider()
+            }
+            Button(studio.demo ? "使用真实键盘" : "打开演示模式") { studio.setDemo(!studio.demo) }
+        } label: {
+            Text(studio.template?.model ?? "选择键盘")
+                .font(.system(size: 12, weight: .semibold)).lineLimit(1)
+        }
+        .menuStyle(.borderlessButton)
+        .frame(minWidth: 70, idealWidth: 133, maxWidth: 158)
+        .accessibilityLabel(studio.demo ? "演示键盘模板" : "键盘设备")
+    }
+
+    private var notice: some View {
+        let message = studio.message ?? (studio.hardwareActivity == .restoringLighting ? studio.hardwareActivity.notice : nil)
+        return Group {
+            if let message {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle").foregroundStyle(studio.theme.accent)
+                    Text(message).lineLimit(2)
+                    if studio.message != nil {
+                        Button("关闭提示", systemImage: "xmark") { studio.message = nil }
+                            .labelStyle(.iconOnly).buttonStyle(.plain)
+                    }
+                }
+                .font(.callout)
+                .padding(11)
+                .background(.regularMaterial, in: Capsule())
+                .overlay { Capsule().strokeBorder(studio.theme.line) }
+                .padding(.bottom, 18)
+                .task(id: studio.message) {
+                    guard let current = studio.message else { return }
+                    do { try await Task.sleep(for: .seconds(4)) }
+                    catch { return }
+                    if studio.message == current { studio.message = nil }
+                }
+            }
+        }
+    }
+}
+
+struct ProfilePills: View {
+    let studio: StudioModel
+
+    var body: some View {
+        if studio.capability((any ProfileSwitching).self) != nil, let template = studio.template {
+            HStack(spacing: 3) {
+                ForEach(1...max(1, template.capabilities.profileCount), id: \.self) { number in
+                    StudioChip(title: "P\(number)", selected: studio.activeProfile == UInt8(number)) {
+                        studio.selectProfile(UInt8(number))
+                    }
+                    .accessibilityLabel("板载配置 P\(number)")
+                }
+            }
+            .fixedSize()
+        }
+    }
+}
+
+struct ProfileSwitchDialog: ViewModifier {
+    let studio: StudioModel
+
+    func body(content: Content) -> some View {
+        let target = studio.pendingProfile
+        content.confirmationDialog(studio.activeProfile.map { "P\($0) 有未保存的板载改动" } ?? "有未保存的板载改动",
+                                   isPresented: Binding(get: { studio.pendingProfile != nil }, set: {
+            if !$0 { studio.pendingProfile = nil }
+        }), titleVisibility: .visible) {
+            if let target {
+                Button(studio.activeProfile.map { "保存当前 P\($0) 并切换" } ?? "保存并切换") {
+                    studio.switchProfile(target, saving: true)
+                }
+                .disabled(!studio.interruptedSlots.isEmpty)
+                Button("直接切换到 P\(target)") { studio.switchProfile(target, saving: false) }
+            }
+            Button("取消", role: .cancel) { studio.pendingProfile = nil }
+        } message: {
+            if !studio.interruptedSlots.isEmpty { Text("请先重传中断的 OLED 槽位才能写入。") }
+        }
+    }
+}
+
+struct BoardSaveButton: View {
+    let studio: StudioModel
+
+    var body: some View {
+        if studio.capability((any FlashCommit).self) != nil {
+            StudioChip(title: studio.saveTitle,
+                       icon: studio.interruptedSlots.isEmpty ? (studio.isBoardDirty ? "internaldrive" : "checkmark") : "exclamationmark.triangle",
+                       emphasized: studio.isBoardDirty || !studio.interruptedSlots.isEmpty) {
+                studio.saveKeyboard()
+            }
+            .disabled(!studio.isBoardDirty && studio.interruptedSlots.isEmpty)
+            .help("写入当前板载 Profile")
+        }
+    }
+}
+
+struct BatteryLabel: View {
+    let battery: BatteryInfo?
+
+    var body: some View {
+        if let battery {
+            let icon = battery.charging ? "battery.100percent.bolt" :
+                battery.percent < 25 ? "battery.25percent" : "battery.75percent"
+            Label("\(battery.percent)%", systemImage: icon).font(.caption.monospacedDigit()).fixedSize()
+        }
+    }
+}

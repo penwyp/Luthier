@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+root="$PWD"
+export CLANG_MODULE_CACHE_PATH="$root/.build/cache"
+mkdir -p "$CLANG_MODULE_CACHE_PATH" "$root/dist"
+
+swiftpm_options=(
+    --cache-path "$root/.build/swiftpm-cache"
+    --config-path "$root/.build/swiftpm-config"
+    --security-path "$root/.build/swiftpm-security"
+    --manifest-cache local
+)
+swift build -c release --disable-sandbox "${swiftpm_options[@]}" -debug-info-format none
+release="$(swift build -c release --disable-sandbox "${swiftpm_options[@]}" --show-bin-path)"
+
+stage="$(mktemp -d "$root/dist/.bundle.XXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+app="$stage/Luthier.app"
+contents="$app/Contents"
+mkdir -p "$contents/MacOS" "$contents/Resources"
+install -m 755 "$release/LuthierApp" "$contents/MacOS/Luthier"
+install -m 755 "$release/kbctl" "$contents/MacOS/kbctl"
+
+shopt -s nullglob
+bundles=("$release"/*.bundle)
+if (( ${#bundles[@]} == 0 )); then
+    echo "No SwiftPM resource bundles found in $release" >&2
+    exit 1
+fi
+for bundle in "${bundles[@]}"; do
+    name="${bundle##*/}"
+    ditto "$bundle" "$contents/Resources/$name"
+done
+
+cat > "$contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>com.penwyp.luthier</string>
+    <key>CFBundleName</key>
+    <string>Luthier</string>
+    <key>CFBundleExecutable</key>
+    <string>Luthier</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+
+if [[ ! -f "$root/Assets/AppIcon.icns" ]]; then
+    swift "$root/scripts/generate-icon.swift" "$root"
+fi
+install -m 644 "$root/Assets/AppIcon.icns" "$contents/Resources/AppIcon.icns"
+install -m 644 "$root/LICENSE" "$contents/Resources/LICENSE"
+plutil -lint "$contents/Info.plist"
+# Sign each executable so even SwiftPM's unsigned auxiliary executable is sealed.
+codesign --force -s - "$contents/MacOS/kbctl"
+codesign --force --deep -s - "$app"
+codesign --verify --deep --strict "$app"
+
+destination="$root/dist/Luthier.app"
+rm -rf -- "$destination"
+mv -- "$app" "$destination"
+printf 'Packaged %s\n' "$destination"
