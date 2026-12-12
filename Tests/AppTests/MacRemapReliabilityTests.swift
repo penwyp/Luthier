@@ -1,10 +1,103 @@
+import AppKit
 import Carbon
 import CoreGraphics
 import Foundation
+import IOKit.hidsystem
 import Testing
 @testable import MacRemap
 
 struct MacRemapReliabilityTests {
+    @Test func functionRowUsesOnlyExplicitFnForMatchingAndRecording() {
+        let code = UInt16(kVK_F1)
+        let bare = KeyCombo(keyCode: code)
+        let fn = KeyCombo(keyCode: code, modifiers: .function)
+        var tracking = ModifierTrackingState()
+        func input(hardware: Bool = false) -> KeyCombo {
+            tracking.ruleInput(for: code, flags: .maskSecondaryFn, hardwareFnHeld: hardware)
+        }
+        var config = MacRemapConfig()
+        config.l2Enabled = true
+        config.macFunctionRowEnabled = true
+        func decision(_ combo: KeyCombo) -> RemapDecision {
+            RuleEvaluator(config: config).evaluate(combo, frontmostBundleID: nil)
+        }
+        #expect(input() == bare)
+        #expect(decision(input()) == .perform(.media(.brightnessDown)))
+        #expect(input(hardware: true) == fn)
+        #expect(decision(input(hardware: true)) == .passThrough)
+        let launch = MacAction.openApp(bundleID: "com.example.editor", name: "Editor")
+        config.customRules = [.init(input: bare, action: launch), .init(input: fn, action: .spotlight)]
+        #expect(decision(input()) == .perform(launch))
+        #expect(decision(input(hardware: true)) == .perform(.spotlight))
+        _ = tracking.physicalChange(UInt16(kVK_Function), flags: .maskSecondaryFn)
+        #expect(input() == fn)
+        _ = tracking.physicalChange(UInt16(kVK_Function), flags: [])
+        #expect(input() == bare)
+        let flags = tracking.effectiveMacModifiers(for: code, flags: [.maskSecondaryFn, .maskCommand], hardwareFnHeld: false)
+        #expect(RecordingEvent.input(keyCode: code, modifiers: flags, flagsChanged: false, isRepeat: false)
+                == .captured(.init(keyCode: code, modifiers: .command)))
+    }
+
+    @Test func fnCanItselfBeARuleSourceOrHeldTarget() {
+        var tracking = ModifierTrackingState()
+        let fn = UInt16(kVK_Function)
+        let f1 = UInt16(kVK_F1)
+        _ = tracking.physicalChange(fn, flags: .maskSecondaryFn)
+        #expect(tracking.ruleInput(for: fn, flags: .maskSecondaryFn, hardwareFnHeld: false) == KeyCombo(keyCode: fn))
+        tracking.suppress(fn)
+        #expect(tracking.ruleInput(for: f1, flags: .maskSecondaryFn, hardwareFnHeld: false).modifiers.isEmpty)
+        tracking.release(fn)
+        tracking.target(.maskSecondaryFn, down: true)
+        #expect(tracking.ruleInput(for: f1, flags: .maskSecondaryFn, hardwareFnHeld: false).modifiers == .function)
+    }
+
+    @Test func implicitFnIsKeySpecific() {
+        let state = ModifierTrackingState()
+        for code in [kVK_F1, kVK_F12, kVK_F13, kVK_F20, kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow,
+                     kVK_ForwardDelete, kVK_Home, kVK_End, kVK_Help, kVK_PageUp, kVK_PageDown] {
+            #expect(MacKeyCode.hasImplicitFunctionFlag(UInt16(code)))
+            #expect(state.effectiveMacModifiers(for: UInt16(code), flags: .maskSecondaryFn, hardwareFnHeld: false).isEmpty)
+        }
+        let letter = UInt16(kVK_ANSI_A)
+        #expect(!MacKeyCode.hasImplicitFunctionFlag(letter))
+        #expect(state.effectiveMacModifiers(for: letter, flags: .maskSecondaryFn, hardwareFnHeld: false) == .function)
+    }
+
+    @Test func onlySyntheticEventsRequirePostAccess() {
+        for action: MacAction in [.disabled, .openApp(bundleID: "app", name: "App"), .shortcut(name: "Run")] {
+            #expect(!action.needsPostAccess)
+        }
+        for action: MacAction in [.key(.init(keyCode: 0)), .media(.mute), .missionControl, .spotlight] {
+            #expect(action.needsPostAccess)
+        }
+    }
+
+    @Test func replacementFlagsFollowTheDestinationKey() {
+        let letter = UInt16(kVK_ANSI_A)
+        #expect(KeyCombo(keyCode: UInt16(kVK_F1)).eventFlags == .maskSecondaryFn)
+        #expect(KeyCombo(keyCode: letter).eventFlags.isEmpty)
+        #expect(KeyCombo(keyCode: letter, modifiers: .function).eventFlags == .maskSecondaryFn)
+        let arrow = KeyCombo(keyCode: UInt16(kVK_UpArrow), modifiers: .control)
+        #expect(arrow.eventFlags == [.maskSecondaryFn, .maskControl])
+    }
+
+    @Test func legacyMediaKeysProduceTrackEventsWithNXTransitions() throws {
+        for (legacy, key, nx) in [("19", MediaKey.next, NX_KEYTYPE_NEXT), ("20", .previous, NX_KEYTYPE_PREVIOUS)] {
+            #expect(try JSONDecoder().decode(MediaKey.self, from: Data(legacy.utf8)) == key)
+            #expect(try JSONEncoder().encode(key) == Data(String(nx).utf8))
+            for (down, repeated) in [(true, false), (true, true), (false, false)] {
+                let event = try #require(MacAction.media(key).replacement(down: down, flags: [], repeatKey: repeated))
+                let media = try #require(NSEvent(cgEvent: event))
+                let transition = down ? 0xA00 : 0xB00
+                #expect(media.type == .systemDefined && media.subtype.rawValue == 8)
+                // NSEvent(cgEvent:) masks low device bits. Check the actual event sent to Quartz.
+                #expect(event.flags.rawValue == UInt64(transition))
+                #expect(event.getIntegerValueField(.eventSourceStateID) == CGEventSourceStateID.hidSystemState.rawValue)
+                #expect(media.data1 == (Int(nx) << 16 | transition | (repeated ? 1 : 0)))
+            }
+        }
+    }
+
     @Test func leftAndRightSourcesRemainIndependent() {
         let pairs: [(Int, Int, CGEventFlags)] = [
             (kVK_Control, kVK_RightControl, .maskControl),

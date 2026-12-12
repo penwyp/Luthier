@@ -32,7 +32,22 @@ public struct KeyCombo: Sendable, Codable, Hashable {
 
 public enum MediaKey: UInt16, Sendable, Codable, CaseIterable {
     case volumeUp = 0, volumeDown = 1, brightnessUp = 2, brightnessDown = 3
-    case mute = 7, playPause = 16, next = 19, previous = 20
+    case mute = 7, playPause = 16, next = 17, previous = 18
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let value = try container.decode(UInt16.self)
+        // Older configs stored NX_KEYTYPE_FAST / REWIND for track navigation.
+        switch value {
+        case 19: self = .next
+        case 20: self = .previous
+        default:
+            guard let key = Self(rawValue: value) else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown media key \(value)")
+            }
+            self = key
+        }
+    }
 
     public var title: String {
         switch self {
@@ -53,6 +68,16 @@ public enum MacKeyCode {
     public static let backspace = UInt16(kVK_Delete)
     public static let escape = UInt16(kVK_Escape)
 
+    public static func hasImplicitFunctionFlag(_ keyCode: UInt16) -> Bool {
+        switch Int(keyCode) {
+        case kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+             kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20,
+             kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown, kVK_ForwardDelete, kVK_Help,
+             kVK_LeftArrow, kVK_RightArrow, kVK_DownArrow, kVK_UpArrow: true
+        default: false
+        }
+    }
+
     public static func modifier(forHIDUsage usage: UInt16?) -> MacModifiers {
         switch usage {
         case 224, 228: .control
@@ -72,6 +97,13 @@ public enum MacAction: Sendable, Codable, Equatable, Hashable {
     case openApp(bundleID: String, name: String)
     case shortcut(name: String)
     case disabled
+
+    public var needsPostAccess: Bool {
+        switch self {
+        case .disabled, .openApp, .shortcut: false
+        case .key, .media, .missionControl, .spotlight: true
+        }
+    }
 }
 
 public struct HostRemapRule: Sendable, Codable, Equatable, Identifiable {
@@ -158,13 +190,16 @@ public struct RuleEvaluator: Sendable {
     public func evaluate(keyCode: UInt16, flags: MacModifiers, hwFnHeld: Bool,
                          frontmostBundleID: String?) -> RemapDecision {
         let modifiers = flags.union(hwFnHeld ? .function : [])
-        let input = KeyCombo(keyCode: keyCode, modifiers: modifiers)
+        return evaluate(KeyCombo(keyCode: keyCode, modifiers: modifiers), frontmostBundleID: frontmostBundleID)
+    }
+
+    func evaluate(_ input: KeyCombo, frontmostBundleID: String?) -> RemapDecision {
         if let rule = matchingRule(input, frontmostBundleID: frontmostBundleID) {
             return .perform(rule.action)
         }
         guard config.macFunctionRowEnabled,
-              modifiers.intersection([.standard, .function]).isEmpty,
-              let action = Self.functionRow[keyCode] else { return .passThrough }
+              input.modifiers.intersection([.standard, .function]).isEmpty,
+              let action = Self.functionRow[input.keyCode] else { return .passThrough }
         return .perform(action)
     }
 

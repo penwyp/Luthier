@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import DriverSimulated
 import KeyboardKit
 import LightingEngine
@@ -414,6 +415,42 @@ struct StudioModelTests {
         let identity: DeviceIdentity
         func readStatus() -> DeviceStatus { DeviceStatus() }
         func capability<C>(_ type: C.Type) -> C? { nil }
+    }
+
+    @Test func functionKeyDiagnosticsCorrelateInEitherOrderDespiteDifferentModifiers() throws {
+        let (studio, _) = try demoStudio()
+        let input = KeyCombo(keyCode: UInt16(kVK_F1))
+        let layout = try #require(studio.template?.layout)
+        let key = try #require(layout.keys.first { $0.macKeyCode == input.keyCode })
+        let action = MacAction.openApp(bundleID: "com.example.editor", name: "Editor")
+        let rule = HostRemapRule(input: input, action: action)
+        studio.demo = false
+        studio.axTrusted = true
+        studio.tapRunning = true
+        studio.remapConfig.l2Enabled = true
+        studio.remapConfig.customRules = [rule]
+        studio.handleTap(.postAccessDenied)
+        #expect(studio.readiness(for: rule) == .activeOnMac)
+        #expect(studio.resolver(layout).resolve(key).finalAction == action)
+        for tapFirst in [true, false] {
+            studio.testingInput = true
+            if !tapFirst { studio.inspectPhysical(key, layer: .base, modifiers: .function) }
+            studio.handleTap(.diagnostic(input, .perform(action), rawFlags: "0x800000 Fn", timestamp: 42))
+            #expect(studio.diagnostic?.status == "等待派发")
+            studio.handleTap(.submitted(action))
+            if tapFirst { studio.inspectPhysical(key, layer: .base, modifiers: .function) }
+            #expect(studio.diagnostic?.physical == key)
+            #expect(studio.diagnostic?.resolved?.input?.modifiers == .function)
+            #expect(studio.diagnostic?.input == input)
+            #expect(studio.diagnostic?.decision == .perform(action))
+            #expect(studio.diagnostic?.rawFlags == "0x800000 Fn")
+            #expect(studio.diagnostic?.status == "已提交派发")
+            studio.handleTap(.failed("前一次失败", inputTimestamp: 41))
+            #expect(studio.diagnostic?.status == "已提交派发")
+            studio.handleTap(.failed("本次失败", inputTimestamp: 42))
+            #expect(studio.diagnostic?.status == "本次失败")
+            studio.testingInput = false
+        }
     }
 
     @Test func demoDiagnosticsAreScopedToTestPopover() throws {

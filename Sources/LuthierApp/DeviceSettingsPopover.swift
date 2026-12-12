@@ -108,6 +108,15 @@ struct DeviceSettingsPopover: View {
                 ThemedSecondaryButton("打开模板文件夹", icon: "folder", fullWidth: true) { studio.openTemplates() }
                 ThemedSecondaryButton("重新发现设备", icon: "arrow.clockwise", fullWidth: true) { studio.reload() }
             }
+            ThemedSecondaryButton("打开诊断日志", icon: "doc.text.magnifyingglass") {
+                let url = StudioLogger.shared.fileURL
+                StudioLogger.shared.flush()
+                if !NSWorkspace.shared.open(url) {
+                    NSWorkspace.shared.open(url.deletingLastPathComponent())
+                }
+            }
+            Text((StudioLogger.shared.fileURL.path as NSString).abbreviatingWithTildeInPath)
+                .font(.caption.monospaced()).foregroundStyle(theme.muted).textSelection(.enabled)
             if let error = studio.statusError { Text(error).font(.caption).foregroundStyle(theme.muted) }
             ThemedCollapsibleSection("事件日志", icon: "list.bullet", status: "\(studio.events.count)", isExpanded: $showEvents) {
                 if studio.events.isEmpty { Text("暂无事件").foregroundStyle(theme.muted) }

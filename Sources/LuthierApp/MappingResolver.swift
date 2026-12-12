@@ -68,7 +68,7 @@ struct MappingResolver: Sendable {
             let evaluator = RuleEvaluator(config: config)
             if case let .perform(action) = evaluator.evaluate(keyCode: input.keyCode, flags: input.modifiers,
                                                               hwFnHeld: false, frontmostBundleID: frontmostBundleID),
-               !postingDenied || action == .disabled {
+               !postingDenied || !action.needsPostAccess {
                 ruleID = evaluator.matchingRule(input, frontmostBundleID: frontmostBundleID)?.id
                 final = action
             }

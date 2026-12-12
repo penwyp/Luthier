@@ -85,3 +85,9 @@ destination="$root/dist/Luthier.app"
 rm -rf -- "$destination"
 mv -- "$app" "$destination"
 printf 'Packaged %s\n' "$destination"
+if running_pids="$(pgrep -x Luthier 2>/dev/null)"; then
+    printf '提示：Luthier 仍在运行（PID %s）。请先用 ⌘Q 退出旧进程，再执行 open dist/Luthier.app，否则可能继续使用旧版本。\n' \
+        "${running_pids//$'\n'/, }" >&2
+elif (( $? != 1 )); then
+    printf '提示：无法检查正在运行的进程。如已启动 Luthier，请先用 ⌘Q 退出，再打开新包。\n' >&2
+fi

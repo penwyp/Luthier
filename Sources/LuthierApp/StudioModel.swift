@@ -106,7 +106,13 @@ final class StudioModel {
     private var lightingReadGeneration = UUID()
     private var effectReadPending = false
     private var effectReadTask: Task<Void, Never>?
-    private(set) var playback: LightingPlayback = .onboard
+    private(set) var playback: LightingPlayback = .onboard {
+        didSet {
+            if case let .failed(reason) = playback {
+                StudioLogger.shared.log("lighting.failed", ["error": reason])
+            }
+        }
+    }
     private var brightnessBeforeOff: [UInt8?: UInt8] = [:]
     var restoreBrightness: UInt8 { brightnessBeforeOff[activeProfile] ?? 80 }
     var draftEffect: LightingEffect?
@@ -198,6 +204,9 @@ final class StudioModel {
     var testingInput = false {
         didSet {
             tap.setDiagnosticsEnabled(testingInput && !demo)
+            if testingInput != oldValue {
+                StudioLogger.shared.log("input.testing", ["enabled": String(testingInput), "demo": String(demo)])
+            }
             diagnostic = nil
         }
     }
@@ -206,11 +215,15 @@ final class StudioModel {
         var resolved: ResolvedMapping?
         var input: KeyCombo?
         var decision: RemapDecision?
+        var rawFlags: String?
+        var inputTimestamp: UInt64?
         var status: String
         let time = ContinuousClock.now
 
         func matches(_ combo: KeyCombo?) -> Bool {
-            combo != nil && combo == (input ?? resolved?.input) && time.duration(to: .now) < .milliseconds(150)
+            // HID and Quartz can disagree on modifiers and either one can arrive first.
+            guard let combo else { return false }
+            return combo.keyCode == (input ?? resolved?.input)?.keyCode && time.duration(to: .now) <= .milliseconds(250)
         }
     }
     private(set) var diagnostic: InputDiagnostic?
@@ -246,7 +259,13 @@ final class StudioModel {
     var status = DeviceStatus()
     var mirror: DeviceMirror?
     var busy: Bool { starting || recovering || operationTask != nil || liveCleanupTask != nil || sleeping || quitting }
-    var statusError: String?
+    var statusError: String? {
+        didSet {
+            if let statusError, statusError != oldValue {
+                StudioLogger.shared.log("hid.statusFailed", ["error": statusError])
+            }
+        }
+    }
     var message: String?
     var errorMessage: String?
     var events: [EventRow] = []
@@ -525,10 +544,15 @@ final class StudioModel {
                 discoveryNotes = snapshot.issues
             } else {
                 // Close existing vendor transports before opening replacement interfaces.
+                let before = demo ? [] : choices.map(\.device.identity)
                 await activate(nil)
                 choices = []
                 let result = try await registry.discover()
                 next = result.devices.map { DeviceChoice(id: UUID(), device: $0) }
+                let after = next.map(\.device.identity)
+                for id in before where !after.contains(id) { logDevice("hid.disconnected", id) }
+                for id in after where !before.contains(id) { logDevice("hid.connected", id) }
+                for failure in result.failures { StudioLogger.shared.log("hid.discoveryFailed", ["error": failure]) }
                 discoveryNotes = result.failures
             }
             guard !quitting else { return }
@@ -541,6 +565,13 @@ final class StudioModel {
             if !requestedDemo, preferredDevice == nil, let matched { preferredDevice = DeviceKey(matched.device) }
             await activate(matched?.id)
         } catch { present(error) }
+    }
+
+    private func logDevice(_ event: String, _ id: DeviceIdentity) {
+        StudioLogger.shared.log(event, [
+            "vid": String(id.vid), "pid": String(id.transportProductID ?? id.pid),
+            "link": id.link.rawValue, "locationID": id.locationID.map { String($0) } ?? ""
+        ])
     }
 
     private func activate(_ id: UUID?) async {
@@ -903,6 +934,7 @@ final class StudioModel {
             }) { [weak self] reason in
                 Task { @MainActor in
                     guard self?.interactionToken == token else { return }
+                    StudioLogger.shared.log("oled.interactionFailed", ["error": reason])
                     self?.oledMode = nil
                     self?.errorMessage = reason
                 }
@@ -1026,6 +1058,7 @@ final class StudioModel {
                         updateSyncItem(slot, .cancelled)
                         throw CancellationError()
                     } catch {
+                        StudioLogger.shared.log("oled.uploadFailed", ["slot": slot, "error": String(describing: error)])
                         updateSyncItem(slot, .failed(error.localizedDescription))
                     }
                 }
@@ -1048,6 +1081,7 @@ final class StudioModel {
                 for item in next where syncState(item.id) == .pending { updateSyncItem(item.id, .cancelled) }
                 message = "OLED 同步已取消"
             } catch {
+                StudioLogger.shared.log("oled.syncFailed", ["error": String(describing: error)])
                 for item in next where syncState(item.id) == .pending {
                     updateSyncItem(item.id, .failed(error.localizedDescription))
                 }
@@ -1094,12 +1128,16 @@ final class StudioModel {
         if !remapConfig.l2Enabled { reportMapping(.savedButDisabled) }
         else if demo { reportMapping(.simulated) }
         else if !axTrusted { reportMapping(.savedAwaitingPermission) }
-        else if !tapRunning || postingDenied { reportMapping(.failed("Mac 增强无法派发按键事件")) }
+        else if !tapRunning { reportMapping(.failed("Mac 增强未启动")) }
+        else if postingDenied && (remapConfig.macFunctionRowEnabled ||
+            remapConfig.customRules.contains { $0.enabled && $0.action.needsPostAccess }) {
+            reportMapping(.failed("macOS 拒绝发送替换事件"))
+        }
         else { reportMapping(.activeOnMac) }
     }
 
     func readiness(for rule: HostRemapRule) -> MappingApplyResult {
-        if !demo && postingDenied && tapRunning && rule.enabled && rule.action != .disabled {
+        if !demo && postingDenied && tapRunning && rule.enabled && rule.action.needsPostAccess {
             return .failed("macOS 拒绝发送替换事件，请检查辅助功能权限")
         }
         return MappingResolver.readiness(for: rule, config: remapConfig, frontmostBundleID: frontmostBundleID,
@@ -1162,14 +1200,12 @@ final class StudioModel {
             }
         }
         if demo {
+            var tracking = ModifierTrackingState()
             demoKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
-                var modifiers = MacModifiers()
-                if event.modifierFlags.contains(.control) { modifiers.insert(.control) }
-                if event.modifierFlags.contains(.option) { modifiers.insert(.option) }
-                if event.modifierFlags.contains(.command) { modifiers.insert(.command) }
-                if event.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
-                if event.modifierFlags.contains(.function) { modifiers.insert(.function) }
                 let flags = event.type == .flagsChanged
+                let raw = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
+                if flags { _ = tracking.physicalChange(event.keyCode, flags: raw) }
+                let modifiers = tracking.effectiveMacModifiers(for: event.keyCode, flags: raw, hardwareFnHeld: false)
                 if let value = RecordingEvent.input(keyCode: event.keyCode, modifiers: modifiers,
                                                      flagsChanged: flags, isRepeat: !flags && event.isARepeat) {
                     handle(value)
@@ -1249,7 +1285,7 @@ final class StudioModel {
         }
     }
 
-    private func handleTap(_ event: TapRuntimeEvent) {
+    func handleTap(_ event: TapRuntimeEvent) {
         switch event {
         case .disabled:
             tapRunning = false
@@ -1260,22 +1296,30 @@ final class StudioModel {
             message = "Mac 键盘监听已恢复"
         case .postAccessDenied:
             postingDenied = true
-            diagnostic?.status = "macOS 拒绝派发"
+            if case let .perform(action) = diagnostic?.decision, action.needsPostAccess {
+                diagnostic?.status = "macOS 拒绝派发"
+            }
             reportMapping(.failed("macOS 拒绝发送替换事件，请检查辅助功能权限"))
         case .postAccessRestored:
             postingDenied = false
             message = "Mac 事件发送权限已恢复"
-        case let .failed(reason):
-            diagnostic?.status = reason
+        case let .failed(reason, timestamp):
+            if timestamp == nil || diagnostic?.inputTimestamp == timestamp { diagnostic?.status = reason }
             reportMapping(.failed(reason))
-        case let .diagnostic(input, decision):
+        case let .diagnostic(input, decision, rawFlags, timestamp):
             guard testingInput else { return }
             if diagnostic?.input != nil || diagnostic?.matches(input) != true {
                 diagnostic = InputDiagnostic(status: "")
             }
             diagnostic?.input = input
             diagnostic?.decision = decision
-            diagnostic?.status = decision == .passThrough ? "系统透传" : postingDenied ? "macOS 拒绝派发" : "等待派发"
+            diagnostic?.rawFlags = rawFlags
+            diagnostic?.inputTimestamp = timestamp
+            switch decision {
+            case .passThrough: diagnostic?.status = "系统透传"
+            case let .perform(action):
+                diagnostic?.status = postingDenied && action.needsPostAccess ? "macOS 拒绝派发" : "等待派发"
+            }
         case let .submitted(action):
             if diagnostic?.decision == .perform(action) { diagnostic?.status = "已提交派发" }
         }
@@ -1441,6 +1485,7 @@ final class StudioModel {
         } catch is CancellationError {
             return
         } catch {
+            StudioLogger.shared.log("oled.clockFailed", ["error": String(describing: error)])
             if manual { present(error) }
             else { appendEvent("OLED 自动对时：\(error.localizedDescription)") }
         }
@@ -1800,6 +1845,9 @@ final class StudioModel {
         let summary: String
         switch event {
         case let .keys(layer, pressed):
+            if !demo && (testingInput || StudioLogger.debugEvents) {
+                StudioLogger.shared.log("hid.keys", ["layer": layer.rawValue, "pressed": pressed.joined(separator: ",")])
+            }
             if testingInput, let layout = template?.layout {
                 let resolver = resolver(layout)
                 let down = layout.keys.filter { pressed.contains($0.id) }
@@ -1852,6 +1900,10 @@ final class StudioModel {
     func present(_ error: any Error) {
         if let device = error as? DeviceError { errorMessage = String(describing: device) }
         else { errorMessage = error.localizedDescription }
+        if !(error is HidutilError) {
+            StudioLogger.shared.log("studio.error", ["activity": String(describing: hardwareActivity),
+                                                    "error": String(describing: error)])
+        }
     }
 
     func prepareToQuit() async {

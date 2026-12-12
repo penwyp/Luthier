@@ -131,20 +131,33 @@ struct FrameDurationButton: View {
     }
 }
 
-// Handle only events in the attached window. Text editors keep native undo and navigation.
+// Only live preview also monitors child windows. Text editors keep native undo and navigation.
 struct WindowKeyMonitor: NSViewRepresentable {
+    var includeChildWindows: Bool = false
     let handle: (NSEvent) -> Bool
 
     final class Host: NSView {
+        var includeChildWindows = false
         var handle: ((NSEvent) -> Bool)?
         var monitor: Any?
+
+        private func includes(_ target: NSWindow) -> Bool {
+            guard let window else { return false }
+            var candidate: NSWindow? = target
+            while let current = candidate {
+                if current === window { return true }
+                candidate = includeChildWindows ? current.parent : nil
+            }
+            return false
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stop()
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let window = self.window, window.isKeyWindow, event.window === window,
-                      !KeyEventPolicy.isEditingText(window.firstResponder), self.handle?(event) == true else { return event }
+                guard let self, let target = event.window, target.isKeyWindow, self.includes(target),
+                      !KeyEventPolicy.isEditingText(target.firstResponder), self.handle?(event) == true else { return event }
                 return nil
             }
         }
@@ -156,6 +169,9 @@ struct WindowKeyMonitor: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> Host { Host() }
-    func updateNSView(_ view: Host, context: Context) { view.handle = handle }
+    func updateNSView(_ view: Host, context: Context) {
+        view.includeChildWindows = includeChildWindows
+        view.handle = handle
+    }
     static func dismantleNSView(_ view: Host, coordinator: ()) { view.stop() }
 }

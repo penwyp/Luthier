@@ -464,23 +464,33 @@ struct KeymapWorkspace: View {
                     }
                     FormRow("派发状态") { Text(sample.status) }
                 }
+                if sample.decision == .passThrough, let input = sample.input, let flags = sample.rawFlags {
+                    Text("原始事件 · keyCode \(input.keyCode) · flags \(flags)")
+                        .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                }
             } else {
                 Text(studio.demo ? "按下按键测试演示规则，不会派发系统事件。" : "按下一个物理键查看映射与派发状态。")
                     .font(.callout)
+            }
+            if !studio.demo {
+                Text("测试期间会记录按键码和前台应用，请避免输入敏感内容。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .frame(width: 330).padding()
         .background {
             if studio.demo {
                 WindowKeyMonitor { event in
-                    guard let key = layout.keys.first(where: { $0.macKeyCode == event.keyCode }) else { return false }
-                    var flags = MacModifiers()
-                    if event.modifierFlags.contains(.command) { flags.insert(.command) }
-                    if event.modifierFlags.contains(.control) { flags.insert(.control) }
-                    if event.modifierFlags.contains(.shift) { flags.insert(.shift) }
-                    if event.modifierFlags.contains(.option) { flags.insert(.option) }
-                    studio.inspectPhysical(key, layer: firmwareLayer, modifiers: flags)
-                    return true
+                    guard studio.testingInput, !studio.recording, !studio.isFrameEditorActive else { return false }
+                    if let key = layout.keys.first(where: { $0.macKeyCode == event.keyCode }) {
+                        var flags = MacModifiers()
+                        if event.modifierFlags.contains(.command) { flags.insert(.command) }
+                        if event.modifierFlags.contains(.control) { flags.insert(.control) }
+                        if event.modifierFlags.contains(.shift) { flags.insert(.shift) }
+                        if event.modifierFlags.contains(.option) { flags.insert(.option) }
+                        studio.inspectPhysical(key, layer: firmwareLayer, modifiers: flags)
+                    }
+                    return KeyEventPolicy.shouldSwallowForLivePreview(event, studio: studio)
                 }
             }
         }

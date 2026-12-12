@@ -3,6 +3,7 @@ import Darwin
 import Carbon
 import KeyboardKit
 import LightingEngine
+import MacRemap
 import SwiftUI
 
 @main
@@ -45,6 +46,15 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
     private var terminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let bundle = Bundle.main
+        StudioLogger.shared.log("app.launched", [
+            "executable": bundle.executableURL?.path ?? CommandLine.arguments[0],
+            "version": bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+            "build": bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
+            "pid": String(ProcessInfo.processInfo.processIdentifier),
+            "axTrusted": String(accessibilityTrusted()), "postAccess": String(CGPreflightPostEventAccess()),
+            "debugEvents": String(StudioLogger.debugEvents)
+        ])
         for number in [SIGTERM, SIGINT] {
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
@@ -60,6 +70,7 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
         terminating = true
         Task {
             await studio.prepareToQuit()
+            StudioLogger.shared.flush()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -76,18 +87,25 @@ enum KeyEventPolicy {
         responder is NSText || responder is NSTextField || responder is NSSearchField
     }
 
+    @MainActor static func shouldSwallowForLivePreview(_ event: NSEvent, studio: StudioModel) -> Bool {
+        shouldSwallowForLivePreview(
+            keyCode: event.keyCode, modifiers: event.modifierFlags,
+            isEditingText: isEditingText(event.window?.firstResponder),
+            recording: studio.recording, frameEditorActive: studio.isFrameEditorActive,
+            spectrum: studio.isSpectrumActive, interaction: studio.isInteractionActive,
+            testingInput: studio.testingInput, preview: studio.shouldSwallowPreviewKeys
+        )
+    }
+
     static func shouldSwallowForLivePreview(
         keyCode: UInt16 = 0,
         modifiers: NSEvent.ModifierFlags, isEditingText: Bool, recording: Bool,
         frameEditorActive: Bool, spectrum: Bool, interaction: Bool, testingInput: Bool, preview: Bool
     ) -> Bool {
-        switch Int(keyCode) {
-        case kVK_Tab, kVK_Escape, kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow: return false
-        default: break
-        }
-        guard !isEditingText, !recording, !frameEditorActive,
+        guard !isEditingText, !recording, !frameEditorActive, Int(keyCode) != kVK_Escape,
               modifiers.intersection([.command, .control, .option]).isEmpty else { return false }
-        return spectrum || interaction || testingInput || preview
+        if testingInput { return true }
+        return Int(keyCode) != kVK_Tab && (spectrum || interaction || preview)
     }
 }
 
@@ -128,14 +146,10 @@ private struct StudioWindow: View {
         .overlay(alignment: .bottom) { notice }
         .background { studio.theme.background.ignoresSafeArea() }
         .background {
-            WindowKeyMonitor { event in
-                KeyEventPolicy.shouldSwallowForLivePreview(
-                    keyCode: event.keyCode, modifiers: event.modifierFlags,
-                    isEditingText: KeyEventPolicy.isEditingText(event.window?.firstResponder),
-                    recording: studio.recording, frameEditorActive: studio.isFrameEditorActive,
-                    spectrum: studio.isSpectrumActive, interaction: studio.isInteractionActive,
-                    testingInput: studio.testingInput, preview: studio.shouldSwallowPreviewKeys
-                )
+            WindowKeyMonitor(includeChildWindows: true) { event in
+                // The demo popover needs to inspect the key before applying the same policy.
+                guard !(studio.demo && studio.testingInput) else { return false }
+                return KeyEventPolicy.shouldSwallowForLivePreview(event, studio: studio)
             }
         }
         .environment(\.studioTheme, studio.theme)

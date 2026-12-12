@@ -112,19 +112,17 @@ public struct HidutilRemapper: Sendable {
     }
 
     public func readback(_ target: HidutilTarget) async throws -> [HidutilMapping] {
-        try await Task.detached {
-            let verified = try Self.verifyExternal(target)
+        try await Self.perform("hidutil.readback", target: target) { verified in
             let table = try Self.read(Self.matchingJSON(for: verified))
             guard try Self.verifyExternal(verified) == verified else { throw HidutilError.unsafeTarget }
             return Self.keyboardMappings(table)
-        }.value
+        }
     }
 
     @discardableResult
     public func apply(_ mappings: [HidutilMapping], to target: HidutilTarget,
                       replacing managed: [HidutilMapping] = []) async throws -> [HidutilMapping] {
-        try await Task.detached {
-            let verified = try Self.verifyExternal(target)
+        try await Self.perform("hidutil.apply", target: target, requested: mappings.count) { verified in
             let match = try Self.matchingJSON(for: verified)
             let current = try Self.read(match)
             let expected = try Self.merged(current, replacing: managed, with: mappings)
@@ -136,6 +134,36 @@ public struct HidutilRemapper: Sendable {
                 throw HidutilError.commandFailed("当前键盘的映射回读不一致")
             }
             return Self.keyboardMappings(expected)
+        }
+    }
+
+    private static func perform(
+        _ event: String, target: HidutilTarget, requested: Int? = nil,
+        operation: @escaping @Sendable (HidutilTarget) throws -> [HidutilMapping]
+    ) async throws -> [HidutilMapping] {
+        try await Task.detached {
+            var fields = ["vid": String(target.vendorID), "pid": String(target.productID)]
+            fields["locationID"] = target.locationID.map { String($0) }
+            fields["requestedCount"] = requested.map { String($0) }
+            do {
+                let verified = try Self.verifyExternal(target)
+                fields["locationID"] = verified.locationID.map { String($0) }
+                let mappings = try operation(verified)
+                fields["mappingCount"] = String(mappings.count)
+                StudioLogger.shared.log(event, fields)
+                return mappings
+            } catch {
+                // Command output may contain device details or individual mappings.
+                fields["error"] = switch error {
+                case HidutilError.invalidTarget: "invalidTarget"
+                case HidutilError.unsafeTarget: "unsafeTarget"
+                case HidutilError.invalidMappings: "invalidMappings"
+                case HidutilError.commandFailed: "commandFailed"
+                default: String(describing: type(of: error))
+                }
+                StudioLogger.shared.log(event + "Failed", fields)
+                throw error
+            }
         }.value
     }
 
