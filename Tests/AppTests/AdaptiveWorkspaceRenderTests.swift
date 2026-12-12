@@ -1,6 +1,7 @@
 import AppKit
 import DriverSimulated
 import KeyboardKit
+import MacRemap
 import OledStudio
 import SwiftUI
 import Testing
@@ -52,6 +53,51 @@ struct AdaptiveWorkspaceRenderTests {
         try await check(LightingWorkspace(studio: studio), theme, "OLED", 1440, 760)
         #expect(!studio.openOledWorkspace)
         #expect(!FileManager.default.fileExists(atPath: unused.path))
+    }
+
+    @Test(.serialized, arguments: AppTheme.allCases)
+    func v9ActionLibrary(theme: AppTheme) async throws {
+        _ = NSApplication.shared
+        let unused = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let template = try #require(TemplateRegistry(overrideDirectory: unused).load().templates.first {
+            $0.id == "asus.rog.azoth-extreme.ansi"
+        })
+        let defaults = try #require(UserDefaults(suiteName: "TestLibrary.\(UUID())"))
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults,
+                                 library: .init(directory: unused))
+        studio.demo = true
+        studio.theme = theme
+        let device = try SimulatedDevice(template: template)
+        let choice = StudioModel.DeviceChoice(id: UUID(), device: device)
+        studio.choices = [choice]
+        studio.selection = choice.id
+        await studio.refreshStatus()
+        let layout = template.layout
+        let key = try #require(layout.keys.first { $0.id == "F1" })
+        let actions: [MacAction] = [.system(.screenshotArea), .system(.lockScreen), .system(.spaceLeft),
+                                    .keyboard(.backlightToggle), .keyboard(.nextLightingEffect)]
+        for (index, action) in actions.enumerated() {
+            let code = try #require(layout.keys.first { $0.id == "F\(index + 1)" }?.macKeyCode)
+            studio.saveRule(input: .init(keyCode: code), action: action, scope: nil)
+            #expect(KeymapWorkspace.functionRowLegend(for: action) == action.actionSymbol)
+        }
+        let workspace = KeymapWorkspace(studio: studio, initialKey: key.id)
+        let result = try await check(workspace, theme, "keymap", 1536, 896)
+        try await check(KeymapWorkspace(studio: studio, initialKey: "KeyA"), theme, "recorder", 1110, 640)
+        let settings = try await check(KeymapWorkspace(studio: studio), theme, "settings", 1536, 896)
+        try compareChassis(result, settings, width: 1536)
+        for section in [ActionPickerPopover.Category.common, .hardware, .system, .keys] {
+            let picker = ActionPickerPopover(studio: studio, layout: layout, key: key, canRestore: true,
+                                             selected: actions.first, quick: section == .common, category: section) { _ in }
+            try await check(picker, theme, "actions-\(section.rawValue)", 344, 410)
+        }
+        let picker = ActionPickerPopover(studio: studio, layout: layout, key: key) { _ in }
+        for query in ["区域截屏", "screenshotArea", "⇧⌘4"] {
+            #expect(picker.results(for: query).map(\.choice) == [.action(.system(.screenshotArea))])
+        }
+        #expect(picker.results(for: "viewfinder").map(\.choice) == [.action(.system(.screenshotArea)), .action(.system(.screenshotFull))])
+        #expect(picker.results(for: "F1").contains { $0.choice == .original })
+        #expect(!picker.results(for: "恢复").contains { $0.choice == .restore })
     }
 
     @Test(.serialized, arguments: AppTheme.allCases)

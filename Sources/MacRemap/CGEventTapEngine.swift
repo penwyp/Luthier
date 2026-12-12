@@ -100,6 +100,7 @@ public enum TapRuntimeEvent: Sendable, Equatable {
     case keyEventsDegraded(eventsOfInterest: UInt64), keyEventsRestored
     case diagnostic(KeyCombo, RemapDecision, rawFlags: String, timestamp: UInt64)
     case submitted(MacAction)
+    case performKeyboard(KeyboardControlAction, inputTimestamp: UInt64)
 }
 
 package struct ModifierTrackingState {
@@ -589,14 +590,15 @@ private final class TapWorker: @unchecked Sendable {
     private func emitPulse(_ action: MacAction, flags: CGEventFlags, proxy: CGEventTapProxy) -> Bool {
         let destination: MacAction
         switch action {
+        case let .system(preset): destination = .key(preset.combo)
         case .missionControl: destination = .key(KeyCombo(keyCode: UInt16(kVK_UpArrow), modifiers: .control))
         case .spotlight: destination = .key(KeyCombo(keyCode: UInt16(kVK_Space), modifiers: .command))
         default: destination = action
         }
         guard let down = replacement(destination, down: true, flags: flags, repeatKey: false),
               let up = replacement(destination, down: false, flags: flags, repeatKey: false) else { return false }
-        post(down, proxy: proxy, action: destination)
-        post(up, proxy: proxy, action: destination)
+        post(down, proxy: proxy, action: action)
+        post(up, proxy: proxy, action: action)
         return true
     }
 
@@ -612,7 +614,8 @@ private final class TapWorker: @unchecked Sendable {
         event.setIntegerValueField(.eventSourceUserData, value: Self.marker)
         if case .media = action { event.post(tap: .cghidEventTap) }
         else {
-            event.flags.formUnion(tracking.targets)
+            if case let .system(preset) = action { event.flags = preset.combo.eventFlags }
+            else { event.flags.formUnion(tracking.targets) }
             if let proxy { event.tapPostEvent(proxy) }
             else { event.post(tap: .cgSessionEventTap) }
         }
@@ -645,6 +648,9 @@ private final class TapWorker: @unchecked Sendable {
             StudioLogger.shared.log(event, fields)
         }
         switch action {
+        case let .keyboard(control):
+            log("tap.keyboardAction", ["action": control.rawValue])
+            report(.performKeyboard(control, inputTimestamp: inputTimestamp))
         case let .openApp(bundleID, name):
             Task { @MainActor [self] in
                 let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
@@ -730,7 +736,7 @@ extension MacAction {
             }
             event?.setSource(source)
             return event
-        case .missionControl, .spotlight, .openApp, .shortcut, .disabled:
+        case .system, .keyboard, .missionControl, .spotlight, .openApp, .shortcut, .disabled:
             return nil
         }
     }
@@ -750,6 +756,8 @@ private extension MacAction {
         switch self {
         case let .key(combo): "key(\(combo.modifiers.label)\(combo.keyCode))"
         case let .media(key): "media(\(key))"
+        case let .system(preset): "system(\(preset.rawValue))"
+        case let .keyboard(control): "keyboard(\(control.rawValue))"
         case .missionControl: "missionControl"
         case .spotlight: "spotlight"
         case let .openApp(bundleID, _): "openApp(\(bundleID))"

@@ -328,11 +328,11 @@ extension StudioModel {
         if setRemap(config) { reportMapping(readiness(for: config.customRules[index])) }
     }
 
-    func recordCombo(_ receive: @escaping @MainActor (KeyCombo?) -> Void) {
+    func recordCombo(target: RecordingTarget = .input, _ receive: @escaping @MainActor (KeyCombo?) -> Void) {
         cancelRecording()
         let token = UUID()
         recordingToken = token
-        recording = true
+        recordingTarget = target
         let handle: @Sendable (RecordingEvent) -> Void = { [weak self] event in
             Task { @MainActor [weak self] in
                 guard let self, recordingToken == token else { return }
@@ -344,9 +344,12 @@ extension StudioModel {
                 }
             }
         }
-        if demo {
+        if demo || target == .output {
+            // A running tap sees shortcuts before AppKit and must not execute their old rules.
+            // The local monitor also works with no tap or permissions.
+            if target == .output && tapRunning { tap.setRecordingHandler(handle) }
             var tracking = ModifierTrackingState()
-            demoKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
                 let flags = event.type == .flagsChanged
                 let raw = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
                 if flags { _ = tracking.physicalChange(event.keyCode, flags: raw) }
@@ -367,10 +370,10 @@ extension StudioModel {
 
     func cancelRecording() {
         recordingToken = UUID()
-        recording = false
+        recordingTarget = nil
         recordingModifiers = []
-        if let demoKeyMonitor { NSEvent.removeMonitor(demoKeyMonitor) }
-        demoKeyMonitor = nil
+        if let localKeyMonitor { NSEvent.removeMonitor(localKeyMonitor) }
+        localKeyMonitor = nil
         tap.setRecordingHandler(nil)
         if tapRunning && !remapConfig.l2Enabled { updateTap(prompt: false) }
     }
@@ -471,8 +474,79 @@ extension StudioModel {
             case let .perform(action):
                 diagnostic?.status = postingDenied && action.needsPostAccess ? "macOS 拒绝派发" : "等待派发"
             }
+        case let .performKeyboard(control, timestamp):
+            performKeyboardControl(control, inputTimestamp: timestamp)
         case let .submitted(action):
             if diagnostic?.decision == .perform(action) { diagnostic?.status = "已提交派发" }
+        }
+    }
+
+    func isKeyboardControlSupported(_ control: KeyboardControlAction) -> Bool {
+        switch control {
+        case .backlightToggle, .backlightBrightnessUp, .backlightBrightnessDown:
+            !dynamicEffectDescriptors.isEmpty
+        case .nextLightingEffect, .previousLightingEffect:
+            dynamicEffectDescriptors.count > 1
+        case .stopMacLighting:
+            directMaxFPS != nil
+        case .cycleOledDisplay:
+            capability((any OledSlots).self) != nil && template?.oled != nil
+        case .toggleOledSpectrum:
+            capability((any OledSpectrum).self) != nil && capability((any KeyEventSource).self) != nil
+        case .nextProfile, .previousProfile:
+            capability((any ProfileSwitching).self) != nil && (template?.capabilities.profileCount ?? 0) > 1
+        }
+    }
+
+    func performKeyboardControl(_ control: KeyboardControlAction, inputTimestamp: UInt64? = nil) {
+        func feedback(_ detail: String) {
+            message = detail
+            if testingInput, inputTimestamp == nil || diagnostic?.inputTimestamp == inputTimestamp {
+                diagnostic?.status = detail
+            }
+        }
+        guard isKeyboardControlSupported(control) else {
+            feedback("当前键盘不支持「\(control.title)」")
+            return
+        }
+        switch control {
+        case .backlightToggle:
+            if editingDynamicEffect != nil { toggleEditorBrightness() }
+            else if let first = dynamicEffectDescriptors.first {
+                applyDynamicEffectLive(newDynamicEffect(first), immediate: true)
+            }
+        case .backlightBrightnessUp, .backlightBrightnessDown:
+            guard var effect = editingDynamicEffect ?? boardDynamicEffect ?? dynamicEffectDescriptors.first.map(newDynamicEffect)
+            else { return }
+            let step = control == .backlightBrightnessUp ? 20 : -20
+            effect.brightness = UInt8(max(0, min(100, Int(effect.brightness) + step)))
+            editDynamicEffect(effect, immediate: true)
+        case .nextLightingEffect, .previousLightingEffect:
+            let effects = dynamicEffectDescriptors
+            let current = editingDynamicEffect?.effectID ?? reportedDynamicEffect?.id
+            let forward = control == .nextLightingEffect
+            let index = effects.firstIndex { $0.id == current } ?? (forward ? -1 : 0)
+            selectDynamicEffect(effects[(index + (forward ? 1 : -1) + effects.count) % effects.count])
+        case .stopMacLighting:
+            if isDirect { stopLighting() }
+            else { feedback("当前已使用板载灯效") }
+        case .cycleOledDisplay:
+            guard let spec = template?.oled else { return }
+            let slots = spec.slots.map(\.id).filter { isOledSynced($0) }
+            let count = slots.count + spec.nativePresets
+            guard count > 0 else { feedback("请先同步屏幕素材"); return }
+            let current = activeNativePreset.map { slots.count + $0 } ?? slots.firstIndex { $0 == activeOledSlot }
+            let next = ((current ?? -1) + 1) % count
+            if next < slots.count { showSlot(slots[next]) }
+            else if let index = UInt8(exactly: next - slots.count) { showNative(index) }
+        case .toggleOledSpectrum:
+            guard let spectrum = capability((any OledSpectrum).self) else { return }
+            setInteraction(isSpectrumActive ? nil : .spectrum(style: spectrum.defaultStyle))
+        case .nextProfile, .previousProfile:
+            guard let count = template?.capabilities.profileCount, count > 1 else { return }
+            let current = Int(activeProfile ?? 1)
+            let next = (current - 1 + (control == .nextProfile ? 1 : count - 1)) % count + 1
+            if let profile = UInt8(exactly: next) { switchProfile(profile, saving: false) }
         }
     }
 
@@ -514,10 +588,10 @@ extension StudioModel {
         axTrusted = demo || trustCheck(prompt)
         inputMonitoringGranted = demo || listenCheck()
         defer { syncInputStatus() }
-        if quitting || demo || (!remapConfig.l2Enabled && !recording) || !axTrusted {
+        if quitting || demo || (!remapConfig.l2Enabled && recordingTarget != .input) || !axTrusted {
             stopTap()
             tapKeyEventsDegraded = false
-            if !axTrusted && recording && !prompt { cancelRecording() }
+            if !axTrusted && recordingTarget == .input && !prompt { cancelRecording() }
             return
         }
         tap.update(remapConfig)
@@ -595,13 +669,25 @@ extension StudioModel {
     }
 
     func setHidutil(source: UInt16, destination: UInt16?) {
+        setHidutilMappings(replacing: [source], with: destination.map {
+            [HidutilMapping(sourceUsage: source, destinationUsage: $0)]
+        } ?? [])
+    }
+
+    func setHidutilPair(_ first: UInt16, _ second: UInt16, enabled: Bool) {
+        setHidutilMappings(replacing: [first, second], with: enabled ? [
+            HidutilMapping(sourceUsage: first, destinationUsage: second),
+            HidutilMapping(sourceUsage: second, destinationUsage: first),
+        ] : [])
+    }
+
+    private func setHidutilMappings(replacing sources: Set<UInt16>, with replacements: [HidutilMapping]) {
         guard let target = hidutilTarget, canWriteHardware else {
             reportMapping(.failed("当前无法应用系统映射"))
             return
         }
         perform(allowed: Self.switchable) {
-            var mappings = self.storedSystemMappings.filter { $0.sourceUsage != source }
-            if let destination { mappings.append(HidutilMapping(sourceUsage: source, destinationUsage: destination)) }
+            let mappings = self.storedSystemMappings.filter { !sources.contains($0.sourceUsage) } + replacements
             try await self.applySystem(mappings, to: target, replacing: self.storedSystemMappings)
             var config = self.remapConfig
             self.replaceRules(&config, target: target, mappings: mappings)
@@ -614,7 +700,7 @@ extension StudioModel {
                 for layer in resolver.layers {
                     for key in layout.keys {
                         let result = resolver.resolve(key, layer: .layer(layer.index))
-                        if result.outputs.contains(where: { $0.hidUsage == source && $0.finalAction != nil }) {
+                        if result.outputs.contains(where: { $0.hidUsage.map(sources.contains) == true && $0.finalAction != nil }) {
                             let applied = self.demo ? "仅在演示中生效" : "系统已应用"
                             self.reportMapping(.shadowed("\(applied)，输出还会被 Mac 增强修改"))
                             return

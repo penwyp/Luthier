@@ -33,12 +33,8 @@ struct KeymapWorkspace: View {
         case key = "单键", combos = "组合键"
     }
 
-    private enum Destination: String, CaseIterable {
-        case key = "按键"
-        case media = "媒体与 Mac 功能"
-        case openApp = "启动 App"
-        case shortcut = "运行快捷指令"
-        case disabled = "禁用"
+    private enum Destination: Equatable {
+        case key, preset(MacAction), openApp, shortcut, disabled, restore
     }
 
     private struct AppChoice: Equatable, Identifiable {
@@ -53,36 +49,63 @@ struct KeymapWorkspace: View {
         var type = Destination.key
         var target: String?
         var output = MacModifiers()
-        var mediaAction = MacAction.media(.playPause)
+        var fallbackCode: UInt16?
         var launchApp: AppChoice?
         var shortcutName = ""
         var scoped = false
         var apps: [AppChoice] = []
-    }
 
-    private enum QuickBinding: String, CaseIterable {
-        case escape = "Esc", playPause = "播放/暂停", missionControl = "调度中心", openApp = "启动 App"
+        @MainActor static func forKey(_ id: String, studio: StudioModel, layer: KeyLayer) -> Self {
+            var result = Self()
+            guard let layout = studio.template?.layout, let key = layout.keys.first(where: { $0.id == id }) else { return result }
+            let match = studio.resolver(layout).resolve(key, layer: layer)
+            if let rule = studio.remapConfig.customRules.first(where: { $0.input == match.input && $0.appScope == nil }) {
+                result.input = rule.input
+                result.setAction(rule.action, layout: layout)
+            }
+            return result
+        }
 
-        var icon: String {
-            switch self {
-            case .escape: "escape"
-            case .playPause: "playpause"
-            case .missionControl: "rectangle.3.group"
-            case .openApp: "app.dashed"
+        mutating func setAction(_ action: MacAction, layout: KeyboardLayout) {
+            switch action {
+            case let .key(combo):
+                type = .key
+                let key = layout.keys.first { $0.macKeyCode == combo.keyCode }
+                fallbackCode = key == nil ? combo.keyCode : nil
+                target = key?.id ?? "mac.\(combo.keyCode)"
+                output = combo.modifiers
+            case .media, .missionControl, .spotlight, .system, .keyboard:
+                type = .preset(action)
+            case let .openApp(id, name):
+                type = .openApp
+                launchApp = AppChoice(id: id, name: name)
+            case let .shortcut(name):
+                type = .shortcut
+                shortcutName = name
+            case .disabled:
+                type = .disabled
             }
         }
     }
 
+    @State private var showLibrary = false
+    @State private var showQuickLibrary = false
     @Environment(\.studioTheme) private var theme
     @Environment(\.undoManager) private var undoManager
     let studio: StudioModel
     var openOLED: () -> Void = {}
     @State private var selectedLayer = KeyLayer.base
 
-    init(studio: StudioModel, initialLayer: KeyLayer = .base, openOLED: @escaping () -> Void = {}) {
+    init(studio: StudioModel, initialLayer: KeyLayer = .base, initialKey: String? = nil, openOLED: @escaping () -> Void = {}) {
         self.studio = studio
         self.openOLED = openOLED
         _selectedLayer = State(initialValue: initialLayer)
+        if let initialKey {
+            _selection = State(initialValue: .key(initialKey))
+            let initial = Draft.forKey(initialKey, studio: studio, layer: initialLayer)
+            _draft = State(initialValue: initial)
+            _tier = State(initialValue: initial.input == nil ? nil : .mac)
+        }
     }
 
     @State private var tier: Tier?
@@ -116,7 +139,7 @@ struct KeymapWorkspace: View {
     @State private var activeKnobID: String?
     @State private var customKnobAction = ""
 
-    private static let forwardDeleteTarget = "mac.forwardDelete"
+    private static let forwardDeleteTarget = "mac.\(MacKeyCode.forwardDelete)"
 
     private var selectedKnobID: String? {
         if case let .knob(id) = selection { return id }
@@ -186,6 +209,9 @@ struct KeymapWorkspace: View {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                 cancelRecording()
                 studio.testingInput = false
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignMainNotification)) { _ in
+                if studio.recordingTarget == .output { cancelRecording() }
             }
             .fileImporter(isPresented: $pickingApp, allowedContentTypes: [.applicationBundle]) { result in
                 switch result {
@@ -297,6 +323,17 @@ struct KeymapWorkspace: View {
         InspectorSection("整体设置", icon: "slider.horizontal.3") {
             setting("顶排用作 Mac 媒体键", "F1–F12 直接调亮度与音量，按住 Fn 恢复标准 F 键",
                     Binding(get: { studio.remapConfig.macFunctionRowEnabled }, set: studio.setFunctionRow))
+            if studio.hidutilTarget != nil,
+               let win = layout.keys.first(where: { $0.id == "MetaLeft" })?.hidUsage, win == 227,
+               let alt = layout.keys.first(where: { $0.id == "AltLeft" })?.hidUsage, alt == 226 {
+                Divider()
+                setting("交换左 Win 与左 Alt (Mac 键位)", "仅作用于当前外接键盘，免权限；如已用键盘 Fn+Tab 切到 Mac 模式则无需开启",
+                        Binding(get: {
+                            let mappings = studio.storedSystemMappings
+                            return mappings.contains(.init(sourceUsage: win, destinationUsage: alt))
+                                && mappings.contains(.init(sourceUsage: alt, destinationUsage: win))
+                        }, set: { studio.setHidutilPair(win, alt, enabled: $0) }))
+            }
             if let shortcut = Self.escapeShortcuts(in: layout).first {
                 Divider()
                 setting(shortcut.source.macKeyCode == MacKeyCode.forwardDelete ? "Delete 改为 Esc" : "Backspace 改为 Esc",
@@ -323,9 +360,9 @@ struct KeymapWorkspace: View {
         cancelRecording()
         selection = .key(key.id)
         inspector = .key
-        draft = Draft()
+        draft = Draft.forKey(key.id, studio: studio, layer: firmwareLayer)
         quickLaunchKey = nil
-        tier = nil
+        tier = draft.input == nil ? nil : .mac
         pendingQuick = []
     }
 
@@ -346,15 +383,15 @@ struct KeymapWorkspace: View {
                                 pendingQuick = []
                                 applySingleBinding(key, layout: layout)
                             }
-                            ThemedSecondaryButton("取消") { pendingQuick = []; draft = Draft() }
+                            ThemedSecondaryButton("取消") { select(key) }
                         }
                     }
                     .font(.callout).padding(10).background(.orange.opacity(0.12), in: .rect(cornerRadius: 9))
                 }
                 InspectorSection("绑定设置") {
                     InspectorFormGrid {
-                        actionFields(layout, currentTier: effective)
-                        scopeFields
+                        actionFields(layout)
+                        if draft.type != .restore { scopeFields }
                         FormRow("生效位置") {
                             if let effective {
                                 HStack {
@@ -391,12 +428,13 @@ struct KeymapWorkspace: View {
                     if let effective { Text(effective.subtitle).font(.caption).foregroundStyle(theme.muted) }
                     bindingNotes(key, layout: layout, effective: effective, rule: rule)
                     HStack {
-                        ThemedPrimaryButton(effective == .mac && selectedRule != nil ? "更新规则" : "应用绑定",
+                        let updating = effective == .mac && rule != nil && studio.remapConfig.customRules.contains { $0.id == rule?.id }
+                        ThemedPrimaryButton(draft.type == .restore ? "恢复默认" : updating ? "更新规则" : "应用绑定",
                                             icon: "checkmark", fullWidth: true) {
                             applySingleBinding(key, layout: layout)
                         }
-                        .disabled(!canApply(tier: effective, layout: layout, rule: rule))
-                        revertButton(key, match: match, effective: effective)
+                        .disabled(studio.recording || !canApply(tier: effective, layout: layout, rule: rule))
+                        if draft.type != .restore { revertButton(key, match: match, effective: effective) }
                     }
                 }
                 .disabled(!pendingQuick.isEmpty)
@@ -407,7 +445,7 @@ struct KeymapWorkspace: View {
                         .id(key.id + "." + firmwareLayer.rawValue)
                         .disabled(!pendingQuick.isEmpty)
                 }
-                ThemedSecondaryButton("整体设置", icon: "slider.horizontal.3") { selection = .none; draft = Draft() }
+                ThemedSecondaryButton("整体设置", icon: "slider.horizontal.3") { cancelRecording(); selection = .none; draft = Draft() }
                 if let input = bindingInput(match) {
                     ForEach(studio.remapConfig.customRules.filter {
                         $0.input == input && (!scopedOnly || $0.appScope != nil)
@@ -555,7 +593,12 @@ struct KeymapWorkspace: View {
     }
 
     private func needsMac(_ draft: Draft) -> Bool {
-        draft.scoped || draft.type == .media || draft.type == .openApp || draft.type == .shortcut || (draft.type == .key && !draft.output.isEmpty)
+        switch draft.type {
+        case .key: draft.scoped || !draft.output.isEmpty
+        case .disabled: draft.scoped
+        case .preset, .openApp, .shortcut: true
+        case .restore: false
+        }
     }
 
     private var firmwareLayer: KeyLayer {
@@ -578,9 +621,9 @@ struct KeymapWorkspace: View {
             selection = selected.map(KeymapSelection.key) ?? .none
             inspector = .key
             selectedLayer = next
-            tier = nil
             pendingQuick = []
-            draft = Draft()
+            draft = selected.map { Draft.forKey($0, studio: studio, layer: next) } ?? Draft()
+            tier = draft.input == nil ? nil : .mac
         })
     }
 
@@ -589,6 +632,7 @@ struct KeymapWorkspace: View {
     }
 
     private func availableTiers(_ key: KeyDescriptor, layout: KeyboardLayout, draft: Draft) -> [Tier] {
+        if draft.type == .restore { return restoreTier(key, layout: layout).map { [$0] } ?? [] }
         if selectedRule == draft.id { return [.mac] }
         var result: [Tier] = []
         let destination = layout.keys.first { $0.id == draft.target }
@@ -605,53 +649,126 @@ struct KeymapWorkspace: View {
             }
         }
         if studio.resolver(layout).resolve(key, layer: firmwareLayer).input != nil,
-           draft.type != .key || draft.target == nil || draft.target == Self.forwardDeleteTarget || destination?.macKeyCode != nil {
+           draft.type != .key || draft.target == nil || draft.target == Self.forwardDeleteTarget || draft.fallbackCode != nil || destination?.macKeyCode != nil {
             result.append(.mac)
         }
         return result
     }
 
+    private func restoreTier(_ key: KeyDescriptor, layout: KeyboardLayout) -> Tier? {
+        let match = studio.resolver(layout).resolve(key, layer: firmwareLayer)
+        if savedRule(match) != nil { return .mac }
+        if !isFnLayer, studio.storedSystemMappings.contains(where: { $0.sourceUsage == match.effectiveHIDUsage }) {
+            return .hidutil
+        }
+        if studio.boardMappings.contains(where: { $0.keyID == key.id && $0.layer == firmwareLayer }) { return .firmware }
+        return nil
+    }
+
     private func quickBindings(_ key: KeyDescriptor, layout: KeyboardLayout) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 4) {
-            ForEach(QuickBinding.allCases, id: \.self) { preset in
-                let binding = quickDraft(preset, layout: layout)
-                Group {
-                    if preset == .openApp {
-                        Menu {
-                            launchChoices { app in
-                                draft = binding
-                                draft.launchApp = app
-                                selection = .key(key.id)
-                                pendingQuick = []
-                                applySingleBinding(key, layout: layout, quick: true)
-                            } other: {
-                                draft = binding
-                                selection = .key(key.id)
-                                pendingQuick = []
-                                quickLaunchKey = key.id
-                                pickingLaunchTarget = true
-                                pickingApp = true
-                            }
-                        } label: {
-                            Label(preset.rawValue, systemImage: preset.icon)
-                                .font(.system(size: 12, weight: .medium))
-                                .frame(maxWidth: .infinity, minHeight: 36).inspectorCard(theme)
-                        }
-                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-                    } else {
-                        InspectorActionTile(title: preset.rawValue, icon: preset.icon) {
-                            pendingQuick = []
-                            draft = binding
-                            selection = .key(key.id)
-                            applySingleBinding(key, layout: layout, quick: true)
-                        }
+        let controls = KeyboardControlAction.allCases.filter { studio.isKeyboardControlSupported($0) }
+        let hasInput = studio.resolver(layout).resolve(key, layer: firmwareLayer).input != nil
+        return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+            InspectorActionTile(title: "动作库…", icon: "sparkles.rectangle.stack") {
+                cancelRecording()
+                showQuickLibrary = true
+            }
+            .help("全部动作… · 一步绑定")
+            .popover(isPresented: $showQuickLibrary) { library(layout, key: key, quick: true) }
+            quickMenu("灯光控制", "lightbulb.fill") {
+                ForEach(controls, id: \.self) { control in
+                    Button { choose(.action(.keyboard(control)), layout: layout, quickKey: key) } label: {
+                        Label(control.title, systemImage: control.symbol)
                     }
                 }
-                .disabled((preset == .escape && binding.target == nil) ||
-                          availableTiers(key, layout: layout, draft: binding).isEmpty)
-            }
+            }.disabled(!hasInput || controls.isEmpty)
+            quickMenu("Mac 效率", "macwindow") {
+                let actions = ActionPickerPopover.media + [.system(.screenshotArea), .system(.lockScreen),
+                                                           .system(.spaceLeft), .system(.spaceRight), .system(.switchApp)]
+                ForEach(actions, id: \.self) { action in
+                    Button { choose(.action(action), layout: layout, quickKey: key) } label: {
+                        Label(action.actionTitle(layout), systemImage: action.actionSymbol)
+                    }
+                }
+            }.disabled(!hasInput)
+            quickMenu("启动 App", "app.dashed") {
+                launchChoices { app in
+                    choose(.action(.openApp(bundleID: app.id, name: app.name)), layout: layout, quickKey: key)
+                } other: { choose(.otherApp, layout: layout, quickKey: key) }
+            }.disabled(!hasInput)
         }
-        .accessibilityLabel("快捷绑定")
+        .disabled(!pendingQuick.isEmpty)
+        .accessibilityLabel("一步绑定")
+    }
+
+    private func quickMenu(_ title: String, _ symbol: String, @ViewBuilder content: () -> some View) -> some View {
+        Menu(content: content) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).foregroundStyle(theme.accentText)
+                Text(title)
+                Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(theme.muted)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 36).inspectorCard(theme)
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+    }
+
+    private func library(_ layout: KeyboardLayout, key: KeyDescriptor?, quick: Bool) -> some View {
+        ActionPickerPopover(studio: studio, layout: layout, key: key,
+                            canRestore: key.flatMap { restoreTier($0, layout: layout) } != nil,
+                            allowDisabled: inspector != .key || !isFnLayer,
+                            selected: draftAction(layout), quick: quick) { choice in
+            showQuickLibrary = false
+            showLibrary = false
+            choose(choice, layout: layout, quickKey: quick ? key : nil)
+        }
+    }
+
+    private func choose(_ choice: ActionChoice, layout: KeyboardLayout, quickKey: KeyDescriptor? = nil) {
+        cancelRecording()
+        if let quickKey, choice != .restore, choice != .record {
+            selection = .key(quickKey.id)
+            tier = nil
+            draft = Draft()
+        }
+        switch choice {
+        case let .action(action):
+            draft.setAction(action, layout: layout)
+        case .original:
+            guard let key = layout.keys.first(where: { $0.id == selected }), let code = key.macKeyCode else { return }
+            draft.setAction(.key(.init(keyCode: code)), layout: layout)
+            tier = .mac
+        case .restore:
+            draft.type = .restore
+        case .otherApp:
+            draft.type = .openApp
+            quickLaunchKey = quickKey?.id
+            pickingLaunchTarget = true
+            pickingApp = true
+            return
+        case .shortcut:
+            draft.type = .shortcut
+            return
+        case let .target(id, modifiers):
+            draft.type = .key
+            draft.target = id
+            draft.fallbackCode = nil
+            draft.output = modifiers
+            if !modifiers.isEmpty { tier = .mac }
+        case .record:
+            recordOutput(layout, quickKey: quickKey)
+            return
+        }
+        if let quickKey { applySingleBinding(quickKey, layout: layout, quick: true) }
+    }
+
+    private func recordOutput(_ layout: KeyboardLayout, quickKey: KeyDescriptor? = nil) {
+        studio.recordCombo(target: .output) { combo in
+            guard let combo else { return }
+            choose(.action(.key(combo)), layout: layout, quickKey: quickKey)
+            if !combo.modifiers.isEmpty { tier = .mac }
+        }
     }
 
     @ViewBuilder private func launchChoices(select: @escaping (AppChoice) -> Void, other: @escaping () -> Void) -> some View {
@@ -676,27 +793,14 @@ struct KeymapWorkspace: View {
         }
     }
 
-    private func quickDraft(_ preset: QuickBinding, layout: KeyboardLayout) -> Draft {
-        var binding = Draft()
-        switch preset {
-        case .escape:
-            binding.target = layout.keys.first { $0.macKeyCode == MacKeyCode.escape }?.id
-        case .playPause:
-            binding.type = .media
-        case .missionControl:
-            binding.type = .media
-            binding.mediaAction = .missionControl
-        case .openApp:
-            binding.type = .openApp
-        }
-        return binding
-    }
-
     private func applySingleBinding(_ key: KeyDescriptor, layout: KeyboardLayout, quick: Bool = false) {
         let effective = effectiveTier(availableTiers(key, layout: layout, draft: draft))
         let input = bindingInput(studio.resolver(layout).resolve(key, layer: firmwareLayer))
         let rule = input.flatMap { candidate(input: $0, layout: layout) }
-        guard canApply(tier: effective, layout: layout, rule: rule) else { return }
+        guard canApply(tier: effective, layout: layout, rule: rule) else {
+            studio.message = "当前输入不支持此动作"
+            return
+        }
         if quick, effective == .mac || effective == .hidutil {
             let merged = studio.resolver(layout).mergedInputs(for: key, layer: firmwareLayer, systemOnly: effective == .hidutil)
             if !merged.isEmpty {
@@ -707,60 +811,67 @@ struct KeymapWorkspace: View {
         apply(key, tier: effective, layout: layout, rule: rule)
     }
 
-    @ViewBuilder private func actionFields(_ layout: KeyboardLayout, currentTier: Tier?) -> some View {
+    @ViewBuilder private func actionFields(_ layout: KeyboardLayout) -> some View {
+        let source = inspector == .key ? layout.keys.first { $0.id == selected } : nil
+        let action = draftAction(layout)
+        let target = layout.keys.first { $0.id == draft.target }
+        let title = action?.actionTitle(layout) ?? draftTitle(target)
         FormRow("目标动作") {
-            let actions = Destination.allCases.filter { inspector != .key || !isFnLayer || $0 != .disabled }
-            ThemedSelectMenu("目标动作", options: actions, selection: $draft.type) { $0.rawValue }
+            Button {
+                cancelRecording()
+                showLibrary = true
+            } label: {
+                HStack(spacing: 4) {
+                    ActionCaption(title: title, symbol: action?.actionSymbol ?? "sparkles.rectangle.stack",
+                                  badge: action?.shortcutBadge, appID: draft.type == .openApp ? draft.launchApp?.id : nil)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 10)).foregroundStyle(theme.muted)
+                }
+                .font(.system(size: 12, weight: .medium)).padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 30)
+                .fieldSurface(theme, in: Capsule())
+            }
+            .buttonStyle(.plain).accessibilityLabel("目标动作").accessibilityValue(title)
+            .popover(isPresented: $showLibrary) { library(layout, key: source, quick: false) }
         }
-        switch draft.type {
-        case .key:
+        if studio.recordingTarget == .output {
+            FormRow("录制目标") {
+                HStack {
+                    KeyBadges(keys: badges(studio.recordingModifiers, key: "…"))
+                    Spacer(minLength: 0)
+                    Button("Esc 取消") { cancelRecording() }.buttonStyle(.plain)
+                }
+            }
+        } else if draft.type == .key {
             FormRow("目标按键") {
                 let keys = layout.keys.filter { $0.macKeyCode != nil || $0.fwCode != nil || $0.hidUsage != nil }
                 let needsDelete = !keys.contains { $0.macKeyCode == MacKeyCode.forwardDelete }
                 let targets = [nil] + keys.map { Optional($0.id) } + (needsDelete ? [Self.forwardDeleteTarget] : [])
                 let labels = Dictionary(uniqueKeysWithValues: keys.map { ($0.id, $0.macLegend ?? $0.label) })
-                ThemedSelectMenu("目标按键", options: targets, selection: $draft.target, icon: "keyboard") { id in
-                    guard let id else { return "选择按键" }
-                    return id == Self.forwardDeleteTarget ? "Forward Delete" : labels[id] ?? id
-                }
-            }
-            if currentTier == .mac { FormRow("输出修饰") { ModifierButtonGroup(selection: $draft.output) } }
-        case .media:
-            FormRow("媒体功能") {
-                let actions = MediaKey.allCases.map(MacAction.media) + [.missionControl, .spotlight]
-                ThemedSelectMenu("媒体与 Mac 功能", options: actions, selection: $draft.mediaAction) {
-                    actionTitle($0, layout)
-                }
-            }
-        case .openApp:
-            FormRow("启动 App") {
-                Menu {
-                    launchChoices { draft.launchApp = $0 } other: {
-                        quickLaunchKey = nil
-                        pickingLaunchTarget = true
-                        pickingApp = true
+                HStack(spacing: 5) {
+                    ThemedSelectMenu("目标按键", options: targets, selection: Binding(get: { draft.target }, set: {
+                        draft.target = $0
+                        draft.fallbackCode = nil
+                    })) { id in
+                        guard let id else { return "选择按键" }
+                        return id == Self.forwardDeleteTarget ? "Forward Delete" : labels[id] ?? "键 \(draft.fallbackCode ?? 0)"
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        if let app = draft.launchApp { appLabel(app.id) }
-                        else { Label("选择要启动的 App…", systemImage: "app") }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 10, weight: .semibold)).foregroundStyle(theme.muted)
-                    }
-                    .foregroundStyle(theme.text)
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 11).frame(maxWidth: .infinity, minHeight: 28)
-                    .background(theme.text.opacity(0.05), in: Capsule())
-                    .background(theme.surface.opacity(0.75), in: Capsule())
-                    .overlay { Capsule().strokeBorder(theme.line) }
-                    .contentShape(Capsule())
+                    StudioChip(title: "录制按键", icon: "record.circle", compact: true) { recordOutput(layout) }
+                        .fixedSize().help("录制目标快捷键")
                 }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
             }
-        case .shortcut:
+            FormRow("输出修饰") { ModifierButtonGroup(selection: $draft.output) }
+        } else if draft.type == .shortcut {
             FormRow("快捷指令") { TextField("快捷指令名称", text: $draft.shortcutName) }
-        case .disabled: EmptyView()
+        }
+    }
+
+    private func draftTitle(_ key: KeyDescriptor?) -> String {
+        switch draft.type {
+        case .key: key?.label ?? "全部动作…"
+        case .shortcut: "运行快捷指令…"
+        case .openApp: "选择其他 App…"
+        case .restore: "恢复此键默认行为"
+        case .preset, .disabled: "全部动作…"
         }
     }
 
@@ -789,16 +900,27 @@ struct KeymapWorkspace: View {
     }
 
     private func candidate(input: KeyCombo, layout: KeyboardLayout) -> HostRemapRule? {
-        guard !draft.scoped || !draft.apps.isEmpty else { return nil }
+        guard !draft.scoped || !draft.apps.isEmpty, let action = draftAction(layout) else { return nil }
+        // Editing a prefilled global binding keeps its identity. Adding an app override must leave it intact.
+        if inspector == .key, selectedRule == nil, !draft.scoped, draft.input == input,
+           var existing = studio.remapConfig.customRules.first(where: { $0.input == input && $0.appScope == nil }) {
+            existing.action = action
+            return existing
+        }
+        return HostRemapRule(id: draft.id, input: input, action: action, appScope: draft.scoped ? draft.apps.map(\.id) : nil,
+                             enabled: draft.enabled)
+    }
+
+    private func draftAction(_ layout: KeyboardLayout) -> MacAction? {
         let action: MacAction
         switch draft.type {
         case .key:
             let key = layout.keys.first { $0.id == draft.target }
-            let fallback = draft.target == Self.forwardDeleteTarget ? MacKeyCode.forwardDelete : nil
+            let fallback = draft.target == Self.forwardDeleteTarget ? MacKeyCode.forwardDelete : draft.fallbackCode
             guard let code = key?.macKeyCode ?? fallback else { return nil }
             action = .key(KeyCombo(keyCode: code, modifiers: draft.output))
-        case .media:
-            action = draft.mediaAction
+        case let .preset(preset): action = preset
+        case .restore: return nil
         case .openApp:
             guard let app = draft.launchApp else { return nil }
             action = .openApp(bundleID: app.id, name: app.name)
@@ -809,11 +931,11 @@ struct KeymapWorkspace: View {
         case .disabled:
             action = .disabled
         }
-        return HostRemapRule(id: draft.id, input: input, action: action, appScope: draft.scoped ? draft.apps.map(\.id) : nil,
-                             enabled: draft.enabled)
+        return action
     }
 
     private func canApply(tier: Tier?, layout: KeyboardLayout, rule: HostRemapRule?) -> Bool {
+        if draft.type == .restore { return tier != nil }
         let destination = layout.keys.first { $0.id == draft.target }
         switch tier {
         case .mac: return rule != nil
@@ -824,6 +946,19 @@ struct KeymapWorkspace: View {
     }
 
     private func apply(_ key: KeyDescriptor, tier: Tier?, layout: KeyboardLayout, rule: HostRemapRule?) {
+        if draft.type == .restore {
+            let match = studio.resolver(layout).resolve(key, layer: firmwareLayer)
+            switch tier {
+            case .mac:
+                guard let rule = savedRule(match), studio.removeRule(rule.id, undoManager: undoManager) else { return }
+            case .hidutil:
+                if let source = match.effectiveHIDUsage { studio.setHidutil(source: source, destination: nil) }
+            case .firmware: studio.setMapping(key: key, layer: firmwareLayer, action: .restoreDefault)
+            case nil: return
+            }
+            select(key)
+            return
+        }
         let destination = layout.keys.first { $0.id == draft.target }
         switch tier {
         case .mac:
@@ -882,7 +1017,7 @@ struct KeymapWorkspace: View {
                     StudioChip(title: "全部", selected: !scopedOnly, compact: true) { scopedOnly = false }
                     StudioChip(title: "仅限 App", selected: scopedOnly, compact: true) { scopedOnly = true }
                     Spacer()
-                    StudioChip(title: "录制新组合键", icon: "plus", selected: studio.recording) {
+                    StudioChip(title: "录制新组合键", icon: "plus", selected: studio.recordingTarget == .input) {
                         startRecording(new: true)
                     }
                 }
@@ -925,14 +1060,14 @@ struct KeymapWorkspace: View {
     @ViewBuilder private func comboInspector(_ layout: KeyboardLayout) -> some View {
         let saved = studio.remapConfig.customRules.first { $0.id == selectedRule }
         let candidate = draft.input.flatMap { self.candidate(input: $0, layout: layout) }
-        if let input = draft.input, !studio.recording {
+        if let input = draft.input, studio.recordingTarget != .input {
             let key = comboTitle(KeyCombo(keyCode: input.keyCode), layout)
             let unchanged = saved != nil && saved == candidate
             hero(badges(input.modifiers, key: key), target: candidate.map { actionTitle($0.action, layout) } ?? "选择动作",
                  context: unchanged ? "" : "待保存", result: unchanged ? saved.map { studio.readiness(for: $0) } : nil, layout: layout)
         }
         InspectorSection("组合键录制器", icon: "record.circle") {
-            if studio.recording {
+            if studio.recordingTarget == .input {
                 HStack {
                     KeyBadges(keys: badges(studio.recordingModifiers, key: "…"))
                     Spacer()
@@ -940,7 +1075,7 @@ struct KeymapWorkspace: View {
                 }
             } else {
                 InspectorFormGrid {
-                    actionFields(layout, currentTier: .mac)
+                    actionFields(layout)
                     scopeFields
                     FormRow("生效位置") { Text(Tier.mac.rawValue) }
                 }
@@ -951,7 +1086,7 @@ struct KeymapWorkspace: View {
                     studio.saveRule(candidate)
                     if studio.remapConfig.customRules.contains(candidate) { edit(candidate, layout: layout) }
                 }
-                .disabled(candidate == nil)
+                .disabled(studio.recording || candidate == nil)
             }
         } accessory: {
             ThemedSecondaryButton(studio.recording ? "取消录制" : draft.input == nil ? "开始录制" : "重新录制",
@@ -1034,23 +1169,7 @@ struct KeymapWorkspace: View {
         edit.apps = (rule.appScope ?? []).map { id in
             AppChoice(id: id, name: AppIconCache.shared.name(id))
         }
-        switch rule.action {
-        case let .key(combo):
-            edit.target = layout.keys.first { $0.macKeyCode == combo.keyCode }?.id
-                ?? (combo.keyCode == MacKeyCode.forwardDelete ? Self.forwardDeleteTarget : nil)
-            edit.output = combo.modifiers
-        case .media, .missionControl, .spotlight:
-            edit.type = .media
-            edit.mediaAction = rule.action
-        case let .openApp(id, name):
-            edit.type = .openApp
-            edit.launchApp = AppChoice(id: id, name: name)
-        case let .shortcut(name):
-            edit.type = .shortcut
-            edit.shortcutName = name
-        case .disabled:
-            edit.type = .disabled
-        }
+        edit.setAction(rule.action, layout: layout)
         draft = edit
     }
 
@@ -1205,21 +1324,11 @@ struct KeymapWorkspace: View {
     }
 
     private func comboTitle(_ combo: KeyCombo, _ layout: KeyboardLayout) -> String {
-        let key = layout.keys.first { $0.macKeyCode == combo.keyCode }
-        let fallback = combo.keyCode == MacKeyCode.forwardDelete ? "Forward Delete" : "键 \(combo.keyCode)"
-        return combo.modifiers.label + (key?.macLegend ?? key?.label ?? fallback)
+        MacAction.key(combo).actionTitle(layout)
     }
 
     private func actionTitle(_ action: MacAction, _ layout: KeyboardLayout) -> String {
-        switch action {
-        case let .key(combo): comboTitle(combo, layout)
-        case let .media(key): key.title
-        case .missionControl: "调度中心"
-        case .spotlight: "聚焦搜索"
-        case let .openApp(_, name): "打开 \(name)"
-        case let .shortcut(name): "快捷指令 · \(name)"
-        case .disabled: "禁用"
-        }
+        action.actionTitle(layout)
     }
 
     static func escapeShortcuts(in layout: KeyboardLayout) -> [EscapeShortcut] {
@@ -1238,16 +1347,7 @@ struct KeymapWorkspace: View {
 
     static func functionRowLegend(for action: MacAction) -> String? {
         switch action {
-        case .media(.brightnessDown): "sun.min"
-        case .media(.brightnessUp): "sun.max"
-        case .missionControl: "rectangle.3.group"
-        case .spotlight: "magnifyingglass"
-        case .media(.previous): "backward.end.fill"
-        case .media(.playPause): "playpause.fill"
-        case .media(.next): "forward.end.fill"
-        case .media(.mute): "speaker.slash.fill"
-        case .media(.volumeDown): "speaker.wave.1.fill"
-        case .media(.volumeUp): "speaker.wave.3.fill"
+        case .media, .missionControl, .spotlight, .system, .keyboard: action.actionSymbol
         case .key, .openApp, .shortcut, .disabled: nil
         }
     }

@@ -5,8 +5,43 @@ import Foundation
 import IOKit.hidsystem
 import Testing
 @testable import MacRemap
+@testable import LuthierApp
 
 struct MacRemapReliabilityTests {
+    @Test @MainActor func outputRecorderCapturesLocallyWithoutStartingTap() async throws {
+        let app = NSApplication.shared
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), trustCheck: { _ in false },
+                                 listenCheck: { false })
+        defer { studio.cancelRecording() }
+        for demo in [false, true] {
+            studio.demo = demo
+            for (code, flags, expected): (Int, NSEvent.ModifierFlags, MacModifiers) in [
+                (kVK_F1, .function, []), (kVK_Space, .option, .option), (kVK_ANSI_4, [.command, .shift], [.command, .shift]),
+                (kVK_Escape, [], []),
+            ] {
+                var captured: KeyCombo?
+                studio.recordCombo(target: .output) { captured = $0 }
+                try #require(studio.recording && !studio.tapRunning)
+                let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                                         windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                                         isARepeat: false, keyCode: UInt16(code)))
+                app.sendEvent(event)
+                for _ in 0..<20 where studio.recording { await Task.yield() }
+                #expect(!studio.recording && studio.localKeyMonitor == nil)
+                #expect(captured == (code == kVK_Escape ? nil : KeyCombo(keyCode: UInt16(code), modifiers: expected)))
+            }
+        }
+    }
+
+    @Test @MainActor func presetSymbolsAndOutputFlags() throws {
+        for symbol in SystemPresetAction.allCases.map(\.symbol) + KeyboardControlAction.allCases.map(\.symbol) {
+            #expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil, "\(symbol)")
+        }
+        #expect(SystemPresetAction.screenshotArea.combo == KeyCombo(keyCode: UInt16(kVK_ANSI_4), modifiers: [.shift, .command]))
+        #expect(SystemPresetAction.spaceLeft.combo.eventFlags == [.maskControl, .maskSecondaryFn])
+        #expect(SystemPresetAction.lockScreen.shortcutHint == "⌃⌘Q")
+    }
+
     @Test func tapHealthRequiresBothKeyEventsFromEnabledTapsOfThisProcess() {
         func tap(_ type: CGEventType, pid: pid_t = 7, enabled: Bool = true) -> CGEventTapInformation {
             var info = CGEventTapInformation()

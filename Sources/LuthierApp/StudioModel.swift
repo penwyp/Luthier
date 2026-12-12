@@ -119,7 +119,7 @@ final class StudioModel {
     var recipeSaveTasks: [String: Task<Void, Never>] = [:]
     var recipeSaveTokens: [String: UUID] = [:]
     var recordingToken = UUID()
-    var demoKeyMonitor: Any?
+    var localKeyMonitor: Any?
     var hardwareRemap = MacRemapConfig()
     var demoRemap = MacRemapConfig()
     var verifiedSystemMappings: [HidutilMapping] = []
@@ -232,7 +232,9 @@ final class StudioModel {
     var lightPrimary = RGB(255, 46, 147)
     var lightSecondary = RGB(0, 229, 255)
     var launchAtLogin = SMAppService.mainApp.status == .enabled
-    var recording = false
+    enum RecordingTarget { case input, output }
+    var recordingTarget: RecordingTarget?
+    var recording: Bool { recordingTarget != nil }
     var reconnecting = false
     var localFileAction: LocalFileAction?
     var importMediaTask: Task<Void, Never>?
@@ -520,7 +522,7 @@ final class StudioModel {
         clipSaveTask?.cancel()
         pixelLoadTask?.cancel()
         for task in recipeSaveTasks.values { task.cancel() }
-        if let demoKeyMonitor { NSEvent.removeMonitor(demoKeyMonitor) }
+        if let localKeyMonitor { NSEvent.removeMonitor(localKeyMonitor) }
         effectReadTask?.cancel()
         liveEffectTask?.cancel()
         effectPreviewTask?.cancel()

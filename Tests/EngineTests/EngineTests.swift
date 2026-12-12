@@ -257,13 +257,35 @@ struct OledStudioTests {
 }
 
 struct MacRemapTests {
-    @Test(arguments: [MacAction.openApp(bundleID: "com.example.editor", name: "编辑器"), .shortcut(name: "工作模式"), .disabled])
+    @Test(arguments: [MacAction.openApp(bundleID: "com.example.editor", name: "编辑器"), .shortcut(name: "工作模式"), .disabled]
+          + SystemPresetAction.allCases.map(MacAction.system) + KeyboardControlAction.allCases.map(MacAction.keyboard))
     func actionRoundTripsInRule(_ action: MacAction) throws {
         let rule = HostRemapRule(input: .init(keyCode: 18, modifiers: .option), action: action,
                                  appScope: ["com.example.editor"], enabled: false)
         let data = try JSONEncoder().encode(rule)
         let restored = try JSONDecoder().decode(HostRemapRule.self, from: data)
         #expect(restored == rule)
+    }
+
+    @Test func legacyRuleAndScopedPresetsOverrideFunctionRow() throws {
+        let data = Data(#"""
+        {"id":"00000000-0000-0000-0000-000000000001","input":{"keyCode":122,"modifiers":0},"action":{"media":{"_0":16}}}
+        """#.utf8)
+        let old = try JSONDecoder().decode(HostRemapRule.self, from: data)
+        #expect(old.enabled && old.action == .media(.playPause))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        #expect(String(decoding: try encoder.encode(old.action), as: UTF8.self) == #"{"media":{"_0":16}}"#)
+        let global = MacAction.keyboard(.nextLightingEffect)
+        let scoped = MacAction.system(.screenshotArea)
+        #expect(!global.needsPostAccess && scoped.needsPostAccess)
+        var config = MacRemapConfig()
+        config.macFunctionRowEnabled = true
+        config.customRules = [.init(input: old.input, action: global),
+                              .init(input: old.input, action: scoped, appScope: ["editor"])]
+        let evaluator = RuleEvaluator(config: config)
+        #expect(evaluator.evaluate(keyCode: 122, flags: [], hwFnHeld: false, frontmostBundleID: nil) == .perform(global))
+        #expect(evaluator.evaluate(keyCode: 122, flags: [], hwFnHeld: false, frontmostBundleID: "editor") == .perform(scoped))
     }
 
     @Test func disabledRulesDoNotMaskGlobalRulesOrPassThrough() {

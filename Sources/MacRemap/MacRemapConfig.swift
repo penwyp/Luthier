@@ -89,9 +89,89 @@ public enum MacKeyCode {
     }
 }
 
+public enum SystemPresetAction: String, Sendable, Codable, CaseIterable, Hashable {
+    public enum Category: String, CaseIterable, Sendable {
+        case spacesAndWindows, systemAndCapture, editingAndBrowser
+    }
+
+    case appExpose, spaceLeft, spaceRight, switchApp, switchAppWindow, minimizeWindow, hideApp
+    case lockScreen, screenshotArea, screenshotFull, screenshotTool, emojiPicker, switchInputSource
+    case closeTab, newTab, reopenTab, browserBack, browserForward, copy, paste, undo, redo
+
+    public var category: Category {
+        switch self {
+        case .appExpose, .spaceLeft, .spaceRight, .switchApp, .switchAppWindow, .minimizeWindow, .hideApp:
+            .spacesAndWindows
+        case .lockScreen, .screenshotArea, .screenshotFull, .screenshotTool, .emojiPicker, .switchInputSource:
+            .systemAndCapture
+        case .closeTab, .newTab, .reopenTab, .browserBack, .browserForward, .copy, .paste, .undo, .redo:
+            .editingAndBrowser
+        }
+    }
+
+    public var title: String { definition.title }
+    public var symbol: String { definition.symbol }
+    public var shortcutHint: String { definition.modifiers.label + definition.key }
+    public var combo: KeyCombo { KeyCombo(keyCode: UInt16(definition.code), modifiers: definition.modifiers) }
+
+    private var definition: (title: String, symbol: String, key: String, code: Int, modifiers: MacModifiers) {
+        switch self {
+        case .appExpose: ("应用窗口", "rectangle.on.rectangle", "↓", kVK_DownArrow, .control)
+        case .spaceLeft: ("左侧桌面", "arrow.left.to.line.compact", "←", kVK_LeftArrow, .control)
+        case .spaceRight: ("右侧桌面", "arrow.right.to.line.compact", "→", kVK_RightArrow, .control)
+        case .switchApp: ("切换应用", "square.2.layers.3d", "Tab", kVK_Tab, .command)
+        case .switchAppWindow: ("同应用切窗", "macwindow.on.rectangle", "`", kVK_ANSI_Grave, .command)
+        case .minimizeWindow: ("最小化窗口", "minus.rectangle", "M", kVK_ANSI_M, .command)
+        case .hideApp: ("隐藏当前 App", "eye.slash", "H", kVK_ANSI_H, .command)
+        case .lockScreen: ("锁定屏幕", "lock.fill", "Q", kVK_ANSI_Q, [.control, .command])
+        case .screenshotArea: ("区域截屏", "viewfinder", "4", kVK_ANSI_4, [.shift, .command])
+        case .screenshotFull: ("全屏截屏", "camera.viewfinder", "3", kVK_ANSI_3, [.shift, .command])
+        case .screenshotTool: ("截屏与录屏", "record.circle", "5", kVK_ANSI_5, [.shift, .command])
+        case .emojiPicker: ("表情与符号", "face.smiling", "Space", kVK_Space, [.control, .command])
+        case .switchInputSource: ("切换输入法", "globe", "Space", kVK_Space, .control)
+        case .closeTab: ("关闭标签页", "xmark.square", "W", kVK_ANSI_W, .command)
+        case .newTab: ("新建标签页", "plus.square", "T", kVK_ANSI_T, .command)
+        case .reopenTab: ("恢复标签页", "arrow.uturn.backward.square", "T", kVK_ANSI_T, [.shift, .command])
+        case .browserBack: ("后退", "chevron.backward", "[", kVK_ANSI_LeftBracket, .command)
+        case .browserForward: ("前进", "chevron.forward", "]", kVK_ANSI_RightBracket, .command)
+        case .copy: ("复制", "doc.on.doc", "C", kVK_ANSI_C, .command)
+        case .paste: ("粘贴", "doc.on.clipboard", "V", kVK_ANSI_V, .command)
+        case .undo: ("撤销", "arrow.uturn.backward", "Z", kVK_ANSI_Z, .command)
+        case .redo: ("重做", "arrow.uturn.forward", "Z", kVK_ANSI_Z, [.shift, .command])
+        }
+    }
+}
+
+public enum KeyboardControlAction: String, Sendable, Codable, CaseIterable, Hashable {
+    case backlightToggle, backlightBrightnessUp, backlightBrightnessDown
+    case nextLightingEffect, previousLightingEffect, stopMacLighting
+    case cycleOledDisplay, toggleOledSpectrum, nextProfile, previousProfile
+
+    public var title: String { definition.title }
+    public var shortLabel: String { definition.label }
+    public var symbol: String { definition.symbol }
+
+    private var definition: (title: String, label: String, symbol: String) {
+        switch self {
+        case .backlightToggle: ("键盘背光开 / 关", "背光", "lightbulb.slash")
+        case .backlightBrightnessUp: ("键盘背光调亮", "背光 +", "light.max")
+        case .backlightBrightnessDown: ("键盘背光调暗", "背光 −", "light.min")
+        case .nextLightingEffect: ("下一个板载灯效", "灯效 +", "sparkles")
+        case .previousLightingEffect: ("上一个板载灯效", "灯效 −", "wand.and.stars")
+        case .stopMacLighting: ("恢复板载灯效", "停动效", "stop.circle")
+        case .cycleOledDisplay: ("切换屏幕画面", "切屏", "tv")
+        case .toggleOledSpectrum: ("开关实时频谱", "频谱", "waveform")
+        case .nextProfile: ("下一个配置 (P+)", "P+", "rectangle.stack")
+        case .previousProfile: ("上一个配置 (P−)", "P−", "rectangle.stack.badge.minus")
+        }
+    }
+}
+
 public enum MacAction: Sendable, Codable, Equatable, Hashable {
     case key(KeyCombo)
     case media(MediaKey)
+    case system(SystemPresetAction)
+    case keyboard(KeyboardControlAction)
     case missionControl
     case spotlight
     case openApp(bundleID: String, name: String)
@@ -100,8 +180,8 @@ public enum MacAction: Sendable, Codable, Equatable, Hashable {
 
     public var needsPostAccess: Bool {
         switch self {
-        case .disabled, .openApp, .shortcut: false
-        case .key, .media, .missionControl, .spotlight: true
+        case .disabled, .openApp, .shortcut, .keyboard: false
+        case .key, .media, .missionControl, .spotlight, .system: true
         }
     }
 }

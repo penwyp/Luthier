@@ -260,7 +260,7 @@ extension StudioModel {
         editDynamicEffect(value, immediate: false)
     }
 
-    private func editDynamicEffect(_ value: DynamicEffectValue, immediate: Bool) {
+    func editDynamicEffect(_ value: DynamicEffectValue, immediate: Bool) {
         if value.brightness == 0, let previous = editingDynamicEffect?.brightness, previous > 0 {
             brightnessBeforeOff[activeProfile] = previous
         }

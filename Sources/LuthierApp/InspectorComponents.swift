@@ -10,7 +10,7 @@ extension View {
             .contentShape(shape)
     }
 
-    fileprivate func fieldSurface<S: InsettableShape>(_ theme: AppTheme, in shape: S, highlighted: Bool = false) -> some View {
+    func fieldSurface<S: InsettableShape>(_ theme: AppTheme, in shape: S, highlighted: Bool = false) -> some View {
         background(theme.text.opacity(0.05), in: shape)
             .background(theme.surface.opacity(0.75), in: shape)
             .overlay { shape.strokeBorder(highlighted ? theme.accent.opacity(0.7) : theme.line) }
