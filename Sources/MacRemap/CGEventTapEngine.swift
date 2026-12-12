@@ -17,6 +17,62 @@ public func openAccessibilitySettings() {
     }
 }
 
+public func inputMonitoringTrusted() -> Bool { CGPreflightListenEventAccess() }
+
+@discardableResult
+public func requestInputMonitoring() -> Bool { CGRequestListenEventAccess() }
+
+@MainActor
+public func openInputMonitoringSettings() {
+    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+        NSWorkspace.shared.open(url)
+    }
+}
+
+public struct TapHealth: Sendable, Equatable {
+    public let hasActiveTap: Bool
+    public let receivesKeyEvents: Bool
+    public let eventsOfInterest: UInt64
+    public let tapEnabled: Bool
+
+    public init(hasActiveTap: Bool, receivesKeyEvents: Bool, eventsOfInterest: UInt64, tapEnabled: Bool) {
+        self.hasActiveTap = hasActiveTap
+        self.receivesKeyEvents = receivesKeyEvents
+        self.eventsOfInterest = eventsOfInterest
+        self.tapEnabled = tapEnabled
+    }
+
+    private static let keyMask: CGEventMask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
+    fileprivate static let requestedMask = keyMask | (1 << CGEventType.flagsChanged.rawValue)
+    public static let healthy = TapHealth(hasActiveTap: true, receivesKeyEvents: true,
+                                          eventsOfInterest: requestedMask, tapEnabled: true)
+    fileprivate static let inactive = TapHealth(hasActiveTap: false, receivesKeyEvents: false,
+                                                eventsOfInterest: 0, tapEnabled: false)
+
+    init(taps: some Sequence<CGEventTapInformation>, pid: pid_t) {
+        var registered = false
+        var enabled = false
+        var mask: CGEventMask = 0
+        for tap in taps where tap.tappingProcess == pid {
+            registered = true
+            guard tap.enabled else { continue }
+            enabled = true
+            mask |= tap.eventsOfInterest
+        }
+        self.init(hasActiveTap: registered, receivesKeyEvents: mask & Self.keyMask == Self.keyMask,
+                  eventsOfInterest: mask, tapEnabled: enabled)
+    }
+}
+
+public func inspectProcessEventTapHealth(pid: pid_t = getpid()) -> TapHealth {
+    var count: UInt32 = 0
+    guard CGGetEventTapList(0, nil, &count) == .success, count > 0 else { return .inactive }
+    var taps = Array(repeating: CGEventTapInformation(), count: Int(count))
+    var actual: UInt32 = 0
+    guard CGGetEventTapList(count, &taps, &actual) == .success else { return .inactive }
+    return TapHealth(taps: taps.prefix(Int(actual)), pid: pid)
+}
+
 public enum EventTapError: Error, LocalizedError {
     case accessibilityRequired, creationFailed
 
@@ -41,6 +97,7 @@ public enum RecordingEvent: Sendable, Equatable {
 
 public enum TapRuntimeEvent: Sendable, Equatable {
     case disabled, restarted, failed(String, inputTimestamp: UInt64? = nil), postAccessDenied, postAccessRestored
+    case keyEventsDegraded(eventsOfInterest: UInt64), keyEventsRestored
     case diagnostic(KeyCombo, RemapDecision, rawFlags: String, timestamp: UInt64)
     case submitted(MacAction)
 }
@@ -177,6 +234,8 @@ public final class CGEventTapEngine: Sendable {
 
     public func setDiagnosticsEnabled(_ enabled: Bool) { worker.update { $0.diagnostics = enabled } }
 
+    public func currentHealth() -> TapHealth { inspectProcessEventTapHealth() }
+
     public func start() throws {
         do {
             guard accessibilityTrusted() else { throw EventTapError.accessibilityRequired }
@@ -216,7 +275,8 @@ private final class TapWorker: @unchecked Sendable {
 
     private func report(_ event: TapRuntimeEvent) {
         condition.lock()
-        let callback = input.callback
+        // A restart may already have installed the next session's callback while this tap drains.
+        let callback = lifecycle == .stopping ? nil : input.callback
         condition.unlock()
         if let callback { notifications.async { callback(event) } }
     }
@@ -255,6 +315,7 @@ private final class TapWorker: @unchecked Sendable {
 
     // The following properties are confined to the event tap's thread.
     private var tap: CFMachPort?
+    private var keyEventsDegraded = false
     private var held: [UInt16: HeldAction] = [:]
     private var passed = Set<UInt16>()
     private var recorded = Set<UInt16>()
@@ -297,12 +358,27 @@ private final class TapWorker: @unchecked Sendable {
         condition.unlock()
     }
 
+    private func checkKeyEvents(_ event: String) {
+        let health = inspectProcessEventTapHealth()
+        let mask = "0x" + String(health.eventsOfInterest, radix: 16)
+        StudioLogger.shared.log(event, [
+            "eventsOfInterest": mask, "receivesKeyEvents": String(health.receivesKeyEvents),
+            "listenAccess": String(inputMonitoringTrusted()), "postAccess": String(CGPreflightPostEventAccess())
+        ])
+        if !health.receivesKeyEvents {
+            StudioLogger.shared.log("tap.keyEventsDegraded", ["eventsOfInterest": mask])
+            report(.keyEventsDegraded(eventsOfInterest: health.eventsOfInterest))
+        } else if keyEventsDegraded {
+            StudioLogger.shared.log("tap.keyEventsRestored")
+            report(.keyEventsRestored)
+        }
+        keyEventsDegraded = !health.receivesKeyEvents
+    }
+
     private func run() {
-        let types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged]
-        let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         let pointer = Unmanaged.passUnretained(self).toOpaque()
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
-                                          options: .defaultTap, eventsOfInterest: mask,
+                                          options: .defaultTap, eventsOfInterest: TapHealth.requestedMask,
                                           callback: Self.callback, userInfo: pointer),
               let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             condition.lock()
@@ -316,7 +392,7 @@ private final class TapWorker: @unchecked Sendable {
         let loop = CFRunLoopGetCurrent()!
         CFRunLoopAddSource(loop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        StudioLogger.shared.log("tap.started")
+        checkKeyEvents("tap.started")
         condition.lock()
         runLoop = loop
         lifecycle = .running
@@ -351,8 +427,8 @@ private final class TapWorker: @unchecked Sendable {
             if let tap {
                 CGEvent.tapEnable(tap: tap, enable: true)
                 if CGEvent.tapIsEnabled(tap: tap) {
-                    StudioLogger.shared.log("tap.restarted")
                     report(.restarted)
+                    checkKeyEvents("tap.restarted")
                 } else {
                     StudioLogger.shared.log("tap.restartFailed")
                     unavailable("键盘监听已停止")

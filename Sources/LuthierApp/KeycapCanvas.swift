@@ -47,18 +47,20 @@ struct KeyboardStage: View {
             let padding = min(22, max(6, min(proxy.size.width, proxy.size.height) * 0.035))
             let rim = padding * 0.4
             let spacing = padding * 0.55
+            let headerHeight: CGFloat = 20
             let chrome = (padding + rim) * 2
             let available = CGSize(width: max(0, proxy.size.width - chrome),
-                                   height: max(0, proxy.size.height - chrome - spacing - 20))
+                                   height: max(0, proxy.size.height - chrome - spacing - headerHeight))
             let fit = KeyboardProjection(bounds: template.layout.boundingBox, fitting: available)
             let factor = scale(pinch)
             VStack(spacing: spacing) {
-                header.frame(width: fit.size.width + 2 * rim, height: 20)
+                header.frame(width: fit.size.width + 2 * rim, height: headerHeight)
                 // Real layout dimensions change with magnification. Native two-finger
                 // scrolling pans without taking over one-finger painting or selection.
                 ScrollView([.horizontal, .vertical]) {
                     canvas
                         .environment(\.stageDisplay, template.oled)
+                        .environment(\.stageAnimationEnabled, studio.shouldAnimateUI)
                         .frame(width: fit.size.width * factor, height: fit.size.height * factor)
                         .padding(rim)
                 }
@@ -74,6 +76,7 @@ struct KeyboardStage: View {
                     .updating($pinch) { value, state, _ in state = value.magnification }
                     .onEnded { zoom = scale($0.magnification) })
             }
+            .frame(width: fit.size.width + 2 * rim, height: fit.size.height + 2 * rim + spacing + headerHeight)
             .padding(padding)
             .background(LinearGradient(colors: theme.chassis, startPoint: .topLeading, endPoint: .bottomTrailing),
                         in: .rect(cornerRadius: theme.isDark ? 19 : 23))

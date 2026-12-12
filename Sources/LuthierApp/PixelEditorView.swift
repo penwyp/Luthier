@@ -195,8 +195,7 @@ struct PixelEditorView: View {
     private func tools(_ editor: PixelEditor) -> some View {
         VStack(spacing: 7) {
             HStack(spacing: 5) {
-                ColorPicker("画笔颜色", selection: color, supportsOpacity: false).labelsHidden()
-                Spacer(minLength: 0)
+                ThemedColorPicker.init(title: "画笔颜色", selection: color, compact: true)
                 ForEach(PixelTool.allCases, id: \.self) { tool in
                     StudioChip(title: tool.rawValue, icon: tool.icon, selected: studio.pixelTool == tool, compact: true) {
                         studio.pixelTool = tool

@@ -27,6 +27,7 @@ public actor SimulatedDevice: KeyboardDevice, BatteryReporting, OnboardEffects, 
     private var profileRAM: [UInt8: SimulationSnapshot] = [:]
     private var profileFlash: [UInt8: SimulationSnapshot] = [:]
     private let keymapFlashURL: URL?
+    private let uploadStepDelay: Duration
     private let defaults: SimulationSnapshot
     private var activeUpload = false
     private var leaseID: UUID?
@@ -37,10 +38,11 @@ public actor SimulatedDevice: KeyboardDevice, BatteryReporting, OnboardEffects, 
     )
 
     public init(template: KeyboardTemplate, directLightingProfile: DirectLightingProfile = .init(),
-                keymapFlashURL: URL? = nil) throws {
+                keymapFlashURL: URL? = nil, uploadStepDelay: Duration = .milliseconds(20)) throws {
         try TemplateValidator.validate(template)
         self.template = template
         self.keymapFlashURL = keymapFlashURL
+        self.uploadStepDelay = uploadStepDelay
         self.directLightingProfile = directLightingProfile
         let match = template.matches.first
         identity = DeviceIdentity(link: match?.link ?? .wired, vid: match?.vid ?? 0, pid: match?.pid ?? 0,
@@ -240,7 +242,7 @@ public actor SimulatedDevice: KeyboardDevice, BatteryReporting, OnboardEffects, 
         let batchSize = max(20, total / 40)
         for offset in stride(from: 0, to: total, by: batchSize) {
             try Task.checkCancellation()
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: uploadStepDelay)
             let completed = min(total, offset + batchSize)
             onProgress?(OledUploadProgress(completedPackets: completed, totalPackets: total,
                                            packetsPerSecond: Double(completed - offset) * 50))

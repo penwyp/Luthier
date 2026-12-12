@@ -165,8 +165,7 @@ extension StudioModel {
     var editingEffect: LightingEffect? {
         if case let .dynamic(value) = lightingDraft { return value.legacyEffect }
         if let draftEffect { return correctingDirection(draftEffect) }
-        guard let reportedEffect else { return nil }
-        return boardEffect ?? newEffect(reportedEffect)
+        return boardEffect ?? editingDynamicEffect?.legacyEffect
     }
 
     var boardDynamicEffect: DynamicEffectValue? {
@@ -183,8 +182,62 @@ extension StudioModel {
         case let .legacy(effect): return DynamicEffectValue(correctingDirection(effect))
         case nil:
             guard let descriptor = reportedDynamicEffect else { return nil }
-            return boardDynamicEffect ?? newDynamicEffect(descriptor)
+            return boardDynamicEffect ?? savedEffectPreset(for: descriptor) ?? newDynamicEffect(descriptor)
         }
+    }
+
+    var lightingPresetScopeKey: String {
+        let identity: String
+        if let storageKey, !storageKey.canonicalID.isEmpty {
+            identity = "\(template?.driver ?? "default"):\(storageKey.confidence.rawValue):\(storageKey.canonicalID)"
+        } else {
+            identity = template?.id ?? "default"
+        }
+        return "\(identity)|\(activeProfile.map(String.init) ?? "0")"
+    }
+
+    func savedEffectPreset(for descriptor: DynamicEffectDescriptor) -> DynamicEffectValue? {
+        guard var value = effectPresets["\(lightingPresetScopeKey)|\(descriptor.id)"],
+              value.effectID == descriptor.id else { return nil }
+        // A driver update can change both option codes and the set or range of sliders.
+        let params = LightingParameters(descriptor)
+        if !params.directions.contains(where: { $0.code == value.direction }) {
+            value.direction = params.directions.first?.code ?? 0
+        }
+        if !params.widths.contains(where: { $0.code == value.gradientWidth }) {
+            value.gradientWidth = params.widths.first?.code ?? 1
+        }
+        let previous = value.customValues
+        value.customValues.removeAll()
+        for slider in params.sliders {
+            value.customValues[slider.id] = slider.effectValue(previous[slider.id]?.numeric ?? slider.min)
+        }
+        value.brightness = min(value.brightness, 100)
+        if value.palette.count != params.paletteSize { value.palette = [] }
+        if value.gradient.count > params.maxStops || value.gradient.contains(where: { $0.position > 100 }) {
+            value.gradient = []
+        }
+        return value
+    }
+
+    func rememberEffectPreset(_ value: DynamicEffectValue) {
+        let key = "\(lightingPresetScopeKey)|\(value.effectID)"
+        if effectPresets[key] != value { effectPresets[key] = value }
+    }
+
+    func resetEffectPreset(for descriptor: DynamicEffectDescriptor) {
+        cancelEffectPreview()
+        effectPresets.removeValue(forKey: "\(lightingPresetScopeKey)|\(descriptor.id)")
+        lightingDraft = .dynamic(newDynamicEffect(descriptor))
+    }
+
+    func selectDynamicEffect(_ descriptor: DynamicEffectDescriptor) {
+        let applied = boardDynamicEffect
+        let value = savedEffectPreset(for: descriptor)
+            ?? (applied?.effectID == descriptor.id ? applied : nil)
+            ?? newDynamicEffect(descriptor)
+        // Browsing cards alone must not create a custom preset.
+        if editingDynamicEffect != value { lightingDraft = .dynamic(value) }
     }
 
     func newDynamicEffect(_ descriptor: DynamicEffectDescriptor) -> DynamicEffectValue {
@@ -203,10 +256,12 @@ extension StudioModel {
         if value.brightness == 0, let previous = editingDynamicEffect?.brightness, previous > 0 {
             brightnessBeforeOff[activeProfile] = previous
         }
+        rememberEffectPreset(value)
         lightingDraft = .dynamic(value)
     }
 
     func quickDynamicEffect(_ descriptor: DynamicEffectDescriptor) -> DynamicEffectValue {
+        if let saved = savedEffectPreset(for: descriptor) { return saved }
         if let kind = descriptor.legacyKind, descriptor == kind.descriptor.asDynamic,
            (boardDynamicEffect ?? editingDynamicEffect)?.legacyEffect != nil {
             return DynamicEffectValue(quickEffect(kind))
@@ -239,6 +294,7 @@ extension StudioModel {
         if effect.brightness == 0, let previous = editingEffect?.brightness, previous > 0 {
             brightnessBeforeOff[activeProfile] = previous
         }
+        rememberEffectPreset(DynamicEffectValue(effect))
         draftEffect = effect
     }
 
@@ -275,11 +331,13 @@ extension StudioModel {
 
     func setEffect(_ effect: LightingEffect) {
         cancelEffectPreview()
+        rememberEffectPreset(DynamicEffectValue(effect))
         applyEffect(.legacy(effect))
     }
 
     func setDynamicEffect(_ value: DynamicEffectValue) {
         cancelEffectPreview()
+        rememberEffectPreset(value)
         applyEffect(.dynamic(value))
     }
 
@@ -345,7 +403,10 @@ extension StudioModel {
             self.playback = .starting
             do {
                 try await self.lighting.start(device: device, settings: settings, onFrame: { [weak self] frame in
-                    Task { @MainActor in if self?.lightingToken == token { self?.liveColors = frame } }
+                    Task { @MainActor in
+                        guard let self, self.lightingToken == token, self.shouldAnimateUI else { return }
+                        self.liveColors = frame
+                    }
                 }, onStatus: { [weak self] state in
                     Task { @MainActor in
                         guard let self, self.lightingToken == token else { return }

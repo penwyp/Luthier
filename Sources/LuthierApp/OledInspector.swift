@@ -3,6 +3,13 @@ import OledStudio
 import SwiftUI
 import UniformTypeIdentifiers
 
+private extension RenderedFrame {
+    func playbackDelay(for asset: OledAssetSummary, spec: OledSpec) -> Duration {
+        let delay = asset.recipe.fpsOverride.map { Int(ceil(1000 / Double(max(1, $0)))) } ?? delayMs
+        return .milliseconds(max(spec.minFrameMs, delay))
+    }
+}
+
 @MainActor @Observable
 final class OledPreviewPlayer {
     var matrixFrame: OledFrame?
@@ -54,8 +61,7 @@ final class OledPreviewPlayer {
                     }
                     return
                 }
-                let delay = asset.recipe.fpsOverride.map { Int(ceil(1000 / Double(max(1, $0)))) } ?? result.delayMs
-                try await Task.sleep(for: .milliseconds(max(spec.minFrameMs, delay)))
+                try await Task.sleep(for: result.playbackDelay(for: asset, spec: spec))
                 guard token == generation, playing, current == index, adjustment == nil else { return }
                 index = current == range.upperBound ? range.lowerBound : current + 1
             }
@@ -94,16 +100,20 @@ struct OledPreviewBinding: ViewModifier {
         let adjustment: OledRecipe?
         let playing: Bool
         let seek: UUID
+        let active: Bool
     }
 
     func body(content: Content) -> some View {
         let player = studio.oledPreview
         let key = PreviewKey(asset: studio.selectedOledAsset, spec: spec, adjustment: player.adjustment,
-                             playing: player.playing, seek: player.seekID)
-        if spec.kind == .dotMatrix {
-            content.task(id: key) { await studio.playPixelFrames() }
-        } else {
-            content.task(id: key) { await player.play(asset: key.asset, spec: spec, renderer: studio.renderer) }
+                             playing: player.playing, seek: player.seekID, active: studio.shouldAnimateUI)
+        content.task(id: key) {
+            guard key.active else { return }
+            if spec.kind == .dotMatrix {
+                await studio.playPixelFrames()
+            } else {
+                await player.play(asset: key.asset, spec: spec, renderer: studio.renderer)
+            }
         }
     }
 }
@@ -118,32 +128,36 @@ struct OledTrimmer: View {
     @State private var editing = false
 
     var body: some View {
-        StudioPanel {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack {
-                    StudioSectionTitle(title: "素材剪辑", icon: "film.stack")
-                    Spacer()
-                    if let asset = studio.selectedOledAsset {
-                        Text(asset.name).font(.caption).lineLimit(1).foregroundStyle(theme.muted)
-                        StudioChip(title: studio.oledPreview.playing ? "暂停预览" : "播放预览",
-                                   icon: studio.oledPreview.playing ? "pause.fill" : "play.fill") {
-                            studio.oledPreview.playing.toggle()
+        StudioPanel(padding: 8) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        StudioSectionTitle(title: "素材剪辑", icon: "film.stack")
+                        Spacer()
+                        if let asset = studio.selectedOledAsset {
+                            Text(asset.name).font(.caption).lineLimit(1).foregroundStyle(theme.muted)
+                            StudioChip(title: studio.oledPreview.playing ? "暂停预览" : "播放预览",
+                                       icon: studio.oledPreview.playing ? "pause.fill" : "play.fill", compact: true) {
+                                studio.oledPreview.playing.toggle()
+                            }
+                            .disabled((asset.recipe.frameRange(count: asset.frameCount)?.count ?? 0) < 2)
                         }
-                        .disabled((asset.recipe.frameRange(count: asset.frameCount)?.count ?? 0) < 2)
+                    }
+                    if let asset = studio.selectedOledAsset {
+                        let recipe = draftRecipe
+                        if let range = recipe.frameRange(count: asset.frameCount), asset.frameCount > 1 {
+                            trimControls(asset, recipe: recipe, range: range)
+                        }
+                        imageControls(asset, recipe: recipe)
+                        OledFilmstrip(studio: studio, asset: asset, spec: spec)
+                    } else {
+                        Text(studio.previewNativePreset == nil ? "导入图片、GIF 或视频开始编辑。" : "当前为键盘内置显示。选择素材或槽位即可裁剪。")
+                            .font(.caption).foregroundStyle(theme.muted)
                     }
                 }
-                if let asset = studio.selectedOledAsset {
-                    let recipe = draftRecipe
-                    if let range = recipe.frameRange(count: asset.frameCount), asset.frameCount > 1 {
-                        trimControls(asset, recipe: recipe, range: range)
-                    }
-                    imageControls(asset, recipe: recipe)
-                    OledPlayhead(studio: studio, asset: asset, spec: spec)
-                } else {
-                    Text(studio.previewNativePreset == nil ? "导入图片、GIF 或视频开始编辑。" : "当前为键盘内置显示。选择素材或槽位即可裁剪。")
-                        .font(.caption).foregroundStyle(theme.muted)
-                }
+                .padding(.horizontal, 2)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
         .onChange(of: studio.selectedOledAsset, initial: true) { _, asset in
             endAdjustment()
@@ -173,7 +187,11 @@ struct OledTrimmer: View {
                 get: { recipe.fpsOverride.map { min(maximum, max(1, $0)) } },
                 set: { fps in change(asset, recipe) { $0.fpsOverride = fps } }
             ), compact: true) { fps in fps.map { "\($0) FPS" } ?? "原始" }
-            Spacer(minLength: 0)
+            if range.count > 1 {
+                OledPlayhead(player: studio.oledPreview, range: range)
+            } else {
+                Spacer(minLength: 0)
+            }
         }
         .font(.caption)
     }
@@ -231,6 +249,17 @@ struct OledTrimmer: View {
 }
 
 private struct OledPlayhead: View {
+    let player: OledPreviewPlayer
+    let range: ClosedRange<Int>
+
+    var body: some View {
+        Slider(value: Binding(get: { Double(player.index) }, set: { player.seek(to: Int($0)) }),
+               in: Double(range.lowerBound)...Double(range.upperBound), step: 1) { Text("播放头") }
+        Text("帧 \(player.index + 1)").font(.caption2.monospacedDigit()).frame(minWidth: 38)
+    }
+}
+
+private struct OledFilmstrip: View {
     @Environment(\.studioTheme) private var theme
     let studio: StudioModel
     let asset: OledAssetSummary
@@ -243,36 +272,27 @@ private struct OledPlayhead: View {
         let displayed = min(count, 12)
         let indices = displayed <= 1 ? Array(0..<displayed)
             : (0..<displayed).map { $0 * (count - 1) / (displayed - 1) }
-        return VStack(alignment: .leading, spacing: 5) {
-            if count > 1 {
-                HStack {
-                    Slider(value: Binding(get: { Double(player.index) }, set: { player.seek(to: Int($0)) }),
-                           in: Double(range.lowerBound)...Double(range.upperBound), step: 1) { Text("播放头") }
-                    Text("帧 \(player.index + 1)").font(.caption2.monospacedDigit())
-                }
-            }
-            ScrollView(.horizontal) {
-                HStack(spacing: 5) {
-                    ForEach(indices, id: \.self) { index in
-                        Button { player.seek(to: range.lowerBound + index) } label: {
-                            VStack(spacing: 3) {
-                                OledThumbnail(asset: asset, index: range.lowerBound + index, spec: spec,
-                                              renderer: studio.renderer, paused: player.isLoading || player.adjustment != nil)
-                                Text("帧 \(range.lowerBound + index + 1)").font(.caption2)
-                            }
-                            .padding(4)
-                            .background(theme.surface, in: RoundedRectangle(cornerRadius: 6))
-                            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(player.index == range.lowerBound + index ? theme.accent : theme.line) }
+        return ScrollView(.horizontal) {
+            HStack(spacing: 5) {
+                ForEach(indices, id: \.self) { index in
+                    Button { player.seek(to: range.lowerBound + index) } label: {
+                        VStack(spacing: 3) {
+                            OledThumbnail(asset: asset, index: range.lowerBound + index, spec: spec,
+                                          renderer: studio.renderer, paused: player.isLoading || player.adjustment != nil)
+                            Text("帧 \(range.lowerBound + index + 1)").font(.caption2)
                         }
-                        .buttonStyle(.plain)
+                        .padding(4)
+                        .background(theme.surface, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(player.index == range.lowerBound + index ? theme.accent : theme.line) }
                     }
+                    .buttonStyle(.plain)
                 }
             }
-            .scrollIndicators(.hidden)
         }
+        .scrollIndicators(.hidden)
     }
-
 }
+
 private struct ThumbnailKey: Equatable {
     let assetID: String
     let revision: UInt64
@@ -335,6 +355,7 @@ private struct OledPoster: View {
 
 struct OledInspector: View {
     @Environment(\.studioTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let studio: StudioModel
     let spec: OledSpec
     @State private var trigger = DualSlotInteractionEngine.Trigger.screen
@@ -369,7 +390,8 @@ struct OledInspector: View {
                     .font(.system(size: 11)).foregroundStyle(theme.muted)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 3), spacing: 8) {
                     ForEach(0..<spec.nativePresets, id: \.self) { index in
-                        NativePresetCard(preset: spec.presetDescriptor(at: index), selected: studio.showingNative(index)) {
+                        NativePresetCard(preset: spec.presetDescriptor(at: index), selected: studio.showingNative(index),
+                                         dotMatrix: spec.kind == .dotMatrix, animating: studio.shouldAnimateUI && !reduceMotion) {
                             studio.showNative(UInt8(index))
                         }
                     }
@@ -502,45 +524,32 @@ extension OledSpec {
     }
 }
 
-struct NativePresetArtwork: View {
-    @Environment(\.studioTheme) private var theme
-    let preset: OledPresetDescriptor
-    var large = false
-
-    var body: some View {
-        let glow = theme.accent
-        ZStack {
-            Color.black
-            RadialGradient(colors: [glow.opacity(0.32), glow.opacity(0.04), .clear],
-                           center: .center, startRadius: 0, endRadius: large ? 86 : 41)
-            Image(systemName: preset.symbol)
-                .font(.system(size: large ? 37 : 20, weight: .medium))
-                .foregroundStyle(LinearGradient(colors: [.white, glow], startPoint: .top, endPoint: .bottom))
-                .shadow(color: glow.opacity(0.65), radius: large ? 9 : 4)
-            Canvas { context, size in
-                var lines = Path()
-                for y in stride(from: CGFloat.zero, to: size.height, by: 3) {
-                    lines.move(to: CGPoint(x: 0, y: y))
-                    lines.addLine(to: CGPoint(x: size.width, y: y))
-                }
-                context.stroke(lines, with: .color(.white.opacity(0.09)), lineWidth: 0.6)
-            }
-        }
-        .accessibilityHidden(true)
-    }
-}
-
 private struct NativePresetCard: View {
     @Environment(\.studioTheme) private var theme
     let preset: OledPresetDescriptor
     let selected: Bool
+    let dotMatrix: Bool
+    let animating: Bool
     let action: () -> Void
     @State private var hovered = false
+
+    @ViewBuilder private var artwork: some View {
+        if dotMatrix {
+            // Matrix presets have their own expression descriptors.
+            Color.black.overlay {
+                Image(systemName: preset.symbol).font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(.white).shadow(color: theme.accent, radius: 4)
+            }
+            .accessibilityHidden(true)
+        } else {
+            NativePresetArtwork(preset: preset, animating: animating)
+        }
+    }
 
     var body: some View {
         Button(action: action) {
             VStack(spacing: 5) {
-                NativePresetArtwork(preset: preset)
+                artwork
                     .aspectRatio(16.0 / 9, contentMode: .fit)
                     .overlay(alignment: .topLeading) {
                         Text("#\(preset.id)").font(.system(size: 9, weight: .semibold, design: .monospaced))
@@ -548,21 +557,21 @@ private struct NativePresetCard: View {
                             .padding(.horizontal, 4).padding(.vertical, 1)
                             .background(.white.opacity(0.12), in: Capsule()).padding(3)
                     }
-                    .overlay(alignment: .bottom) {
-                        if selected {
-                            Text("● 正在显示").font(.system(size: 9, weight: .medium)).foregroundStyle(.white)
-                                .padding(.horizontal, 5).padding(.vertical, 2)
-                                .background(.black.opacity(0.78), in: Capsule()).padding(3)
-                        }
-                    }
                     .clipShape(.rect(cornerRadius: 6))
                 Text(preset.title).font(.system(size: 11, weight: .semibold))
                     .lineLimit(1).minimumScaleFactor(0.85)
                     .foregroundStyle(selected ? theme.accentText : theme.text)
-                if let subtitle = preset.subtitle {
-                    Text(subtitle).font(.system(size: 10)).foregroundStyle(theme.muted)
-                        .lineLimit(2, reservesSpace: true).minimumScaleFactor(0.85)
+                VStack(spacing: 0) {
+                    if let subtitle = preset.subtitle {
+                        Text(subtitle).foregroundStyle(theme.muted)
+                            .lineLimit(selected ? 1 : 2, reservesSpace: true).minimumScaleFactor(0.85)
+                    }
+                    if selected || preset.subtitle == nil {
+                        Text("● 正在显示").foregroundStyle(theme.accentText)
+                            .opacity(selected ? 1 : 0).accessibilityHidden(!selected)
+                    }
                 }
+                .font(.system(size: 10))
             }
             .padding(4).padding(.bottom, 2)
             .background(theme.accent.opacity(hovered ? 0.1 : 0), in: .rect(cornerRadius: 9))
@@ -577,6 +586,7 @@ private struct NativePresetCard: View {
 
 private struct OledPreviewSurface: View {
     @Environment(\.studioTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let studio: StudioModel
     let spec: OledSpec
 
@@ -603,12 +613,24 @@ private struct OledPreviewSurface: View {
                         .overlay { Capsule().strokeBorder(.white.opacity(0.18)) }
                         .offset(y: -9)
                 }
+                .overlay(alignment: .bottom) {
+                    if studio.previewNativePreset != nil, !studio.isSpectrumActive {
+                        HStack(spacing: 4) {
+                            Circle().fill(theme.accent).frame(width: 5, height: 5)
+                            Text("正在键盘显示").font(.system(size: 10, weight: .medium)).foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(.black.opacity(0.86), in: Capsule())
+                        .overlay { Capsule().strokeBorder(.white.opacity(0.18)) }
+                        .offset(y: 9)
+                    }
+                }
                 .accessibilityLabel("OLED 实时预览 · \(mode)")
             if let error = studio.oledPreview.error, studio.previewNativePreset == nil, !studio.isSpectrumActive {
                 Text(error).font(.caption).foregroundStyle(theme.pink)
             }
         }
-        .padding(.top, 19).padding(.bottom, 11)
+        .padding(.vertical, 19)
         .frame(maxWidth: .infinity)
         .background(theme.plate.opacity(0.62), in: .rect(cornerRadius: 13))
         .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(theme.line) }
@@ -625,15 +647,7 @@ private struct OledPreviewSurface: View {
             .padding(8)
             .frame(maxHeight: .infinity, alignment: .bottom)
         } else if let preset = studio.previewNativePreset {
-            NativePresetArtwork(preset: preset, large: true)
-                .overlay(alignment: .bottom) {
-                    HStack(spacing: 4) {
-                        Circle().fill(theme.accent).frame(width: 5, height: 5)
-                        Text("正在键盘显示").font(.system(size: 10, weight: .medium)).foregroundStyle(.white)
-                    }
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(.white.opacity(0.1), in: Capsule()).padding(.bottom, 5)
-                }
+            NativePresetArtwork(preset: preset, large: true, animating: studio.shouldAnimateUI && !reduceMotion)
         } else if let image = studio.oledPreview.image {
             Image(decorative: image, scale: 1).resizable().interpolation(.none).scaledToFit()
         } else if studio.oledPreview.isLoading {
@@ -849,6 +863,8 @@ private func receiveMediaDrop(_ providers: [NSItemProvider], studio: StudioModel
 
 private struct OledAssetCard: View {
     @Environment(\.studioTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
     let studio: StudioModel
     let spec: OledSpec
     let asset: OledAssetSummary
@@ -862,15 +878,24 @@ private struct OledAssetCard: View {
 
     var body: some View {
         let selected = studio.oledPreviewSlot == nil && studio.selectedOledAsset?.id == asset.id
+        let animating = asset.frameCount > 1 && (selected || hovered) && studio.shouldAnimateUI && !reduceMotion
         VStack(spacing: 7) {
             Button {
                 studio.previewOledAsset(asset.id)
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    OledPoster(cache: studio.posters, asset: asset, spec: spec)
+                    OledAssetCover(studio: studio, asset: asset, spec: spec, animating: animating)
+                        .overlay(alignment: .bottomLeading) {
+                            if asset.frameCount > 1 {
+                                Text("\(asset.frameCount) 帧")
+                                    .font(.system(size: 10, weight: .medium).monospacedDigit()).foregroundStyle(.white)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(.black.opacity(0.76), in: Capsule()).padding(4)
+                            }
+                        }
                     Text(asset.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                         .foregroundStyle(selected ? theme.accentText : theme.text).help(asset.name)
-                    Text(asset.frameCount > 1 ? String(format: "%d 帧 · %.1fs", asset.frameCount, Double(asset.durationMs) / 1000) : "静态图片")
+                    Text(asset.frameCount > 1 ? String(format: "%.1fs", Double(asset.durationMs) / 1000) : "静态图片")
                         .font(.system(size: 11)).monospacedDigit().foregroundStyle(theme.muted)
                 }
                 .contentShape(Rectangle())
@@ -907,7 +932,51 @@ private struct OledAssetCard: View {
                     }
                 }
             }
-        }.padding(7).inspectorCard(theme, selected: selected).contextMenu { actions }
+        }
+        .padding(7).inspectorCard(theme, selected: selected)
+        .onHover { hovered = $0 }
+        .contextMenu { actions }
+    }
+}
+
+private struct OledAssetCover: View {
+    let studio: StudioModel
+    let asset: OledAssetSummary
+    let spec: OledSpec
+    let animating: Bool
+    @State private var image: CGImage?
+
+    private struct Playback: Equatable {
+        let asset: OledAssetSummary
+        let spec: OledSpec
+    }
+
+    var body: some View {
+        let playback = animating ? Playback(asset: asset, spec: spec) : nil
+        OledPoster(cache: studio.posters, asset: asset, spec: spec)
+            .overlay {
+                if animating, let image {
+                    Image(decorative: image, scale: 1).resizable().interpolation(.none).scaledToFit()
+                        .clipShape(.rect(cornerRadius: 7))
+                }
+            }
+            .task(id: playback, priority: .utility) {
+                image = nil
+                guard animating, let range = asset.recipe.frameRange(count: asset.frameCount) else { return }
+                var index = range.lowerBound
+                do {
+                    while !Task.isCancelled {
+                        let frame = try await studio.renderer.frame(asset, index: index, spec: spec)
+                        try Task.checkCancellation()
+                        image = frame.image
+                        if range.count == 1 { return }
+                        try await Task.sleep(for: frame.playbackDelay(for: asset, spec: spec))
+                        index = index == range.upperBound ? range.lowerBound : index + 1
+                    }
+                } catch {
+                    if !Task.isCancelled { image = nil }
+                }
+            }
     }
 }
 

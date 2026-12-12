@@ -1,3 +1,4 @@
+import KeyboardKit
 import MacRemap
 import SwiftUI
 
@@ -71,6 +72,261 @@ struct ThemedSelectMenu<Value: Hashable>: View {
         .opacity(isEnabled ? 1 : 0.5)
         .accessibilityLabel(label)
         .accessibilityValue(title(selection))
+    }
+}
+
+struct HSBColor: Equatable {
+    var hue: Double
+    var saturation: Double
+    var brightness: Double
+
+    var rgb: RGB {
+        let sector = (hue - floor(hue)) * 6
+        let fraction = sector - floor(sector)
+        func byte(_ value: Double) -> UInt8 {
+            UInt8((min(1, max(0, value)) * 255).rounded())
+        }
+        let high = byte(brightness)
+        let low = byte(brightness * (1 - saturation))
+        let rising = byte(brightness * (1 - saturation * (1 - fraction)))
+        let falling = byte(brightness * (1 - saturation * fraction))
+        switch sector {
+        case ..<1: return RGB(high, rising, low)
+        case ..<2: return RGB(falling, high, low)
+        case ..<3: return RGB(low, high, rising)
+        case ..<4: return RGB(low, falling, high)
+        case ..<5: return RGB(rising, low, high)
+        default: return RGB(high, low, falling)
+        }
+    }
+}
+
+extension HSBColor {
+    init(rgb: RGB) {
+        let red = Double(rgb.red), green = Double(rgb.green), blue = Double(rgb.blue)
+        let peak = max(red, green, blue)
+        let delta = peak - min(red, green, blue)
+        brightness = peak / 255
+        saturation = peak == 0 ? 0 : delta / peak
+        if delta == 0 {
+            hue = 0
+        } else if peak == red {
+            hue = (green - blue) / delta / 6
+            if hue < 0 { hue += 1 }
+        } else if peak == green {
+            hue = (2 + (blue - red) / delta) / 6
+        } else {
+            hue = (4 + (red - green) / delta) / 6
+        }
+    }
+}
+
+enum ColorHex {
+    static func format(_ rgb: RGB) -> String {
+        String(format: "#%02X%02X%02X", rgb.red, rgb.green, rgb.blue)
+    }
+
+    static func parse(_ string: String) -> RGB? {
+        var cleaned = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("#") { cleaned.removeFirst() }
+        guard cleaned.utf8.count == 6, cleaned.allSatisfy(\.isHexDigit),
+              let value = UInt32(cleaned, radix: 16) else { return nil }
+        return RGB(UInt8(value / 65536), UInt8(value / 256 % 256), UInt8(value % 256))
+    }
+}
+
+struct ThemedColorPicker: View {
+    static let defaultSwatches = [
+        RGB(255, 63, 94), RGB(255, 142, 49), RGB(255, 222, 74), RGB(122, 240, 72),
+        RGB(0, 222, 157), RGB(0, 229, 255), RGB(19, 142, 255), RGB(83, 80, 255),
+        RGB(164, 76, 255), RGB(255, 46, 147), RGB(255, 255, 255), RGB(0, 0, 0),
+    ]
+
+    @Environment(\.studioTheme) private var theme
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovered = false
+    @State private var isOpen = false
+    @Binding private var selection: Color
+    private let title: String
+    private let compact: Bool
+    private let swatches: [RGB]
+
+    init(title: String, selection: Binding<Color>, compact: Bool = false, swatches: [RGB] = Self.defaultSwatches) {
+        self.title = title
+        _selection = selection
+        self.compact = compact
+        self.swatches = swatches
+    }
+
+    var body: some View {
+        let highlighted = isEnabled && (hovered || isOpen)
+        let hex = ColorHex.format(selection.rgb)
+        Button { isOpen = true } label: {
+            if compact {
+                let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+                shape.fill(selection)
+                    .overlay {
+                        shape.inset(by: 1).strokeBorder(
+                            LinearGradient(colors: [.white.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom)
+                        )
+                    }
+                    .overlay { shape.strokeBorder(theme.text.opacity(0.22)) }
+                    .overlay { if highlighted { shape.inset(by: -1).strokeBorder(theme.accent, lineWidth: 2) } }
+                    .frame(minWidth: 28, maxWidth: .infinity, minHeight: 26)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentShape(shape)
+            } else {
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 4).fill(selection)
+                        .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(theme.text.opacity(0.22)) }
+                        .frame(width: 16, height: 16)
+                    Text(hex).font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(theme.text).lineLimit(1).minimumScaleFactor(0.85)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(highlighted ? theme.accentText : theme.muted)
+                }
+                .padding(.horizontal, 11)
+                .frame(minHeight: 28)
+                .fieldSurface(theme, in: Capsule(), highlighted: highlighted)
+            }
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .opacity(isEnabled ? 1 : 0.5)
+        .accessibilityLabel(title)
+        .accessibilityValue(hex)
+        .help("\(title) · \(hex)")
+        .popover(isPresented: $isOpen, arrowEdge: .leading) {
+            ColorPickerPopover(selection: $selection, swatches: swatches)
+        }
+    }
+}
+
+private struct ColorPickerPopover: View {
+    @Environment(\.studioTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+    @Binding private var selection: Color
+    @State private var hsb: HSBColor
+    @State private var hexText: String
+    private let swatches: [RGB]
+
+    init(selection: Binding<Color>, swatches: [RGB]) {
+        _selection = selection
+        self.swatches = swatches
+        let rgb = selection.wrappedValue.rgb
+        _hsb = State(initialValue: HSBColor(rgb: rgb))
+        _hexText = State(initialValue: ColorHex.format(rgb))
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            saturationBoard
+            hueBar
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 7).fill(selection)
+                    .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(theme.text.opacity(0.22)) }
+                    .frame(width: 28, height: 28)
+                TextField("#RRGGBB", text: $hexText)
+                    .font(.system(size: 12, design: .monospaced))
+                    .textFieldStyle(ThemedTextFieldStyle())
+                    .accessibilityLabel("十六进制颜色")
+                    .onChange(of: hexText) { applyHex() }
+                    .onSubmit {
+                        applyHex()
+                        hexText = ColorHex.format(hsb.rgb)
+                    }
+                StudioChip(title: "完成", selected: true, compact: true) { dismiss() }
+                    .fixedSize()
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 6) {
+                ForEach(swatches.indices, id: \.self) { index in
+                    let rgb = swatches[index]
+                    Button { select(HSBColor(rgb: rgb)) } label: {
+                        RoundedRectangle(cornerRadius: 6).fill(Color(rgb: rgb))
+                            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(theme.text.opacity(0.22)) }
+                            .frame(height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(ColorHex.format(rgb))
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 236)
+        .foregroundStyle(theme.text)
+        .background(theme.surface)
+        .onExitCommand { dismiss() }
+        .onChange(of: selection) { _, color in
+            let rgb = color.rgb
+            // Keep the unrounded drag position and hue, even when the color becomes gray or black.
+            if rgb != hsb.rgb {
+                hsb = HSBColor(rgb: rgb)
+                hexText = ColorHex.format(rgb)
+            }
+        }
+    }
+
+    private var cursor: some View {
+        Circle().strokeBorder(.black.opacity(0.75), lineWidth: 4)
+            .overlay { Circle().inset(by: 1).strokeBorder(.white, lineWidth: 2) }
+            .frame(width: 16, height: 16)
+            .shadow(color: .black.opacity(0.28), radius: 2, y: 1)
+            .allowsHitTesting(false)
+    }
+
+    private var saturationBoard: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            let hue = Color(hue: hsb.hue, saturation: 1, brightness: 1)
+            LinearGradient(colors: [.white, hue], startPoint: .leading, endPoint: .trailing)
+                .overlay { LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom) }
+                .clipShape(.rect(cornerRadius: 9))
+                .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(theme.line) }
+                .overlay {
+                    cursor.position(x: hsb.saturation * size.width, y: (1 - hsb.brightness) * size.height)
+                }
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                    var color = hsb
+                    color.saturation = min(1, max(0, drag.location.x / size.width))
+                    color.brightness = min(1, max(0, 1 - drag.location.y / size.height))
+                    select(color)
+                })
+        }
+        .frame(height: 132)
+    }
+
+    private var hueBar: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            let colors = (0...6).map { Color(hue: Double($0) / 6, saturation: 1, brightness: 1) }
+            LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
+                .clipShape(Capsule())
+                .overlay { Capsule().strokeBorder(theme.line) }
+                .overlay { cursor.position(x: hsb.hue * size.width, y: size.height / 2) }
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                    var color = hsb
+                    color.hue = min(1, max(0, drag.location.x / size.width))
+                    select(color)
+                })
+        }
+        .frame(height: 14)
+    }
+
+    private func select(_ color: HSBColor) {
+        hsb = color
+        let rgb = color.rgb
+        hexText = ColorHex.format(rgb)
+        if selection.rgb != rgb { selection = Color(rgb: rgb) }
+    }
+
+    private func applyHex() {
+        guard let rgb = ColorHex.parse(hexText), rgb != hsb.rgb else { return }
+        hsb = HSBColor(rgb: rgb)
+        selection = Color(rgb: rgb)
     }
 }
 

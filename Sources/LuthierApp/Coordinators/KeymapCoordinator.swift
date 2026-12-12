@@ -23,6 +23,21 @@ extension StudioModel {
         }
     }
 
+    var inputMonitoringIssue: String? {
+        guard !demo, !inputMonitoringGranted || tapKeyEventsDegraded else { return nil }
+        return "需要「输入监控」权限（重新勾选后请重启 Luthier）"
+    }
+
+    var needsMacPermissionHelp: Bool {
+        !demo && hasPendingMacRules && (!axTrusted || inputMonitoringIssue != nil)
+    }
+
+    private var physicalInputStatus: String {
+        if demo { return "演示模拟 · 未派发" }
+        if let inputMonitoringIssue { return inputMonitoringIssue }
+        return tapRunning ? "尚未收到系统事件" : "Mac 增强未监听"
+    }
+
     func inspectPhysical(_ key: KeyDescriptor, layer: KeyLayer, modifiers: MacModifiers) {
         guard testingInput, let layout = template?.layout else { return }
         let match = resolver(layout).resolve(key, layer: layer, modifiers: modifiers)
@@ -30,8 +45,7 @@ extension StudioModel {
             diagnostic?.physical = key
             diagnostic?.resolved = match
         } else {
-            let status = demo ? "演示模拟 · 未派发" : tapRunning ? "尚未收到系统事件" : "Mac 增强未监听"
-            diagnostic = InputDiagnostic(physical: key, resolved: match, status: status)
+            diagnostic = InputDiagnostic(physical: key, resolved: match, status: physicalInputStatus)
         }
     }
 
@@ -65,7 +79,7 @@ extension StudioModel {
     func resolver(_ layout: KeyboardLayout) -> MappingResolver {
         MappingResolver(layout: layout, layers: firmwareLayers, firmware: boardMappings,
                         macros: boardMacros, socdPairs: boardSOCDPairs, system: hidutilMappings,
-                        config: remapConfig, running: demo || tapRunning,
+                        config: remapConfig, running: demo || (tapRunning && inputMonitoringIssue == nil),
                         postingDenied: !demo && postingDenied, frontmostBundleID: frontmostBundleID)
     }
 
@@ -227,11 +241,14 @@ extension StudioModel {
         applyKeymapChange { try await control.setKnobMode(knobID: knobID, mode: mode) }
     }
 
-    func refreshPermission() {
-        guard !demo else { return }
-        let pending = !axTrusted && hasPendingMacRules
-        updateTap(prompt: false)
-        if pending && axTrusted && tapRunning { reportMacStatus() }
+    func refreshPermission(manual: Bool = true) {
+        guard !demo, !quitting else { return }
+        let trusted = axTrusted
+        let issue = inputMonitoringIssue
+        updateTap(prompt: false, restartIfDegraded: manual)
+        if hasPendingMacRules && (manual || trusted != axTrusted || issue != inputMonitoringIssue) {
+            reportMacStatus()
+        }
     }
 
     func setL2Enabled(_ enabled: Bool) {
@@ -250,6 +267,7 @@ extension StudioModel {
     private func reportMacStatus() {
         if !remapConfig.l2Enabled { reportMapping(.savedButDisabled) }
         else if demo { reportMapping(.simulated) }
+        else if let inputMonitoringIssue { reportMapping(.failed(inputMonitoringIssue)) }
         else if !axTrusted { reportMapping(.savedAwaitingPermission) }
         else if !tapRunning { reportMapping(.failed("Mac 增强未启动")) }
         else if postingDenied && (remapConfig.macFunctionRowEnabled ||
@@ -260,6 +278,9 @@ extension StudioModel {
     }
 
     func readiness(for rule: HostRemapRule) -> MappingApplyResult {
+        if remapConfig.l2Enabled && rule.enabled, let inputMonitoringIssue {
+            return .failed(inputMonitoringIssue)
+        }
         if !demo && postingDenied && tapRunning && rule.enabled && rule.action.needsPostAccess {
             return .failed("macOS 拒绝发送替换事件，请检查辅助功能权限")
         }
@@ -340,6 +361,7 @@ extension StudioModel {
         tap.setRecordingHandler(handle)
         updateTap(prompt: true)
         if !axTrusted { handle(.unavailable("录制需要辅助功能权限")) }
+        else if let inputMonitoringIssue { handle(.unavailable(inputMonitoringIssue)) }
     }
 
     func cancelRecording() {
@@ -416,7 +438,12 @@ extension StudioModel {
             reportMapping(.failed("Mac 键盘监听已暂停"))
         case .restarted:
             tapRunning = true
-            message = "Mac 键盘监听已恢复"
+            if hasPendingMacRules { reportMacStatus() }
+            message = inputMonitoringIssue ?? "Mac 键盘监听已恢复"
+        case .keyEventsDegraded, .keyEventsRestored:
+            tapKeyEventsDegraded = event != .keyEventsRestored
+            syncInputStatus()
+            if hasPendingMacRules { reportMacStatus() }
         case .postAccessDenied:
             postingDenied = true
             if case let .perform(action) = diagnostic?.decision, action.needsPostAccess {
@@ -448,15 +475,17 @@ extension StudioModel {
         }
     }
 
-    func updateTap(prompt: Bool) {
-        axTrusted = demo || trustCheck(prompt)
-        if !quitting && !demo && !axTrusted && hasPendingMacRules {
+    private func syncInputStatus() {
+        if diagnostic?.physical != nil, diagnostic?.input == nil, diagnostic?.status != physicalInputStatus {
+            diagnostic?.status = physicalInputStatus
+        }
+        if !quitting && needsMacPermissionHelp {
             if permissionPoll == nil {
                 permissionPoll = Task { [weak self] in
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .seconds(2)) } catch { return }
                         guard let self else { return }
-                        refreshPermission()
+                        refreshPermission(manual: false)
                     }
                 }
             }
@@ -464,20 +493,41 @@ extension StudioModel {
             permissionPoll?.cancel()
             permissionPoll = nil
         }
+    }
+
+    private func stopTap() {
+        tapSession = UUID()
+        postingDenied = false
+        tap.setEventCallback(nil)
+        tap.stop()
+        tapRunning = false
+    }
+
+    private func inspectRunningTap() {
+        let health = tapHealthCheck()
+        if health.hasActiveTap { tapKeyEventsDegraded = !health.receivesKeyEvents }
+    }
+
+    func updateTap(prompt: Bool, restartIfDegraded: Bool = false) {
+        let previouslyGranted = inputMonitoringGranted
+        axTrusted = demo || trustCheck(prompt)
+        inputMonitoringGranted = demo || listenCheck()
+        defer { syncInputStatus() }
         if quitting || demo || (!remapConfig.l2Enabled && !recording) || !axTrusted {
-            if !axTrusted && recording && !prompt {
-                tapRunning = false
-                cancelRecording()
-            }
-            tapSession = UUID()
-            postingDenied = false
-            tap.setEventCallback(nil)
-            tap.stop()
-            tapRunning = false
+            stopTap()
+            tapKeyEventsDegraded = false
+            if !axTrusted && recording && !prompt { cancelRecording() }
             return
         }
         tap.update(remapConfig)
         tap.setFrontmostBundleID(NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+        if tapRunning {
+            inspectRunningTap()
+            // A running tap can retain the restricted mask after the user grants access.
+            if tapKeyEventsDegraded && (restartIfDegraded || (!previouslyGranted && inputMonitoringGranted)) {
+                stopTap()
+            }
+        }
         if !tapRunning {
             let session = UUID()
             tapSession = session
@@ -490,6 +540,7 @@ extension StudioModel {
             do {
                 try tap.start()
                 tapRunning = true
+                inspectRunningTap()
             } catch { present(error) }
         }
     }

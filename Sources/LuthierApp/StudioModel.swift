@@ -80,6 +80,14 @@ final class StudioModel {
     }
     var brightnessBeforeOff: [UInt8?: UInt8] = [:]
     var lightingDraft: LightingDraft?
+    private static let effectPresetsKey = "luthier.effectPresets.v1"
+    var effectPresets: [String: DynamicEffectValue] {
+        didSet {
+            if let data = try? JSONEncoder().encode(effectPresets) {
+                defaults.set(data, forKey: Self.effectPresetsKey)
+            }
+        }
+    }
     var effectReadback: DynamicEffectValue?
     var effectPreviewTask: Task<Void, Never>?
     var uploadTask: Task<Void, Never>?
@@ -113,10 +121,16 @@ final class StudioModel {
     var demoRemap = MacRemapConfig()
     var verifiedSystemMappings: [HidutilMapping] = []
     let trustCheck: (Bool) -> Bool
+    let listenCheck: () -> Bool
+    let tapHealthCheck: () -> TapHealth
     var recordingModifiers = MacModifiers()
     var mappingResult: MappingApplyResult?
     var shouldSwallowPreviewKeys = false
     var isFrameEditorActive = false
+    var isKeymapWorkspaceActive = false
+    var isAppActive = true
+    var isWindowVisible = true
+    var shouldAnimateUI: Bool { isAppActive && isWindowVisible }
     var testingInput = false {
         didSet {
             tap.setDiagnosticsEnabled(testingInput && !demo)
@@ -222,15 +236,22 @@ final class StudioModel {
 
     var assets: [OledAssetSummary] = []
     var axTrusted = false
+    var inputMonitoringGranted = false
+    var tapKeyEventsDegraded = false
     var tapRunning = false
+    private var relaunching = false
     private(set) var frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
 
     init(workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
          defaults: UserDefaults = .standard, clipStore: KeyframeClipStore = KeyframeClipStore(),
          remapStore: MacRemapStore = MacRemapStore(), library: OledAssetRepository = .init(),
-         demoKeymapDirectory: URL? = nil, trustCheck: @escaping (Bool) -> Bool = accessibilityTrusted) {
+         demoKeymapDirectory: URL? = nil, trustCheck: @escaping (Bool) -> Bool = accessibilityTrusted,
+         listenCheck: @escaping () -> Bool = inputMonitoringTrusted,
+         tapHealthCheck: @escaping () -> TapHealth = { inspectProcessEventTapHealth() }) {
         self.demoKeymapDirectory = demoKeymapDirectory
         self.trustCheck = trustCheck
+        self.listenCheck = listenCheck
+        self.tapHealthCheck = tapHealthCheck
         self.library = library
         renderer = OledRenderCoordinator(repository: library)
         posters = PosterCache(repository: library)
@@ -238,6 +259,9 @@ final class StudioModel {
         self.store = store
         self.workspaceNotifications = workspaceNotifications
         self.defaults = defaults
+        effectPresets = defaults.data(forKey: Self.effectPresetsKey).flatMap {
+            try? JSONDecoder().decode([String: DynamicEffectValue].self, from: $0)
+        } ?? [:]
         self.clipStore = clipStore
         self.remapStore = remapStore
         theme = AppTheme(rawValue: defaults.string(forKey: "luthier.appearance") ?? "") ?? .obsidianPro
@@ -276,7 +300,7 @@ final class StudioModel {
         activationTask = Task { [weak self] in
             for await _ in becameActive {
                 guard let self, !quitting else { return }
-                refreshPermission()
+                refreshPermission(manual: false)
             }
         }
         let activated = workspaceNotifications.notifications(named: NSWorkspace.didActivateApplicationNotification)
@@ -287,7 +311,7 @@ final class StudioModel {
                 guard let self else { return }
                 frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
                 tap.setFrontmostBundleID(frontmostBundleID)
-                refreshPermission()
+                refreshPermission(manual: false)
             }
         }
         sleepTask = Task { [weak self] in
@@ -415,11 +439,33 @@ final class StudioModel {
         }
     }
 
+    func relaunchApp() {
+        let url = Bundle.main.bundleURL
+        guard url.pathExtension == "app" else {
+            message = "请手动重启 Luthier"
+            return
+        }
+        guard !quitting, !relaunching else { return }
+        relaunching = true
+        Task {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            do {
+                _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+                NSApp.terminate(nil)
+            } catch {
+                relaunching = false
+                present(error)
+            }
+        }
+    }
+
     func prepareToQuit() async {
         quitting = true
         activationTask?.cancel()
         workspaceTask?.cancel()
         permissionPoll?.cancel()
+        permissionPoll = nil
         cancelRecording()
         scanTask?.cancel()
         monitorTask?.cancel()
@@ -451,6 +497,8 @@ final class StudioModel {
     isolated deinit {
         eventTask?.cancel()
         statusTask?.cancel()
+        permissionPoll?.cancel()
+        activationTask?.cancel()
         workspaceTask?.cancel()
         sleepTask?.cancel()
         wakeTask?.cancel()

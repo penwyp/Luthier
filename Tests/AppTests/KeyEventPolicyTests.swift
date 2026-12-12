@@ -6,11 +6,25 @@ import Testing
 struct KeyEventPolicyTests {
     private func swallow(_ modifiers: NSEvent.ModifierFlags = [], code: Int = kVK_ANSI_A, text: Bool = false, recording: Bool = false,
                          frames: Bool = false, spectrum: Bool = false, interaction: Bool = false,
-                         testing: Bool = false, preview: Bool = false) -> Bool {
+                         testing: Bool = false, preview: Bool = false, keymapActive: Bool = false) -> Bool {
         KeyEventPolicy.shouldSwallowForLivePreview(
             keyCode: UInt16(code), modifiers: modifiers, isEditingText: text, recording: recording, frameEditorActive: frames,
-            spectrum: spectrum, interaction: interaction, testingInput: testing, preview: preview
+            spectrum: spectrum, interaction: interaction, testingInput: testing, preview: preview, keymapActive: keymapActive
         )
+    }
+
+    @Test func keymapSilencesPlainKeysWithoutTakingOverNavigationOrEditing() {
+        #expect(swallow(keymapActive: true))
+        #expect(swallow(.function, code: kVK_F1, keymapActive: true))
+        #expect(swallow(.shift, keymapActive: true))
+        #expect(!swallow(code: kVK_Escape, keymapActive: true))
+        #expect(!swallow(code: kVK_Tab, keymapActive: true))
+        #expect(!swallow(.command, code: kVK_ANSI_S, keymapActive: true))
+        #expect(!swallow(.control, keymapActive: true))
+        #expect(!swallow(.option, keymapActive: true))
+        #expect(!swallow(text: true, keymapActive: true))
+        #expect(!swallow(recording: true, keymapActive: true))
+        #expect(!swallow(frames: true, keymapActive: true))
     }
 
     @Test func livePreviewAndInputTestingSilenceOrdinaryKeys() {

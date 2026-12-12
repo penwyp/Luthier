@@ -24,7 +24,7 @@ struct KeymapWorkspace: View {
             switch self {
             case .firmware: "换电脑也有效，⌘S 后持久保存"
             case .hidutil: "仅作用于当前外接键盘，免权限"
-            case .mac: "作用于当前 Mac 的所有键盘，需辅助功能权限"
+            case .mac: "作用于当前 Mac 的所有键盘，需要辅助功能和输入监控权限"
             }
         }
     }
@@ -106,7 +106,7 @@ struct KeymapWorkspace: View {
     @State private var pickingLaunchTarget = false
     @State private var quickLaunchKey: String?
     @State private var knobPosition: UInt8 = 0
-    @State private var knobAction: UInt16?
+    @State private var activeKnobID: String?
     @State private var customKnobAction = ""
 
     private static let forwardDeleteTarget = "mac.forwardDelete"
@@ -116,15 +116,12 @@ struct KeymapWorkspace: View {
         return nil
     }
 
-    private var selectedKnob: KnobDescriptor? { studio.knobs.first { $0.id == selectedKnobID } }
-
-    private var options: KnobOptions {
-        guard let id = selectedKnobID, let control = studio.capability((any KnobControl).self) else { return .init() }
-        return control.options(for: id)
+    private var activeKnob: KnobDescriptor? {
+        studio.knobs.first { $0.id == activeKnobID } ?? studio.knobs.first
     }
 
     private var storedKnobAction: UInt16? {
-        selectedKnobID.flatMap { studio.knobAction(knobID: $0, position: knobPosition) }
+        activeKnob.flatMap { studio.knobAction(knobID: $0.id, position: knobPosition) }
     }
 
     var body: some View {
@@ -137,31 +134,31 @@ struct KeymapWorkspace: View {
             } workbench: {
                 comboWorkbench(layout)
             } inspector: {
-                if let selectedKnob { knobInspector(selectedKnob) }
-                else {
-                    SegmentedControlRow(options: Inspector.allCases, selection: Binding(
-                        get: { inspector }, set: { value in
-                            guard value != inspector else { return }
-                            cancelRecording()
-                            if value == .combos || inspector == .combos {
-                                selection = selected.map(KeymapSelection.key) ?? .none
-                                draft = Draft()
-                            }
-                            tier = nil
-                            pendingQuick = []
-                            inspector = value
+                permissionWarning
+                SegmentedControlRow(options: Inspector.allCases, selection: Binding(
+                    get: { inspector }, set: { value in
+                        guard value != inspector else { return }
+                        cancelRecording()
+                        if value == .combos || inspector == .combos {
+                            selection = selected.map(KeymapSelection.key) ?? .none
+                            draft = Draft()
                         }
-                    )) { $0.rawValue }
-                    switch inspector {
-                    case .key: singleBinding(layout)
-                    case .combos: comboInspector(layout)
+                        tier = nil
+                        pendingQuick = []
+                        inspector = value
                     }
+                )) { $0.rawValue }
+                switch inspector {
+                case .key: singleBinding(layout)
+                case .combos: comboInspector(layout)
                 }
             }
             .onChange(of: studio.selection) {
                 cancelRecording()
                 pendingQuick = []
                 selection = .none
+                activeKnobID = nil
+                knobPosition = 0
                 selectedLayer = .base
                 inspector = .key
                 draft = Draft()
@@ -175,9 +172,9 @@ struct KeymapWorkspace: View {
             .onChange(of: studio.recording) {
                 if !studio.recording && selection == .recording { restoreSelection() }
             }
-            .onChange(of: selectedKnobID) { loadKnobAction() }
+            .onChange(of: activeKnob?.id) { loadKnobAction() }
             .onChange(of: knobPosition) { loadKnobAction() }
-            .onChange(of: storedKnobAction) { loadKnobAction() }
+            .onChange(of: storedKnobAction, initial: true) { loadKnobAction() }
             .onDisappear { cancelRecording(); studio.testingInput = false }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                 cancelRecording()
@@ -227,34 +224,58 @@ struct KeymapWorkspace: View {
     }
 
     private func toolbar(_ layout: KeyboardLayout) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                let layers = studio.firmwareLayers.map { KeyLayer.layer($0.index) }
-                if layers.count > 4 {
-                    ThemedSelectMenu("键盘层", options: layers, selection: layerSelection, icon: "square.3.layers.3d",
-                                     title: layerTitle).frame(width: 184)
-                } else if layers.count > 1 {
-                    SegmentedControlRow(options: layers, selection: layerSelection, title: layerTitle)
-                        .frame(width: CGFloat(layers.count) * 92)
-                } else if let layer = layers.first {
-                    Text(layerTitle(layer)).font(.callout.weight(.medium))
-                }
-                Spacer(minLength: 0)
-                if !studio.pressedKeys.isEmpty {
-                    Text(pressedSummary(layout)).font(.caption.monospaced()).lineLimit(1).foregroundStyle(theme.accentText)
-                }
-                Text("● 键盘内   ○ 仅本机").font(.caption).foregroundStyle(theme.muted).fixedSize()
+        HStack(spacing: 12) {
+            let layers = studio.firmwareLayers.map { KeyLayer.layer($0.index) }
+            if layers.count > 4 {
+                ThemedSelectMenu("键盘层", options: layers, selection: layerSelection, icon: "square.3.layers.3d",
+                                 title: layerTitle).frame(width: 184)
+            } else if layers.count > 1 {
+                SegmentedControlRow(options: layers, selection: layerSelection, title: layerTitle)
+                    .frame(width: CGFloat(layers.count) * 92)
+            } else if let layer = layers.first {
+                Text(layerTitle(layer)).font(.callout.weight(.medium))
             }
-            if !studio.demo && !studio.axTrusted && studio.hasPendingMacRules {
-                HStack {
-                    Label("部分本机规则等待辅助功能授权", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(theme.isDark ? Color.orange : Color.brown)
-                    Spacer()
-                    ThemedSecondaryButton("去授权") { openAccessibilitySettings() }
+            Spacer(minLength: 0)
+            if !studio.pressedKeys.isEmpty {
+                Text(pressedSummary(layout)).font(.caption.monospaced()).lineLimit(1).foregroundStyle(theme.accentText)
+            }
+            Text("● 键盘内   ○ 仅本机").font(.caption).foregroundStyle(theme.muted).fixedSize()
+        }
+    }
+
+    @ViewBuilder private var permissionWarning: some View {
+        if studio.needsMacPermissionHelp {
+            VStack(alignment: .leading, spacing: 7) {
+                Label("本机增强暂未生效", systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout.weight(.semibold)).foregroundStyle(theme.isDark ? Color.orange : Color.brown)
+                if !studio.axTrusted {
+                    Text("请在「辅助功能」中允许 Luthier 控制键盘。")
+                }
+                if studio.tapKeyEventsDegraded {
+                    Text("macOS 已拦截按键按下或松开事件。请在「输入监控」中重新勾选 Luthier，然后重启应用。")
+                } else if let issue = studio.inputMonitoringIssue {
+                    Text(issue)
+                }
+                HStack(spacing: 5) {
+                    if !studio.axTrusted {
+                        StudioChip(title: "辅助功能", compact: true) { openAccessibilitySettings() }
+                    }
+                    if studio.inputMonitoringIssue != nil {
+                        StudioChip(title: "输入监控", compact: true) {
+                            if !studio.inputMonitoringGranted { requestInputMonitoring() }
+                            openInputMonitoringSettings()
+                        }
+                    }
                     StudioChip(title: "重新检查", compact: true) { studio.refreshPermission() }
+                    if studio.tapKeyEventsDegraded {
+                        StudioChip(title: "重启应用", emphasized: true, compact: true) { studio.relaunchApp() }
+                    }
                 }
-                .font(.callout).padding(8).background(.orange.opacity(0.12), in: .rect(cornerRadius: 10))
             }
+            .font(.caption).foregroundStyle(theme.text)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.orange.opacity(0.1), in: .rect(cornerRadius: 12))
         }
     }
 
@@ -278,15 +299,14 @@ struct KeymapWorkspace: View {
             Divider()
             setting("启用本机增强 (Luthier)", "支持启动 App、媒体键、组合键与指定 App 规则（作用于当前 Mac 的所有键盘）",
                     Binding(get: { studio.remapConfig.l2Enabled }, set: studio.setL2Enabled))
-            ForEach(studio.knobs, id: \.id) { knob in
-                InspectorActionTile(title: knobTitle(knob), icon: "dial.medium") { selectKnob(knob.id) }
-            }
         }
     }
 
     private func selectKnob(_ id: String) {
         cancelRecording()
         pendingQuick = []
+        inspector = .key
+        activeKnobID = id
         selection = .knob(id)
         knobPosition = 0
         draft = Draft()
@@ -388,6 +408,7 @@ struct KeymapWorkspace: View {
                 }
             } else {
                 generalSettings(layout)
+                if let activeKnob { expandedKnobSection(activeKnob) }
             }
         }
     }
@@ -854,9 +875,6 @@ struct KeymapWorkspace: View {
                     StudioChip(title: "全部", selected: !scopedOnly, compact: true) { scopedOnly = false }
                     StudioChip(title: "仅限 App", selected: scopedOnly, compact: true) { scopedOnly = true }
                     Spacer()
-                    if selection != .none, let knob = selectedKnob ?? studio.knobs.first {
-                        StudioChip(title: knobTitle(knob), icon: "dial.medium") { selectKnob(knob.id) }
-                    }
                     StudioChip(title: "录制新组合键", icon: "plus", selected: studio.recording) {
                         startRecording(new: true)
                     }
@@ -888,6 +906,7 @@ struct KeymapWorkspace: View {
                     }
                 }
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -1116,54 +1135,13 @@ struct KeymapWorkspace: View {
         knob.name ?? (studio.knobs.count == 1 ? "旋钮" : "旋钮 · \(knob.id)")
     }
 
-    private func knobInspector(_ knob: KnobDescriptor) -> some View {
-        let options = options
+    private func expandedKnobSection(_ knob: KnobDescriptor) -> some View {
+        let options = studio.capability((any KnobControl).self)?.options(for: knob.id) ?? KnobOptions()
         let positions = options.directions.indices.compactMap { UInt8(exactly: $0) }
         let modes = options.knobModes
         return InspectorSection(knobTitle(knob), icon: "dial.medium") {
-            if studio.knobs.count > 1 {
-                ThemedSelectMenu("选择旋钮", options: studio.knobs.map(\.id),
-                                 selection: Binding(get: { knob.id }, set: selectKnob)) { id in
-                    studio.knobs.first { $0.id == id }.map(knobTitle) ?? id
-                }
-            }
-            if !positions.isEmpty {
-                InspectorFormGrid {
-                    ForEach(positions, id: \.self) { direction in
-                        let saved = studio.knobAction(knobID: knob.id, position: direction)
-                        FormRow(options.directions[Int(direction)]) {
-                            Text(saved.map { value in
-                                options.knobPresets.first { $0.code == value }?.title ?? String(format: "%04X", value)
-                            } ?? "设备默认")
-                        }
-                    }
-                    FormRow("方向") {
-                        SegmentedControlRow(options: positions, selection: $knobPosition) {
-                            options.directions[Int($0)]
-                        }
-                    }
-                    FormRow("旋钮动作") {
-                        let presets = options.knobPresets
-                        let actions = presets.map { Optional($0.code) } + [nil]
-                        ThemedSelectMenu("旋钮动作", options: actions, selection: $knobAction) { code in
-                            presets.first { $0.code == code }?.title ?? "自定义动作码"
-                        }
-                    }
-                }
-                if knobAction == nil {
-                    ThemedCollapsibleSection("高级 · 自定义动作码") {
-                        TextField("十六进制动作码", text: $customKnobAction).textFieldStyle(ThemedTextFieldStyle())
-                    }
-                }
-                let action = knobAction ?? Self.parseKnobAction(customKnobAction)
-                ThemedPrimaryButton("应用旋钮动作", icon: "checkmark", fullWidth: true) {
-                    if let action { studio.setKnobAction(knobID: knob.id, position: knobPosition, action: action) }
-                }
-                .disabled(action == nil || !studio.canWriteHardware)
-            }
-            if !modes.isEmpty {
-                Divider()
-                InspectorFormGrid {
+            InspectorFormGrid {
+                if !modes.isEmpty {
                     FormRow("旋钮模式") {
                         ThemedSelectMenu("旋钮模式", options: modes.indices.compactMap { UInt8(exactly: $0) }, selection: Binding(
                             get: { studio.knobMode(knobID: knob.id) ?? 0 },
@@ -1173,24 +1151,50 @@ struct KeymapWorkspace: View {
                         }
                     }
                 }
-                .disabled(!studio.canWriteHardware)
+                ForEach(positions, id: \.self) { direction in
+                    let label = options.directions[Int(direction)]
+                    FormRow(label) {
+                        ThemedSelectMenu(label, options: options.knobPresets.map { Optional($0.code) }, selection: Binding(
+                            get: { studio.knobAction(knobID: knob.id, position: direction) },
+                            set: { code in
+                                if let code { studio.setKnobAction(knobID: knob.id, position: direction, action: code) }
+                            }
+                        )) { code in
+                            guard let code else { return "设备默认" }
+                            return options.knobPresets.first { $0.code == code }?.title ?? "自定义动作码"
+                        }
+                        .disabled(options.knobPresets.isEmpty)
+                    }
+                }
+            }
+            .disabled(!studio.canWriteHardware)
+            if !positions.isEmpty {
+                ThemedCollapsibleSection("自定义动作码") {
+                    ThemedSelectMenu("方向", options: positions, selection: $knobPosition) {
+                        options.directions.indices.contains(Int($0)) ? options.directions[Int($0)] : "选择方向"
+                    }
+                    HStack {
+                        TextField("十六进制动作码", text: $customKnobAction).textFieldStyle(ThemedTextFieldStyle())
+                        let action = Self.parseKnobAction(customKnobAction)
+                        ThemedPrimaryButton("应用") {
+                            if let action { studio.setKnobAction(knobID: knob.id, position: knobPosition, action: action) }
+                        }
+                        .disabled(action == nil || !studio.canWriteHardware)
+                    }
+                }
             }
         } accessory: {
-            ThemedSecondaryButton("返回键位", icon: "chevron.left") {
-                selection = .none
-                inspector = .key
+            if studio.knobs.count > 1 {
+                ThemedSelectMenu("选择旋钮", options: studio.knobs.map(\.id),
+                                 selection: Binding(get: { knob.id }, set: selectKnob), compact: true) { id in
+                    studio.knobs.first { $0.id == id }.map(knobTitle) ?? id
+                }
             }
         }
     }
 
     private func loadKnobAction() {
-        guard let code = storedKnobAction ?? options.knobPresets.first?.code else {
-            knobAction = nil
-            customKnobAction = ""
-            return
-        }
-        knobAction = options.knobPresets.contains { $0.code == code } ? code : nil
-        customKnobAction = String(format: "%04X", code)
+        customKnobAction = storedKnobAction.map { String(format: "%04X", $0) } ?? ""
     }
 
     private func comboTitle(_ combo: KeyCombo, _ layout: KeyboardLayout) -> String {

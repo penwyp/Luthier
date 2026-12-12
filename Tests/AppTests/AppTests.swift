@@ -297,23 +297,30 @@ struct StudioModelTests {
         let suite = "LuthierTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let (studio, simulator) = try demoStudio(StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults))
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults)
+        studio.demo = true
+        let template = try studio.registry.demo().template
+        let simulator = try SimulatedDevice(template: template, uploadStepDelay: .milliseconds(50))
+        let id = UUID()
+        studio.choices = [.init(id: id, device: simulator)]
+        studio.selection = id
         let slots = try #require(studio.template?.oled?.slots)
         let first = try #require(slots.first?.id)
         let second = try #require(slots.dropFirst().first?.id)
         let assets = OledLibraryStore.builtIns
+        let secondAsset = assets[2]
         studio.assets = assets
         studio.assignAsset(assets[0].id, to: first)
-        studio.assignAsset(assets[1].id, to: second)
+        studio.assignAsset(secondAsset.id, to: second)
         #expect(!studio.isOledSynced(first))
         #expect(studio.actionableOledSlots == [first, second])
         studio.previewOledSlot(first)
         #expect(studio.selectedOledAssetID == assets[0].id)
         #expect(studio.activeOledSlot == nil)
         #expect(await simulator.snapshot().selectedSlot == nil)
-        studio.syncOledSlots([(first, assets[0]), (second, assets[1])])
+        studio.syncOledSlots([(first, assets[0]), (second, secondAsset)])
         studio.unassignOledSlot(second)
-        #expect(studio.assignedAsset(second) == assets[1])
+        #expect(studio.assignedAsset(second) == secondAsset)
         try await wait {
             guard let state = studio.syncJob?.items.first(where: { $0.slotID == second })?.state,
                   case let .uploading(progress, _) = state else { return false }
@@ -324,7 +331,7 @@ struct StudioModelTests {
         #expect(finished.state == .succeeded)
         let progress = try #require(studio.uploadProgress)
         studio.cancelUpload()
-        studio.syncOledSlots([(second, assets[1])])
+        studio.syncOledSlots([(second, secondAsset)])
         #expect(studio.uploadProgress == progress)
         await studio.uploadTask?.value
         #expect(!studio.isUploading)
@@ -335,7 +342,7 @@ struct StudioModelTests {
         let savedFirst = try #require(await simulator.snapshot().oledSlots[first])
         #expect(studio.canWriteHardware)
 
-        studio.syncOledSlots([(second, assets[1])])
+        studio.syncOledSlots([(second, secondAsset)])
         await studio.uploadTask?.value
         #expect(!studio.isUploading)
         #expect(studio.syncJob?.items.first { $0.slotID == first } == finished)
@@ -345,7 +352,7 @@ struct StudioModelTests {
         #expect(await simulator.snapshot().oledSlots[first] == savedFirst)
         #expect(await simulator.snapshot().oledSlots[second] != nil)
         #expect(studio.mirror?.oledReceipts[first] == assets[0].receipt)
-        #expect(studio.mirror?.oledReceipts[second] == assets[1].receipt)
+        #expect(studio.mirror?.oledReceipts[second] == secondAsset.receipt)
         #expect(studio.isOledSynced(first) && studio.isOledSynced(second))
         #expect(studio.actionableOledSlots.isEmpty)
         studio.assets[0].recipeRevision += 1
@@ -470,6 +477,7 @@ struct StudioModelTests {
         let rule = HostRemapRule(input: input, action: action)
         studio.demo = false
         studio.axTrusted = true
+        studio.inputMonitoringGranted = true
         studio.tapRunning = true
         studio.remapConfig.l2Enabled = true
         studio.remapConfig.customRules = [rule]

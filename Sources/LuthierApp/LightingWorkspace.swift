@@ -152,36 +152,20 @@ struct LightingWorkspace: View {
     }
 
     private func toolbar(_ template: KeyboardTemplate) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 4) {
-                let pages: [Page] = (studio.dynamicEffectDescriptors.isEmpty ? [] : [.onboard]) + [.live] + (template.oled == nil ? [] : [.oled])
-                SegmentedControlRow(options: pages, selection: Binding(
-                    get: { page == .frames ? .live : page },
-                    set: { page = $0 == .live ? macPage : $0 }
-                )) { $0 == .live ? "Mac 动画" : $0 == .oled ? studio.displayTitle : $0.rawValue }
-                .frame(maxWidth: 340)
-                Spacer(minLength: 4)
-                if case let .playing(source) = studio.playback, let rate = studio.directMaxFPS {
-                    Text("● \(studio.playbackName(source)) · \(rate) FPS")
-                        .font(.caption.weight(.medium)).foregroundStyle(theme.accentText).lineLimit(1)
-                    StudioChip(title: "停止", icon: "stop.fill", compact: true) { studio.stopLighting() }
-                } else {
-                    Text(statusLabel).font(.caption).foregroundStyle(theme.muted).lineLimit(1)
-                }
-            }
-            if page == .live || page == .frames {
-                SegmentedControlRow(options: [Page.live, .frames], selection: $page) { $0.rawValue }
-                    .frame(width: 230)
-            }
-            if page == .frames {
-                HStack(spacing: 4) {
-                    ForEach(Tool.allCases, id: \.self) { item in
-                        StudioChip(title: item.rawValue, icon: item.icon, selected: tool == item) { tool = item }
-                            .help(item.hint)
-                    }
-                    Spacer()
-                    undoButtons
-                }
+        HStack(spacing: 4) {
+            let pages: [Page] = (studio.dynamicEffectDescriptors.isEmpty ? [] : [.onboard]) + [.live] + (template.oled == nil ? [] : [.oled])
+            SegmentedControlRow(options: pages, selection: Binding(
+                get: { page == .frames ? .live : page },
+                set: { page = $0 == .live ? macPage : $0 }
+            )) { $0 == .live ? "Mac 动画" : $0 == .oled ? studio.displayTitle : $0.rawValue }
+            .frame(maxWidth: 340)
+            Spacer(minLength: 4)
+            if case let .playing(source) = studio.playback, let rate = studio.directMaxFPS {
+                Text("● \(studio.playbackName(source)) · \(rate) FPS")
+                    .font(.caption.weight(.medium)).foregroundStyle(theme.accentText).lineLimit(1)
+                StudioChip(title: "停止", icon: "stop.fill", compact: true) { studio.stopLighting() }
+            } else {
+                Text(statusLabel).font(.caption).foregroundStyle(theme.muted).lineLimit(1)
             }
         }
     }
@@ -189,11 +173,11 @@ struct LightingWorkspace: View {
     private var undoButtons: some View {
         let _ = undoRevision
         return HStack(spacing: 4) {
-            StudioChip(title: "", icon: "arrow.uturn.backward") { undo.undo(); undoRevision += 1 }
+            StudioChip(title: "", icon: "arrow.uturn.backward", compact: true) { undo.undo(); undoRevision += 1 }
                 .disabled(!undo.canUndo)
                 .accessibilityLabel("撤销")
                 .help("撤销 ⌘Z")
-            StudioChip(title: "", icon: "arrow.uturn.forward") { undo.redo(); undoRevision += 1 }
+            StudioChip(title: "", icon: "arrow.uturn.forward", compact: true) { undo.redo(); undoRevision += 1 }
                 .disabled(!undo.canRedo)
                 .accessibilityLabel("重做")
                 .help("重做 ⇧⌘Z")
@@ -227,6 +211,7 @@ struct LightingWorkspace: View {
     }
 
     private var animatesCanvas: Bool {
+        guard studio.shouldAnimateUI else { return false }
         if page == .onboard { return effect?.descriptor.hasSpeed == true }
         if studio.playback == .playing(PlaybackSource(liveSettings)) { return false }
         return page == .live || (page == .frames && canvasPlayback)
@@ -268,43 +253,57 @@ struct LightingWorkspace: View {
     }
 
     private var timeline: some View {
-        StudioPanel {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    clipControls
-                    Spacer(minLength: 4)
-                    StudioChip(title: "画布预览", icon: canvasPlayback ? "pause.fill" : "play.fill", selected: canvasPlayback) {
-                        page = .frames
-                        previewStart = .now
-                        canvasPlayback.toggle()
-                    }
-                    if studio.capability((any PerKeyLighting).self) != nil && !studio.isDirect {
-                        StudioChip(title: "在键盘上播放", icon: "play.fill") {
-                            var settings = liveSettings
-                            settings.clip = ensureClip()
-                            studio.startLighting(settings)
-                        }
-                    }
-                }
-                ScrollViewReader { reader in
-                    ScrollView(.horizontal) {
-                        LazyHStack(spacing: 7) {
-                            ForEach(Array((clip?.frames ?? []).enumerated()), id: \.element.id) { index, item in
-                                frameCard(item, index: index).id(item.id)
+        StudioPanel(padding: 8) {
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 5) {
+                    timelineToolbar
+                    ScrollViewReader { reader in
+                        ScrollView(.horizontal) {
+                            LazyHStack(spacing: 7) {
+                                ForEach(Array((clip?.frames ?? []).enumerated()), id: \.element.id) { index, item in
+                                    frameCard(item, index: index).id(item.id)
+                                }
+                                StudioChip(title: "新增帧", icon: "plus") { addFrame(copy: false) }
                             }
-                            StudioChip(title: "新增帧", icon: "plus") { addFrame(copy: false) }
+                        }
+                        .frame(height: 76)
+                        .scrollIndicators(.hidden)
+                        .onChange(of: frameID) { _, id in
+                            if let id { reader.scrollTo(id) }
                         }
                     }
-                    .frame(height: 80)
-                    .scrollIndicators(.hidden)
-                    .onChange(of: frameID) { _, id in
-                        if let id { reader.scrollTo(id) }
+                    HStack(spacing: 12) {
+                        clipControls
+                        frameControls
                     }
                 }
-                frameControls
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
         .background { WindowKeyMonitor(handle: shortcut) }
+    }
+
+    private var timelineToolbar: some View {
+        HStack(spacing: 5) {
+            ForEach(Tool.allCases, id: \.self) { item in
+                StudioChip(title: item.rawValue, icon: item.icon, selected: tool == item, compact: true) { tool = item }
+                    .help(item.hint)
+            }
+            undoButtons
+            Spacer(minLength: 4)
+            StudioChip(title: "画布预览", icon: canvasPlayback ? "pause.fill" : "play.fill",
+                       selected: canvasPlayback, compact: true) {
+                previewStart = .now
+                canvasPlayback.toggle()
+            }
+            if studio.capability((any PerKeyLighting).self) != nil && !studio.isDirect {
+                StudioChip(title: "在键盘上播放", icon: "play.fill", compact: true) {
+                    var settings = liveSettings
+                    settings.clip = ensureClip()
+                    studio.startLighting(settings)
+                }
+            }
+        }
     }
 
     private var clipControls: some View {
@@ -355,7 +354,7 @@ struct LightingWorkspace: View {
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                 .fixedSize().accessibilityLabel("切换动画")
             }
-            StudioChip(title: "新建动画", icon: "plus") {
+            StudioChip(title: "新建动画", icon: "plus", compact: true) {
                 renaming = false
                 start = .canvas
                 name = "灯光动画 \(clips.count + 1)"
@@ -404,18 +403,18 @@ struct LightingWorkspace: View {
                 }
             }.font(.caption.monospacedDigit()).frame(width: 104)
         }
-        .padding(7).inspectorCard(theme, selected: active)
+        .padding(4).inspectorCard(theme, selected: active)
     }
 
     private var frameControls: some View {
         HStack(spacing: 5) {
             if let frame, let clip, let index = clip.frames.firstIndex(where: { $0.id == frame.id }) {
-                StudioChip(title: "", icon: "arrow.left") { reorder(frame.id, by: -1) }
+                StudioChip(title: "", icon: "arrow.left", compact: true) { reorder(frame.id, by: -1) }
                     .disabled(index == 0).accessibilityLabel("帧左移")
-                StudioChip(title: "", icon: "arrow.right") { reorder(frame.id, by: 1) }
+                StudioChip(title: "", icon: "arrow.right", compact: true) { reorder(frame.id, by: 1) }
                     .disabled(index == clip.frames.count - 1).accessibilityLabel("帧右移")
-                StudioChip(title: "复制帧", icon: "plus.square.on.square") { addFrame(copy: true) }
-                StudioChip(title: "删除帧", icon: "trash") {
+                StudioChip(title: "复制帧", icon: "plus.square.on.square", compact: true) { addFrame(copy: true) }
+                StudioChip(title: "删除帧", icon: "trash", compact: true) {
                     guard clip.frames.count > 1 else { return }
                     let next = clip.frames[index > 0 ? index - 1 : 1].id
                     editClip { $0.frames.removeAll { $0.id == frame.id } }
@@ -598,6 +597,7 @@ struct LightingWorkspace: View {
         if page == .onboard {
             OnboardInspector(studio: studio)
         } else {
+            SegmentedControlRow(options: [Page.live, .frames], selection: $page) { $0.rawValue }
             InspectorSection("Mac 动画", icon: "sparkles") {
                 Text(studio.directMaxFPS == nil ? "当前设备仅支持画布预览" :
                     "由 Mac 实时播放，" + (studio.lightingRestoreHint ?? "退出 App 后恢复键盘灯效"))
@@ -614,10 +614,10 @@ struct LightingWorkspace: View {
                         FormRow("填充范围") { SegmentedControlRow(options: FillScope.allCases, selection: $fillScope) { $0.rawValue } }
                     }
                     FormRow(page == .frames ? "画笔颜色" : "主色") {
-                        ColorPicker("主色", selection: primary, supportsOpacity: false)
+                        ThemedColorPicker.init(title: page == .frames ? "画笔颜色" : "主色", selection: primary)
                     }
                     if page == .live {
-                        FormRow("辅色") { ColorPicker("辅色", selection: secondary, supportsOpacity: false) }
+                        FormRow("辅色") { ThemedColorPicker.init(title: "辅色", selection: secondary) }
                         FormRow("速率") {
                             HStack {
                                 Slider(value: $speed, in: 0.25...3)
@@ -719,11 +719,7 @@ struct PaletteGrid: View {
     @Environment(\.studioTheme) private var theme
     @Binding var color: Color
     @State private var expanded = false
-    private static let favorites = [
-        RGB(255, 63, 94), RGB(255, 142, 49), RGB(255, 222, 74), RGB(122, 240, 72),
-        RGB(0, 222, 157), RGB(0, 229, 255), RGB(19, 142, 255), RGB(83, 80, 255),
-        RGB(164, 76, 255), RGB(255, 46, 147), RGB(255, 255, 255), RGB(0, 0, 0),
-    ]
+    private static let favorites = ThemedColorPicker.defaultSwatches
 
     var body: some View {
         HStack(spacing: 3) {
@@ -839,12 +835,7 @@ private struct OnboardInspector: View {
                                selected: editing?.effectID == item.id,
                                reported: current?.id == item.id,
                                preview: item.legacyKind?.swatches ?? [Color(rgb: studio.lightPrimary), Color(rgb: studio.lightSecondary)]) {
-                        guard editing?.effectID != item.id else { return }
-                        if let applied = studio.boardDynamicEffect, applied.effectID == item.id {
-                            studio.editDynamicEffect(applied)
-                        } else {
-                            studio.editDynamicEffect(studio.newDynamicEffect(item))
-                        }
+                        studio.selectDynamicEffect(item)
                     }
                 }
             }
@@ -855,10 +846,17 @@ private struct OnboardInspector: View {
                 .background(theme.accent.opacity(0.09), in: Capsule())
         }
         if let editing, let descriptor = catalog.first(where: { $0.id == editing.effectID }) {
-            InspectorSection(studio.lightingDraft != nil ? "本次编辑" : studio.boardDynamicEffect == nil ? "示例参数" : "上次应用") {
+            let saved = studio.savedEffectPreset(for: descriptor)
+            let source = studio.boardDynamicEffect != nil ? "上次应用" : saved != nil ? "本机预设" : "示例参数"
+            InspectorSection(studio.lightingDraft != nil ? "本次编辑" : source) {
                 EffectControls(effect: Binding(get: { studio.editingDynamicEffect ?? editing }, set: studio.editDynamicEffect),
                                descriptor: LightingParameters(descriptor), toggleBrightness: studio.toggleEditorBrightness)
                     .id(descriptor.id)
+            } accessory: {
+                StudioChip(title: "恢复默认", icon: "arrow.counterclockwise", compact: true) {
+                    studio.resetEffectPreset(for: descriptor)
+                }
+                .disabled(saved == nil && editing == studio.newDynamicEffect(descriptor))
             }
         }
     }
@@ -904,13 +902,13 @@ private struct EffectControls: View {
                 }
             }
             if hasPrimary {
-                FormRow("主色") { ColorPicker("主色", selection: color($effect.color), supportsOpacity: false) }
+                FormRow("主色") { ThemedColorPicker.init(title: "主色", selection: color($effect.color)) }
                 if descriptor.supportsColorMode && mode == .dual {
-                    FormRow("辅色") { ColorPicker("辅色", selection: color($effect.secondaryColor), supportsOpacity: false) }
+                    FormRow("辅色") { ThemedColorPicker.init(title: "辅色", selection: color($effect.secondaryColor)) }
                 }
             }
             if descriptor.hasBackground {
-                FormRow("背景") { ColorPicker("背景", selection: color($effect.background), supportsOpacity: false) }
+                FormRow("背景") { ThemedColorPicker.init(title: "背景", selection: color($effect.background)) }
             }
             if !descriptor.directions.isEmpty {
                 FormRow("方向") {
@@ -956,9 +954,7 @@ private struct EffectControls: View {
         return VStack {
             HStack(spacing: 4) {
                 ForEach(palette.wrappedValue.indices, id: \.self) { index in
-                    ColorPicker("颜色 \(index + 1)", selection: color(palette[index]), supportsOpacity: false)
-                        .labelsHidden().controlSize(.small).frame(maxWidth: .infinity, minHeight: 30)
-                        .background(Color(rgb: palette.wrappedValue[index]), in: .rect(cornerRadius: 6))
+                    ThemedColorPicker.init(title: "颜色 \(index + 1)", selection: color(palette[index]), compact: true)
                 }
             }
             HStack {
@@ -984,8 +980,8 @@ private struct EffectControls: View {
                 let low = i == 0 ? 0 : Int(values[i - 1].position) + 1
                 let high = i == values.count - 1 ? 100 : Int(values[i + 1].position) - 1
                 HStack {
-                    ColorPicker("色标", selection: color(stops[i].color), supportsOpacity: false)
-                        .labelsHidden()
+                    ThemedColorPicker.init(title: "色标", selection: color(stops[i].color), compact: true)
+                        .frame(width: 34)
                     if low <= high {
                         ThemedStepper("位置", value: stops[i].position, in: UInt8(low)...UInt8(high)) { "\($0)%" }
                     }

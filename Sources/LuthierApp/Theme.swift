@@ -130,13 +130,24 @@ struct StudioWorkspace<Toolbar: View, Stage: View, Workbench: View, Inspector: V
 
     var body: some View {
         GeometryReader { bounds in
+            let innerHeight = max(0, bounds.size.height - 30)
+            let toolbarHeight: CGFloat = 36
+            let spacing: CGFloat = 12
+            let workbenchHeight: CGFloat = min(204, max(136, (innerHeight * 0.27).rounded()))
+            let stageHeight = max(220, innerHeight - toolbarHeight - workbenchHeight - spacing * 2)
+            let inspectorWidth: CGFloat = bounds.size.width < 1180 ? 344 : bounds.size.width < 1440 ? 368 : 376
             HStack(alignment: .top, spacing: 14) {
-                VStack(alignment: .leading, spacing: 12) {
-                    toolbar
-                    stage.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    workbench
+                VStack(alignment: .leading, spacing: spacing) {
+                    toolbar.frame(maxWidth: .infinity, minHeight: toolbarHeight, maxHeight: toolbarHeight, alignment: .leading)
+                    stage.frame(maxWidth: .infinity, minHeight: stageHeight, maxHeight: stageHeight)
+                    // Reserve the same slot even when the workbench builder returns no views.
+                    ZStack(alignment: .top) {
+                        Color.clear
+                        workbench
+                    }
+                    .frame(maxWidth: .infinity, minHeight: workbenchHeight, maxHeight: workbenchHeight, alignment: .top)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(width: max(0, bounds.size.width - 30 - 14 - inspectorWidth), height: innerHeight, alignment: .topLeading)
                 StudioPanel(padding: 0) {
                     VStack(spacing: 0) {
                         ScrollView {
@@ -149,7 +160,7 @@ struct StudioWorkspace<Toolbar: View, Stage: View, Workbench: View, Inspector: V
                     }
                     .clipShape(.rect(cornerRadius: 16))
                 }
-                .frame(width: bounds.size.width < 1180 ? 344 : bounds.size.width < 1440 ? 368 : 376)
+                .frame(width: inspectorWidth)
             }
             .padding(15)
         }

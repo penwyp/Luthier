@@ -56,8 +56,8 @@ struct AdaptiveWorkspaceRenderTests {
 
     private func check(_ view: some View, _ theme: AppTheme, _ name: String,
                        _ width: CGFloat, _ height: CGFloat) async throws {
-        // Let other main-actor tests run between synchronous AppKit renders.
-        await Task.yield()
+        // Yield the main RunLoop between AppKit renders so concurrent main-actor timers run on time.
+        try await Task.sleep(for: .milliseconds(20))
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         let content = view.frame(width: width, height: height).background(theme.background)
             .environment(\.studioTheme, theme).environment(\.colorScheme, theme.scheme).tint(theme.accent)
@@ -66,7 +66,7 @@ struct AdaptiveWorkspaceRenderTests {
         host.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         host.frame = bounds
         host.layoutSubtreeIfNeeded()
-        await Task.yield() // Allow the initial screen selection to update the inspector.
+        try await Task.sleep(for: .milliseconds(10)) // Allow the initial screen selection to update the inspector.
         host.layoutSubtreeIfNeeded()
         #expect(host.bounds == bounds, "\(name) · \(theme.title)")
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -75,15 +75,31 @@ struct AdaptiveWorkspaceRenderTests {
         #expect(bitmap.pixelsWide == Int(backing.width) && bitmap.pixelsHigh == Int(backing.height))
         // A flat fill or the theme gradient alone must not count as rendered content.
         var edges = 0
-        for y in stride(from: 0, to: bitmap.pixelsHigh, by: 11) {
-            var previous: CGFloat?
-            for x in stride(from: 0, to: bitmap.pixelsWide, by: 11) {
-                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceGray) else { continue }
-                let value = color.whiteComponent * color.alphaComponent
-                if let previous, abs(value - previous) > 0.15 { edges += 1 }
-                previous = value
+        if let bytes = bitmap.bitmapData, bitmap.bitsPerSample == 8, bitmap.samplesPerPixel >= 3, !bitmap.isPlanar {
+            let bpp = bitmap.bitsPerPixel / 8
+            let rowBytes = bitmap.bytesPerRow
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 11) {
+                var previous: Int?
+                let row = y * rowBytes
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: 11) {
+                    let offset = row + x * bpp
+                    let luma = (Int(bytes[offset]) + Int(bytes[offset + 1]) + Int(bytes[offset + 2])) / 3
+                    if let previous, abs(luma - previous) > 38 { edges += 1 }
+                    previous = luma
+                }
+                if edges > 20 { break }
             }
-            if edges > 20 { break }
+        } else {
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 11) {
+                var previous: CGFloat?
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: 11) {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceGray) else { continue }
+                    let value = color.whiteComponent * color.alphaComponent
+                    if let previous, abs(value - previous) > 0.15 { edges += 1 }
+                    previous = value
+                }
+                if edges > 20 { break }
+            }
         }
         #expect(edges > 20, "\(name) · \(theme.title) 缺少可见内容")
     }

@@ -13,6 +13,73 @@ struct DynamicLightingTests {
         studio.selection = id
     }
 
+    @Test func effectCardsRestoreLocalEditsAcrossSessionsAndResetOnlyTheCurrentEffect() throws {
+        let suite = "EffectPresets.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let studio = StudioModel(defaults: defaults)
+        let device = try SimulatedDevice(template: studio.registry.demo().template)
+        connect(device, to: studio)
+        studio.status.activeProfile = 1
+        let a = EffectKind.rainbow.descriptor.asDynamic
+        let b = EffectKind.breathing.descriptor.asDynamic
+        studio.status.effect = a.protocolCode
+        let applied = studio.newDynamicEffect(a)
+        studio.effectReadback = applied
+        var first = applied
+        first.color = RGB(32, 153, 72)
+        first.speedLevel = .fast
+        first.direction = 6
+        studio.editDynamicEffect(first)
+        studio.selectDynamicEffect(b)
+        #expect(studio.savedEffectPreset(for: b) == nil)
+        var second = try #require(studio.editingDynamicEffect)
+        second.color = RGB(84, 9, 220)
+        second.speedLevel = .slow
+        studio.editDynamicEffect(second)
+        studio.selectDynamicEffect(a)
+        #expect(studio.editingDynamicEffect == first)
+        #expect(studio.boardDynamicEffect == applied)
+
+        let reopened = StudioModel(defaults: defaults)
+        connect(device, to: reopened)
+        reopened.status.activeProfile = 2
+        #expect(reopened.savedEffectPreset(for: a) == nil)
+        reopened.status.activeProfile = 1
+        reopened.status.effect = a.protocolCode
+        #expect(reopened.editingDynamicEffect == first)
+        reopened.storageKey = .hardwareSerial("other")
+        #expect(reopened.savedEffectPreset(for: a) == nil)
+        reopened.storageKey = nil
+        reopened.resetEffectPreset(for: a)
+        #expect(reopened.editingDynamicEffect == applied)
+        #expect(reopened.savedEffectPreset(for: a) == nil)
+        let final = StudioModel(defaults: defaults)
+        connect(device, to: final)
+        final.status.activeProfile = 1
+        #expect(final.savedEffectPreset(for: a) == nil)
+        #expect(final.savedEffectPreset(for: b) == second)
+    }
+
+    @Test func savedPresetFollowsUpdatedDriverOptionsAndSliderRanges() throws {
+        let suite = "EffectSchema.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let studio = StudioModel(defaults: defaults)
+        let descriptor = DynamicEffectDescriptor(id: "tower", title: "高塔", englishName: "Tower", params: [
+            .direction([.init(value: "left", code: 8, label: "左")]),
+            .width([.init(value: "5", label: "窄")]),
+            .slider(.init(id: "depth", title: "深度", min: 0, max: 2, step: 0.25)),
+            .slider(.init(id: "count", title: "数量", min: 1, max: 10, step: 1))
+        ])
+        studio.editDynamicEffect(.init(effectID: descriptor.id, direction: 2, gradientWidth: 9,
+                                       customValues: ["depth": .double(1.73), "obsolete": .int(77)]))
+        let saved = try #require(studio.savedEffectPreset(for: descriptor))
+        #expect(saved.direction == 8 && saved.gradientWidth == 5)
+        #expect(saved.customValues == ["depth": .double(1.75), "count": .int(1)])
+        try descriptor.validate(saved)
+    }
+
     @Test func restoreHintAndFrameRateFollowSelectedDevice() throws {
         let studio = StudioModel(workspaceNotifications: NotificationCenter())
         let template = try studio.registry.demo().template

@@ -175,6 +175,7 @@ extension StudioModel {
                     updateSyncItem(slot, .uploading(.init(completedPackets: 0, totalPackets: 0, packetsPerSecond: 0), etaSeconds: nil))
                     do {
                         await recipeSaveTasks[asset.id]?.value
+                        try Task.checkCancellation()
                         guard !assets.contains(where: { $0.id == asset.id && $0.receipt != asset.receipt }) else {
                             throw OledMediaError.invalidAsset
                         }

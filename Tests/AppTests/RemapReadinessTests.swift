@@ -10,7 +10,8 @@ struct RemapReadinessTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = MacRemapStore(url: directory.appendingPathComponent("mac-remap.json"))
-        let studio = StudioModel(workspaceNotifications: NotificationCenter(), remapStore: store, trustCheck: { _ in false })
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), remapStore: store,
+                                 trustCheck: { _ in false }, listenCheck: { true })
         studio.demo = false
         let rule = HostRemapRule(input: .init(keyCode: 8), action: .spotlight)
         #expect(studio.saveRule(rule) == .savedAwaitingPermission)

@@ -21,6 +21,59 @@ struct KeymapCoordinatorTests {
         return studio
     }
 
+    @Test func monitoringAndTapHealthIndependentlyControlRuleReadinessAndPolling() {
+        var granted = false
+        var health = TapHealth.healthy
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), trustCheck: { _ in true },
+                                 listenCheck: { granted }, tapHealthCheck: { health })
+        let rule = HostRemapRule(input: .init(keyCode: 0), action: .spotlight)
+        studio.demo = false
+        studio.tapRunning = true
+        studio.hardwareRemap.l2Enabled = true
+        studio.hardwareRemap.customRules = [rule]
+        let session = studio.tapSession
+        studio.refreshPermission()
+        #expect(!studio.inputMonitoringGranted && !studio.tapKeyEventsDegraded)
+        #expect(studio.permissionPoll != nil)
+        let failure = MappingApplyResult.failed("需要「输入监控」权限（重新勾选后请重启 Luthier）")
+        #expect(studio.readiness(for: rule) == failure)
+        #expect(studio.mappingResult == failure)
+        granted = true
+        studio.refreshPermission(manual: false)
+        #expect(studio.inputMonitoringGranted && studio.permissionPoll == nil)
+        #expect(studio.mappingResult == .activeOnMac)
+        health = TapHealth(hasActiveTap: true, receivesKeyEvents: false, eventsOfInterest: 0, tapEnabled: true)
+        studio.refreshPermission(manual: false)
+        #expect(studio.tapKeyEventsDegraded && studio.permissionPoll != nil)
+        #expect(studio.readiness(for: rule) == failure)
+        #expect(studio.tapSession == session)
+        health = .healthy
+        studio.refreshPermission(manual: false)
+        #expect(!studio.tapKeyEventsDegraded && studio.permissionPoll == nil)
+        #expect(studio.readiness(for: rule) == .activeOnMac)
+    }
+
+    @Test func tapEventsRefreshPhysicalInputDiagnostic() async throws {
+        let studio = try await makeStudio("sim.qmk-8layer-mono")
+        let key = try #require(studio.template?.layout.keys.first { $0.id == "KeyA" })
+        studio.demo = false
+        studio.tapRunning = true
+        studio.axTrusted = true
+        studio.testingInput = true
+        studio.inputMonitoringGranted = false
+        studio.inspectPhysical(key, layer: .base, modifiers: [])
+        #expect(studio.diagnostic?.status == "需要「输入监控」权限（重新勾选后请重启 Luthier）")
+        studio.inputMonitoringGranted = true
+        studio.handleTap(.keyEventsDegraded(eventsOfInterest: 0))
+        studio.inspectPhysical(key, layer: .base, modifiers: [])
+        #expect(studio.tapKeyEventsDegraded)
+        #expect(studio.diagnostic?.status == "需要「输入监控」权限（重新勾选后请重启 Luthier）")
+        #expect(studio.permissionPoll == nil)
+        studio.handleTap(.keyEventsRestored)
+        #expect(!studio.tapKeyEventsDegraded)
+        #expect(studio.diagnostic?.status == "尚未收到系统事件")
+    }
+
     @Test func independentKnobsKeepLegacyPrimaryAndRejectUnknownIDs() async throws {
         let studio = try await makeStudio("sim.alice-dual-knob")
         let primary = try #require(studio.knobs.first)

@@ -7,6 +7,25 @@ import Testing
 @testable import MacRemap
 
 struct MacRemapReliabilityTests {
+    @Test func tapHealthRequiresBothKeyEventsFromEnabledTapsOfThisProcess() {
+        func tap(_ type: CGEventType, pid: pid_t = 7, enabled: Bool = true) -> CGEventTapInformation {
+            var info = CGEventTapInformation()
+            info.tappingProcess = pid
+            info.enabled = enabled
+            info.eventsOfInterest = 1 << type.rawValue
+            return info
+        }
+        var taps = [tap(.flagsChanged), tap(.keyUp, pid: 8), tap(.keyDown, enabled: false)]
+        #expect(!TapHealth(taps: taps, pid: 9).hasActiveTap)
+        #expect(!TapHealth(taps: taps, pid: 7).receivesKeyEvents)
+        taps.append(tap(.keyDown))
+        let partial = TapHealth(taps: taps, pid: 7)
+        #expect(partial.hasActiveTap && partial.tapEnabled && !partial.receivesKeyEvents)
+        #expect(partial.eventsOfInterest == tap(.flagsChanged).eventsOfInterest | tap(.keyDown).eventsOfInterest)
+        taps.append(tap(.keyUp))
+        #expect(TapHealth(taps: taps, pid: 7) == .healthy)
+    }
+
     @Test func functionRowUsesOnlyExplicitFnForMatchingAndRecording() {
         let code = UInt16(kVK_F1)
         let bare = KeyCombo(keyCode: code)

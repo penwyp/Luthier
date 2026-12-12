@@ -44,9 +44,15 @@ struct StageKnob: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var stageAnimationEnabled = true
+}
+
 // Observe the player here so a new frame refreshes just the display.
 struct StageDisplay: View {
     @Environment(\.studioTheme) private var theme
+    @Environment(\.stageAnimationEnabled) private var animationEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let spec: DisplaySpec?
     let player: OledPreviewPlayer?
     let preset: OledPresetDescriptor?
@@ -89,7 +95,7 @@ struct StageDisplay: View {
 
     @ViewBuilder private var bitmap: some View {
         if let preset {
-            NativePresetArtwork(preset: preset)
+            NativePresetArtwork(preset: preset, large: true, animating: animationEnabled && !reduceMotion)
         } else if let image = player?.image {
             Image(decorative: image, scale: 1).resizable()
                 .interpolation(spec?.pixelFormat == .mono1Bit ? .none : .high)

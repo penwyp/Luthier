@@ -53,7 +53,8 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
             "version": bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
             "build": bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
             "pid": String(ProcessInfo.processInfo.processIdentifier),
-            "axTrusted": String(accessibilityTrusted()), "postAccess": String(CGPreflightPostEventAccess()),
+            "axTrusted": String(accessibilityTrusted()), "listenAccess": String(inputMonitoringTrusted()),
+            "postAccess": String(CGPreflightPostEventAccess()),
             "debugEvents": String(StudioLogger.debugEvents)
         ])
         for number in [SIGTERM, SIGINT] {
@@ -94,20 +95,63 @@ enum KeyEventPolicy {
             isEditingText: isEditingText(event.window?.firstResponder),
             recording: studio.recording, frameEditorActive: studio.isFrameEditorActive,
             spectrum: studio.isSpectrumActive, interaction: studio.isInteractionActive,
-            testingInput: studio.testingInput, preview: studio.shouldSwallowPreviewKeys
+            testingInput: studio.testingInput, preview: studio.shouldSwallowPreviewKeys,
+            keymapActive: studio.isKeymapWorkspaceActive
         )
     }
 
     static func shouldSwallowForLivePreview(
         keyCode: UInt16 = 0,
         modifiers: NSEvent.ModifierFlags, isEditingText: Bool, recording: Bool,
-        frameEditorActive: Bool, spectrum: Bool, interaction: Bool, testingInput: Bool, preview: Bool
+        frameEditorActive: Bool, spectrum: Bool, interaction: Bool, testingInput: Bool, preview: Bool,
+        keymapActive: Bool = false
     ) -> Bool {
         guard !isEditingText, !recording, !frameEditorActive, Int(keyCode) != kVK_Escape,
               modifiers.intersection([.command, .control, .option]).isEmpty else { return false }
         if testingInput { return true }
-        return Int(keyCode) != kVK_Tab && (spectrum || interaction || preview)
+        return Int(keyCode) != kVK_Tab && (keymapActive || spectrum || interaction || preview)
     }
+}
+
+private struct WindowVisibilityObserver: NSViewRepresentable {
+    let studio: StudioModel
+
+    final class Host: NSView {
+        weak var studio: StudioModel?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            if let window {
+                for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
+                             NSWindow.didDeminiaturizeNotification] {
+                    center.addObserver(self, selector: #selector(updateVisibility(_:)), name: name, object: window)
+                }
+                for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+                             NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
+                    center.addObserver(self, selector: #selector(updateVisibility(_:)), name: name, object: NSApp)
+                }
+            }
+            // Wait for AppKit to finish attaching the view before publishing initial state.
+            Task { @MainActor [weak self] in self?.updateVisibility() }
+        }
+
+        @objc private func updateVisibility(_ notification: Notification? = nil) {
+            guard let studio else { return }
+            studio.isAppActive = NSApp.isActive
+            studio.isWindowVisible = !NSApp.isHidden && window?.isMiniaturized == false
+                && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
+        }
+    }
+
+    func makeNSView(context: Context) -> Host {
+        let view = Host()
+        view.studio = studio
+        return view
+    }
+
+    func updateNSView(_ view: Host, context: Context) {}
 }
 
 private struct StudioWindow: View {
@@ -147,6 +191,10 @@ private struct StudioWindow: View {
         }
         .overlay(alignment: .bottom) { notice }
         .background { studio.theme.background.ignoresSafeArea() }
+        .background { WindowVisibilityObserver(studio: studio) }
+        .onChange(of: page, initial: true) { _, current in
+            studio.isKeymapWorkspaceActive = current == .keymap
+        }
         .background {
             WindowKeyMonitor(includeChildWindows: true) { event in
                 // The demo popover needs to inspect the key before applying the same policy.
