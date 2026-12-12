@@ -67,11 +67,11 @@ public enum PerKeyShader {
             case .colorCycle: color = hue(phase / 6)
             case .breathing:
                 let pulse = (1 - cos(phase * 2.3)) / 2
-                color = mix(black, foreground(floor(phase * 2.3 / (2 * .pi)).truncatingRemainder(dividingBy: 2)), pulse)
+                color = mix(black, foreground(floor(phase * 2.3 / (2 * .pi)).truncatingRemainder(dividingBy: 2)), sqrt(pulse))
             case .reactive:
                 let press = events.last { $0.x == x && $0.y == y && $0.time <= time }
                 let age = press.map { (time - $0.time) * speed } ?? 1
-                color = mix(black, foreground(min(1, age)), max(0, 1 - age))
+                color = mix(black, foreground(min(1, age)), sqrt(max(0, 1 - age)))
             case .rainbow:
                 let distance = effect.direction == 8 ? hypot(x - layout.width / 2, y - layout.height / 2)
                     : x * cos(angle) + y * sin(angle)
@@ -89,10 +89,10 @@ public enum PerKeyShader {
                         best = strength
                     }
                 }
-                color = mix(black, ring, best)
+                color = mix(black, ring, sqrt(best))
             case .starryNight:
                 let twinkle = max(0, sin(phase * (1 + seed) * 2 + seed * 2 * .pi))
-                color = mix(effect.background, foreground(seed), pow(twinkle, 8))
+                color = mix(effect.background, foreground(seed), pow(twinkle, 4))
             case .quicksand:
                 let flow = unit(((effect.direction == 6 ? -y : y) + sin(x) - phase * 3) / 6)
                 let index = flow * Double(palette.count)
@@ -101,13 +101,13 @@ public enum PerKeyShader {
                     mix(palette[i], palette[(i + 1) % palette.count], index - floor(index))
             case .current:
                 let wave = (1 + sin(x * 1.4 - phase * 5 + sin(y * 1.9 + phase))) / 2
-                color = mix(effect.background, foreground(wave), pow(wave, 5))
+                color = mix(effect.background, foreground(wave), pow(wave, 3))
             case .raindrop:
                 let column = floor(x)
                 let period = layout.height + 4
                 let head = phase * (3.1 + unit(column * 0.618) * 2.8) + unit(column * 0.427) * period
                 let glow = max(0, 1 - unit((head - y) / period) * period / 3.6)
-                color = mix(effect.background, foreground(glow), glow * glow)
+                color = mix(effect.background, foreground(glow), glow)
             }
             return (key.id, mix(black, color, brightness))
         }, uniquingKeysWith: { first, _ in first })

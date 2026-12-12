@@ -6,14 +6,119 @@ import Testing
 
 @MainActor
 struct DynamicLightingTests {
-    private func connect(_ device: SimulatedDevice, to studio: StudioModel) {
+    private func connect(_ device: any KeyboardDevice, to studio: StudioModel) {
         let id = UUID()
         studio.demo = true
         studio.choices = [.init(id: id, device: device)]
         studio.selection = id
     }
 
-    @Test func effectCardsRestoreLocalEditsAcrossSessionsAndResetOnlyTheCurrentEffect() throws {
+    private actor RecordingEffects: KeyboardDevice, OnboardEffects, FlashCommit {
+        let template: KeyboardTemplate
+        let identity = DeviceIdentity(link: .wired, vid: 1, pid: 1, serial: nil)
+        let onFirstWrite: @MainActor @Sendable () throws -> Void
+        var writes: [DynamicEffectValue] = []
+        var saves: [DynamicEffectValue] = []
+
+        init(template: KeyboardTemplate, onFirstWrite: @escaping @MainActor @Sendable () throws -> Void) {
+            self.template = template
+            self.onFirstWrite = onFirstWrite
+        }
+
+        nonisolated func capability<C>(_ type: C.Type) -> C? { self as? C }
+        func readStatus() -> DeviceStatus {
+            var status = DeviceStatus()
+            status.activeProfile = 1
+            return status
+        }
+        func readDynamicEffect() -> DynamicEffectValue? { writes.last }
+        func setEffect(_ effect: LightingEffect) async throws { try await setEffect(DynamicEffectValue(effect)) }
+        func setEffect(_ effect: DynamicEffectValue) async throws {
+            writes.append(effect)
+            if writes.count == 1 { try await onFirstWrite() }
+        }
+        func commitToFlash() { if let applied = writes.last { saves.append(applied) } }
+    }
+
+    @Test(arguments: [true, false])
+    func rapidEditsCoalesceAndSaveIncludesEditsDuringAnActiveWrite(firstWriteFails: Bool) async throws {
+        let studio = StudioModel(workspaceNotifications: NotificationCenter())
+        let first = DynamicEffectValue(studio.newEffect(.breathing))
+        let latest = DynamicEffectValue(studio.newEffect(.rainbow))
+        let device = RecordingEffects(template: try studio.registry.demo().template) { [weak studio] in
+            guard let studio else { return }
+            #expect(studio.pendingLiveEffect == nil)
+            studio.applyDynamicEffectLive(DynamicEffectValue(studio.newEffect(.static)))
+            studio.applyDynamicEffectLive(latest)
+            #expect(studio.editingDynamicEffect == latest)
+            #expect(studio.pendingLiveEffect == latest)
+            studio.saveKeyboard()
+            if firstWriteFails { throw DeviceError.busy }
+        }
+        connect(device, to: studio)
+        studio.applyDynamicEffectLive(DynamicEffectValue(studio.newEffect(.static)))
+        studio.applyDynamicEffectLive(first)
+        #expect(studio.pendingLiveEffect == first)
+        #expect(studio.operationTask == nil && studio.canSaveKeyboard)
+        await studio.liveEffectTask?.value
+        #expect(await device.writes == [first, latest])
+        #expect(await device.saves == [latest])
+        #expect(studio.boardDynamicEffect == latest)
+        #expect(studio.pendingLiveEffect == nil && studio.liveEffectTask == nil)
+        #expect(studio.errorMessage == nil && studio.lightingDraft == nil)
+    }
+
+    @Test func failedFinalEditKeepsDraftAndDoesNotCommitAnOlderEffect() async throws {
+        let studio = StudioModel(workspaceNotifications: NotificationCenter())
+        let device = try SimulatedDevice(template: studio.registry.demo().template)
+        connect(device, to: studio)
+        let older = studio.newEffect(.static)
+        try await device.setEffect(older)
+        await studio.refreshStatus()
+        let unsupported = DynamicEffectValue(effectID: "unsupported")
+        studio.applyDynamicEffectLive(unsupported, immediate: true)
+        studio.saveKeyboard()
+        await studio.operationTask?.value
+        let snapshot = await device.snapshot()
+        #expect(snapshot.flashSaves == 0 && snapshot.effect == older && snapshot.dirtyRAM)
+        #expect(studio.errorMessage != nil && studio.editingDynamicEffect == unsupported)
+        #expect(studio.liveEffectTask == nil && studio.pendingLiveEffect == nil)
+    }
+
+    @Test func keyboardSaveFlushesDebounceAndProfileSwitchCannotLeakAnEdit() async throws {
+        let studio = StudioModel(workspaceNotifications: NotificationCenter())
+        let device = try SimulatedDevice(template: studio.registry.demo().template)
+        connect(device, to: studio)
+        await studio.refreshStatus()
+        let applied = DynamicEffectValue(studio.newEffect(.breathing))
+        studio.applyDynamicEffectLive(applied)
+        studio.saveKeyboard()
+        await studio.operationTask?.value
+        let saved = await device.snapshot()
+        #expect(saved.dynamicEffect == applied && saved.flashSaves == 1)
+        #expect(!studio.isBoardDirty && !saved.dirtyRAM)
+
+        var updated = applied
+        updated.color = RGB(10, 20, 30)
+        studio.applyDynamicEffectLive(updated)
+        studio.setBacklight(enabled: true, brightness: 42)
+        await studio.liveEffectTask?.value
+        updated.brightness = 42
+        #expect(await device.snapshot().dynamicEffect == updated)
+
+        studio.applyDynamicEffectLive(DynamicEffectValue(studio.newEffect(.rainbow)))
+        let debounce = try #require(studio.liveEffectTask)
+        studio.selectProfile(2)
+        #expect(studio.pendingProfile == 2)
+        studio.switchProfile(2, saving: false)
+        await studio.operationTask?.value
+        await debounce.value
+        #expect(studio.activeProfile == 2 && studio.lightingDraft == nil)
+        #expect(await device.snapshot().dynamicEffect == nil)
+        #expect(!studio.isBoardDirty)
+    }
+
+    @Test func effectCardsRestoreLocalEditsAcrossSessionsAndResetOnlyTheCurrentEffect() async throws {
         let suite = "EffectPresets.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -40,6 +145,9 @@ struct DynamicLightingTests {
         studio.selectDynamicEffect(a)
         #expect(studio.editingDynamicEffect == first)
         #expect(studio.boardDynamicEffect == applied)
+        await studio.liveEffectTask?.value
+        #expect(await device.snapshot().dynamicEffect == first)
+        #expect(studio.lightingDraft == nil)
 
         let reopened = StudioModel(defaults: defaults)
         connect(device, to: reopened)
@@ -54,6 +162,9 @@ struct DynamicLightingTests {
         reopened.resetEffectPreset(for: a)
         #expect(reopened.editingDynamicEffect == applied)
         #expect(reopened.savedEffectPreset(for: a) == nil)
+        await reopened.liveEffectTask?.value
+        #expect(await device.snapshot().dynamicEffect == applied)
+        #expect(reopened.lightingDraft == nil)
         let final = StudioModel(defaults: defaults)
         connect(device, to: final)
         final.status.activeProfile = 1
@@ -135,10 +246,10 @@ struct DynamicLightingTests {
         studio.editDynamicEffect(value)
         studio.toggleEditorBrightness()
         #expect(studio.editingDynamicEffect?.brightness == 0)
-        #expect(await device.snapshot().dynamicEffect?.effectID == coded.id)
+        await studio.liveEffectTask?.value
+        #expect(await device.snapshot().dynamicEffect?.brightness == 0)
         studio.toggleEditorBrightness()
-        studio.setDynamicEffect(try #require(studio.editingDynamicEffect))
-        await studio.operationTask?.value
+        await studio.liveEffectTask?.value
         #expect(studio.status.effect == nil)
         #expect(studio.reportedDynamicEffect == layered)
         #expect(studio.boardDynamicEffect == value)
@@ -154,6 +265,9 @@ struct DynamicLightingTests {
         #expect(!studio.canAdjustBacklight)
         studio.setBacklight(enabled: false)
         studio.previewEffect(studio.newEffect(.static))
+        studio.selectDynamicEffect(coded)
+        #expect(studio.editingDynamicEffect?.effectID == coded.id)
+        #expect(studio.liveEffectTask == nil)
         #expect(studio.operationTask == nil && studio.effectPreviewTask == nil)
         #expect(await device.snapshot().dynamicEffect == applied)
     }

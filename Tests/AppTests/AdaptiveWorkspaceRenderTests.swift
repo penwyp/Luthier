@@ -54,8 +54,119 @@ struct AdaptiveWorkspaceRenderTests {
         #expect(!FileManager.default.fileExists(atPath: unused.path))
     }
 
+    @Test(.serialized, arguments: AppTheme.allCases)
+    func v8WorkspaceGeometry(theme: AppTheme) async throws {
+        _ = NSApplication.shared
+        let unused = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let template = try #require(TemplateRegistry(overrideDirectory: unused).load().templates.first {
+            $0.id == "asus.rog.azoth-extreme.ansi"
+        })
+        let spec = try #require(template.oled)
+        let defaults = try #require(UserDefaults(suiteName: "TestRender.\(UUID())"))
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults,
+                                 library: .init(directory: unused))
+        studio.demo = true
+        studio.theme = theme
+        let simulator = try SimulatedDevice(template: template)
+        let choice = StudioModel.DeviceChoice(id: UUID(), device: simulator)
+        studio.choices = [choice]
+        studio.selection = choice.id
+        await studio.refreshStatus()
+        let projection = KeyboardProjection(bounds: template.layout.boundingBox,
+                                            fitting: CGSize(width: 2000, height: 1000), maxUnit: KeyboardStage.maxUnit)
+        #expect(projection.unit == 54)
+        let width: CGFloat = 1536, height: CGFloat = 896
+        let rainbow = try #require(studio.dynamicEffectDescriptors.first { $0.legacyKind == .rainbow })
+        studio.selectDynamicEffect(rainbow)
+        await studio.liveEffectTask?.value
+        #expect(studio.isBoardDirty && studio.lightingDraft == nil)
+        let onboard = try await check(LightingWorkspace(studio: studio), theme, "onboard", width, height)
+        let steady = try #require(studio.dynamicEffectDescriptors.first { $0.legacyKind == .static })
+        studio.selectDynamicEffect(steady)
+        await studio.liveEffectTask?.value
+        let solid = try await check(LightingWorkspace(studio: studio), theme, "onboard-static", width, height)
+        try comparePixels(onboard, solid, width: width, regions: [
+            CGRect(x: 1166, y: 68, width: 320, height: 20),   // guidance above the grid
+            CGRect(x: 1172, y: 161, width: 315, height: 55),  // unaffected second row
+            CGRect(x: 1172, y: 445, width: 85, height: 34),   // parameter section heading
+            CGRect(x: 1148, y: 826, width: 360, height: 47),  // footer
+        ])
+        for page in [LightingWorkspace.Page.live, .frames] {
+            let view = LightingWorkspace(studio: studio, initialPage: page)
+            let result = try await check(view, theme, page == .live ? "live" : "frames", width, height)
+            try compareChassis(onboard, result, width: width)
+        }
+        for layer in studio.firmwareLayers {
+            let view = KeymapWorkspace(studio: studio, initialLayer: .layer(layer.index))
+            let result = try await check(view, theme, "layer-\(layer.index)", width, height)
+            try compareChassis(onboard, result, width: width)
+            // Sample the gap between 1 and 2, clear of their legends and the edge highlights.
+            let scale = CGFloat(result.pixelsWide) / width
+            func green(_ x: Int) throws -> CGFloat {
+                let sample = result.colorAt(x: Int(CGFloat(x) * scale), y: Int(291 * scale))
+                return try #require(sample?.usingColorSpace(.sRGB)).greenComponent
+            }
+            let face = try green(241)
+            let gap = try (241...257).filter { try green($0) < face - 0.02 }
+            #expect((4...7).contains(gap.count))
+        }
+
+        studio.assets = OledAssetRepository.builtIns
+        let asset = try #require(studio.assets.last)
+        studio.previewOledAsset(asset.id)
+        studio.oledPreview.playing = false
+        await studio.oledPreview.play(asset: asset, spec: spec, renderer: studio.renderer)
+        #expect(studio.oledPreview.image != nil)
+        for tab in OledEditorTab.allCases {
+            studio.oledEditorTab = tab
+            let result = try await check(LightingWorkspace(studio: studio, initialPage: .oled),
+                                         theme, "oled-\(tab.rawValue)", width, height)
+            try compareChassis(onboard, result, width: width)
+            try await check(OledProEditorSheet(studio: studio, spec: spec), theme, "pro-\(tab.rawValue)", 780, 520)
+            if ProcessInfo.processInfo.environment["LUTHIER_PREVIEW_DIR"] != nil {
+                try await check(LightingWorkspace(studio: studio, initialPage: .oled), theme, "compact-\(tab.rawValue)", 1110, 590)
+            }
+        }
+        var still = try #require(studio.assets.first { $0.frameCount == 1 })
+        still.recipe = OledRecipe(saturation: 1.32, gamma: 1.1, cropFit: .contain, zoom: 1.15, panX: -0.4,
+                                  rotationQuarterTurns: 1, background: RGB(25, 30, 65))
+        studio.assets = [still]
+        studio.previewOledAsset(still.id)
+        await studio.oledPreview.play(asset: still, spec: spec, renderer: studio.renderer)
+        try await check(OledProEditorSheet(studio: studio, spec: spec), theme, "pro-静图留白", 780, 520)
+        #expect(!FileManager.default.fileExists(atPath: unused.path))
+    }
+
+    // At this viewport the capped chassis spans (112,155)–(1034,573).
+    private func compareChassis(_ lhs: NSBitmapImageRep, _ rhs: NSBitmapImageRep, width: CGFloat) throws {
+        try comparePixels(lhs, rhs, width: width, regions: [
+            CGRect(x: 92, y: 144, width: 64, height: 60),
+            CGRect(x: 984, y: 144, width: 64, height: 60),
+            CGRect(x: 100, y: 558, width: 946, height: 26),
+        ])
+    }
+
+    private func comparePixels(_ lhs: NSBitmapImageRep, _ rhs: NSBitmapImageRep, width: CGFloat,
+                               regions: [CGRect]) throws {
+        let scale = CGFloat(lhs.pixelsWide) / width
+        let left = try #require(lhs.bitmapData), right = try #require(rhs.bitmapData)
+        let bpp = lhs.bitsPerPixel / 8
+        try #require(lhs.bytesPerRow == rhs.bytesPerRow && lhs.pixelsHigh == rhs.pixelsHigh && bpp > 0)
+        for region in regions {
+            let rect = region.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+            try #require(rect.maxY <= CGFloat(lhs.pixelsHigh) && Int(rect.maxX) * bpp <= lhs.bytesPerRow)
+            var changed = 0
+            for y in Int(rect.minY)..<Int(rect.maxY) {
+                let offset = y * lhs.bytesPerRow + Int(rect.minX) * bpp
+                if memcmp(left + offset, right + offset, Int(rect.width) * bpp) != 0 { changed += 1 }
+            }
+            #expect(changed == 0, "区域 \(region) 有 \(changed) 行像素变化")
+        }
+    }
+
+    @discardableResult
     private func check(_ view: some View, _ theme: AppTheme, _ name: String,
-                       _ width: CGFloat, _ height: CGFloat) async throws {
+                       _ width: CGFloat, _ height: CGFloat) async throws -> NSBitmapImageRep {
         // Yield the main RunLoop between AppKit renders so concurrent main-actor timers run on time.
         try await Task.sleep(for: .milliseconds(20))
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
@@ -66,11 +177,18 @@ struct AdaptiveWorkspaceRenderTests {
         host.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         host.frame = bounds
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(10)) // Allow the initial screen selection to update the inspector.
+        // Filmstrip thumbnails start after a brief debounce.
+        try await Task.sleep(for: .milliseconds(name.hasSuffix("时间轴") ? 340 : 30))
         host.layoutSubtreeIfNeeded()
         #expect(host.bounds == bounds, "\(name) · \(theme.title)")
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
+        if let directory = ProcessInfo.processInfo.environment["LUTHIER_PREVIEW_DIR"] {
+            let root = URL(fileURLWithPath: directory, isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: root.appendingPathComponent("\(theme.rawValue)-\(name).png"))
+        }
         let backing = host.convertToBacking(bounds)
         #expect(bitmap.pixelsWide == Int(backing.width) && bitmap.pixelsHigh == Int(backing.height))
         // A flat fill or the theme gradient alone must not count as rendered content.
@@ -102,5 +220,6 @@ struct AdaptiveWorkspaceRenderTests {
             }
         }
         #expect(edges > 20, "\(name) · \(theme.title) 缺少可见内容")
+        return bitmap
     }
 }

@@ -5,8 +5,7 @@ import UniformTypeIdentifiers
 
 private extension RenderedFrame {
     func playbackDelay(for asset: OledAssetSummary, spec: OledSpec) -> Duration {
-        let delay = asset.recipe.fpsOverride.map { Int(ceil(1000 / Double(max(1, $0)))) } ?? delayMs
-        return .milliseconds(max(spec.minFrameMs, delay))
+        .milliseconds(asset.recipe.playbackDelayMs(delayMs, minimum: spec.minFrameMs))
     }
 }
 
@@ -21,11 +20,17 @@ final class OledPreviewPlayer {
     private(set) var adjustment: OledRecipe?
     private var generation = UUID()
     private var assetID: String?
+    @ObservationIgnored private var redraw: AsyncStream<Void>.Continuation?
     var playing = true
 
-    func play(asset: OledAssetSummary?, spec: OledSpec, renderer: OledRenderCoordinator) async {
+    func invalidateFrame() { redraw?.yield(()) }
+
+    func play(asset: OledAssetSummary?, spec: OledSpec, renderer: OledRenderCoordinator,
+              currentRecipe: (() -> OledRecipe?)? = nil) async {
+        guard !Task.isCancelled else { return }
         let token = UUID()
         generation = token
+        redraw?.finish()
         error = nil
         guard var asset, let range = asset.recipe.frameRange(count: asset.frameCount) else {
             image = nil
@@ -39,31 +44,55 @@ final class OledPreviewPlayer {
             index = range.lowerBound
         }
         index = min(range.upperBound, max(range.lowerBound, index))
-        if let adjustment { asset.recipe = adjustment }
         isLoading = image == nil
+
+        // Edits and the playback clock wake the same renderer. Keeping only one
+        // outstanding redraw prevents rapid input from starving a slow frame.
+        let (events, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        redraw = signal
+        var tick: Task<Void, Never>?
+        var deadline: ContinuousClock.Instant?
         var prefetch: Task<Void, Never>?
-        defer { prefetch?.cancel() }
+        defer {
+            tick?.cancel()
+            prefetch?.cancel()
+            signal.finish()
+            if generation == token { redraw = nil }
+        }
+        signal.yield(())
         do {
-            while !Task.isCancelled, token == generation {
+            for await _ in events {
+                guard !Task.isCancelled, token == generation else { return }
+                prefetch?.cancel()
+                if let due = deadline, due <= .now {
+                    index = index == range.upperBound ? range.lowerBound : index + 1
+                    deadline = nil
+                }
+                if let latest = adjustment ?? currentRecipe?() { asset.recipe = latest }
                 let current = index
                 let result = try await renderer.frame(asset, index: current, spec: spec)
                 guard !Task.isCancelled, token == generation, current == index else { return }
                 image = result.image
                 isLoading = false
-                guard adjustment == nil, range.count > 1 else { return }
-                prefetch?.cancel()
-                prefetch = Task(priority: .utility) { await renderer.prefetch(asset, after: current, spec: spec) }
-                if !playing {
-                    if let prefetch {
-                        await withTaskCancellationHandler {
-                            await prefetch.value
-                        } onCancel: { prefetch.cancel() }
+                guard adjustment == nil else { return }
+                if playing && range.count > 1 {
+                    if deadline == nil {
+                        let due = ContinuousClock.now.advanced(by: result.playbackDelay(for: asset, spec: spec))
+                        deadline = due
+                        tick = Task {
+                            do { try await Task.sleep(until: due, clock: .continuous) } catch { return }
+                            signal.yield(())
+                        }
                     }
+                } else if currentRecipe == nil {
                     return
                 }
-                try await Task.sleep(for: result.playbackDelay(for: asset, spec: spec))
-                guard token == generation, playing, current == index, adjustment == nil else { return }
-                index = current == range.upperBound ? range.lowerBound : current + 1
+                if range.count > 1 {
+                    prefetch = Task(priority: .utility) { [asset] in
+                        do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
+                        await renderer.prefetch(asset, after: current, spec: spec)
+                    }
+                }
             }
         } catch is CancellationError {
             return
@@ -79,11 +108,13 @@ final class OledPreviewPlayer {
     func adjust(_ value: OledRecipe?) {
         guard adjustment != value else { return }
         generation = UUID()
+        redraw?.finish()
         adjustment = value
     }
 
     func seek(to frame: Int) {
         generation = UUID()
+        redraw?.finish()
         playing = false
         index = frame
         seekID = UUID()
@@ -95,7 +126,10 @@ struct OledPreviewBinding: ViewModifier {
     let spec: OledSpec
 
     private struct PreviewKey: Equatable {
-        let asset: OledAssetSummary?
+        let assetID: String?
+        let revision: UInt64?
+        let range: ClosedRange<Int>?
+        let fps: Int?
         let spec: OledSpec
         let adjustment: OledRecipe?
         let playing: Bool
@@ -105,161 +139,26 @@ struct OledPreviewBinding: ViewModifier {
 
     func body(content: Content) -> some View {
         let player = studio.oledPreview
-        let key = PreviewKey(asset: studio.selectedOledAsset, spec: spec, adjustment: player.adjustment,
+        let asset = studio.selectedOledAsset
+        let key = PreviewKey(assetID: asset?.id, revision: asset?.contentRevision,
+                             range: asset.flatMap { $0.recipe.frameRange(count: $0.frameCount) },
+                             fps: asset?.recipe.fpsOverride, spec: spec, adjustment: player.adjustment,
                              playing: player.playing, seek: player.seekID, active: studio.shouldAnimateUI)
         content.task(id: key) {
             guard key.active else { return }
             if spec.kind == .dotMatrix {
                 await studio.playPixelFrames()
             } else {
-                await player.play(asset: key.asset, spec: spec, renderer: studio.renderer)
-            }
-        }
-    }
-}
-
-struct OledTrimmer: View {
-    @Environment(\.studioTheme) private var theme
-    let studio: StudioModel
-    let spec: OledSpec
-
-    @State private var draftRecipe = OledRecipe()
-    @State private var throttle: Task<Void, Never>?
-    @State private var editing = false
-
-    var body: some View {
-        StudioPanel(padding: 8) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        StudioSectionTitle(title: "素材剪辑", icon: "film.stack")
-                        Spacer()
-                        if let asset = studio.selectedOledAsset {
-                            Text(asset.name).font(.caption).lineLimit(1).foregroundStyle(theme.muted)
-                            StudioChip(title: studio.oledPreview.playing ? "暂停预览" : "播放预览",
-                                       icon: studio.oledPreview.playing ? "pause.fill" : "play.fill", compact: true) {
-                                studio.oledPreview.playing.toggle()
-                            }
-                            .disabled((asset.recipe.frameRange(count: asset.frameCount)?.count ?? 0) < 2)
-                        }
-                    }
-                    if let asset = studio.selectedOledAsset {
-                        let recipe = draftRecipe
-                        if let range = recipe.frameRange(count: asset.frameCount), asset.frameCount > 1 {
-                            trimControls(asset, recipe: recipe, range: range)
-                        }
-                        imageControls(asset, recipe: recipe)
-                        OledFilmstrip(studio: studio, asset: asset, spec: spec)
-                    } else {
-                        Text(studio.previewNativePreset == nil ? "导入图片、GIF 或视频开始编辑。" : "当前为键盘内置显示。选择素材或槽位即可裁剪。")
-                            .font(.caption).foregroundStyle(theme.muted)
-                    }
-                }
-                .padding(.horizontal, 2)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-        }
-        .onChange(of: studio.selectedOledAsset, initial: true) { _, asset in
-            endAdjustment()
-            draftRecipe = asset?.recipe ?? .init()
-        }
-        .onDisappear { endAdjustment() }
-    }
-
-    private func endAdjustment() {
-        throttle?.cancel()
-        throttle = nil
-        editing = false
-        studio.oledPreview.adjust(nil)
-    }
-
-    private func trimControls(_ asset: OledAssetSummary, recipe: OledRecipe, range: ClosedRange<Int>) -> some View {
-        HStack(spacing: 11) {
-            ThemedStepper("起始帧", value: Binding(get: { range.lowerBound }, set: { index in
-                change(asset, recipe) { $0.trimStart = index }
-            }), in: 0...range.upperBound) { "起始帧 \($0 + 1)" }
-            ThemedStepper("结束帧", value: Binding(get: { range.upperBound }, set: { index in
-                change(asset, recipe) { $0.trimEnd = index }
-            }), in: range.lowerBound...(asset.frameCount - 1)) { "结束帧 \($0 + 1)" }
-            let maximum = max(1, 1000 / max(1, spec.minFrameMs))
-            Text("帧率").foregroundStyle(theme.muted)
-            ThemedSelectMenu("帧率", options: [nil] + (1...maximum).map(Optional.some), selection: Binding(
-                get: { recipe.fpsOverride.map { min(maximum, max(1, $0)) } },
-                set: { fps in change(asset, recipe) { $0.fpsOverride = fps } }
-            ), compact: true) { fps in fps.map { "\($0) FPS" } ?? "原始" }
-            if range.count > 1 {
-                OledPlayhead(player: studio.oledPreview, range: range)
-            } else {
-                Spacer(minLength: 0)
-            }
-        }
-        .font(.caption)
-    }
-
-    private func imageControls(_ asset: OledAssetSummary, recipe: OledRecipe) -> some View {
-        HStack(spacing: 12) {
-            slider("亮度", value: recipe.brightness, range: 0.5...1.5) { value in
-                draftRecipe.brightness = value
-                previewAdjustment()
-            }
-            slider("对比度", value: recipe.contrast, range: 0.6...1.6) { value in
-                draftRecipe.contrast = value
-                previewAdjustment()
-            }
-            Toggle("平滑色彩过渡", isOn: Binding(get: { recipe.dither }, set: { value in
-                change(asset, recipe) { $0.dither = value }
-            })).toggleStyle(.switch).controlSize(.small).fixedSize()
-                .help("RGB565 抖动，减少渐变色带")
-        }
-        .font(.caption)
-    }
-
-    private func slider(_ title: String, value: Double, range: ClosedRange<Double>,
-                        set: @escaping @MainActor (Double) -> Void) -> some View {
-        HStack(spacing: 5) {
-            Slider(value: Binding(get: { value }, set: set), in: range, step: 0.01) { Text(title) }
-            onEditingChanged: { active in
-                editing = active
-                if active {
-                    studio.oledPreview.adjust(draftRecipe)
-                } else {
-                    endAdjustment()
-                    if let id = studio.selectedOledAsset?.id { studio.editRecipe(draftRecipe, for: id) }
+                await player.play(asset: asset, spec: spec, renderer: studio.renderer) {
+                    studio.selectedOledAsset?.recipe
                 }
             }
-            Text("\(Int((value * 100).rounded()))%").monospacedDigit().frame(minWidth: 32)
         }
-    }
-
-    private func previewAdjustment() {
-        guard throttle == nil else { return }
-        throttle = Task { @MainActor in
-            do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
-            throttle = nil
-            if editing { studio.oledPreview.adjust(draftRecipe) }
-            else if let id = studio.selectedOledAsset?.id { studio.editRecipe(draftRecipe, for: id) }
-        }
-    }
-
-    private func change(_ asset: OledAssetSummary, _ current: OledRecipe, edit: (inout OledRecipe) -> Void) {
-        var recipe = current
-        edit(&recipe)
-        studio.editRecipe(recipe, for: asset.id)
+        .onChange(of: asset?.recipe) { player.invalidateFrame() }
     }
 }
 
-private struct OledPlayhead: View {
-    let player: OledPreviewPlayer
-    let range: ClosedRange<Int>
-
-    var body: some View {
-        Slider(value: Binding(get: { Double(player.index) }, set: { player.seek(to: Int($0)) }),
-               in: Double(range.lowerBound)...Double(range.upperBound), step: 1) { Text("播放头") }
-        Text("帧 \(player.index + 1)").font(.caption2.monospacedDigit()).frame(minWidth: 38)
-    }
-}
-
-private struct OledFilmstrip: View {
+struct OledFilmstrip: View {
     @Environment(\.studioTheme) private var theme
     let studio: StudioModel
     let asset: OledAssetSummary
@@ -296,9 +195,7 @@ private struct OledFilmstrip: View {
 private struct ThumbnailKey: Equatable {
     let assetID: String
     let revision: UInt64
-    let brightness: Double
-    let contrast: Double
-    let dither: Bool
+    let recipe: OledRecipe
     let paused: Bool
     let index: Int
     let spec: OledSpec
@@ -313,8 +210,8 @@ private struct OledThumbnail: View {
     @State private var image: CGImage?
 
     var body: some View {
-        let key = ThumbnailKey(assetID: asset.id, revision: asset.contentRevision, brightness: asset.recipe.brightness,
-                               contrast: asset.recipe.contrast, dither: asset.recipe.dither, paused: paused, index: index, spec: spec)
+        let key = ThumbnailKey(assetID: asset.id, revision: asset.contentRevision, recipe: asset.recipe,
+                               paused: paused, index: index, spec: spec)
         Color.black.overlay {
             if let image { Image(decorative: image, scale: 1).resizable().interpolation(.none).scaledToFit() }
         }
@@ -345,7 +242,11 @@ private struct OledPoster: View {
         }
         .aspectRatio(Double(spec.width) / Double(spec.height), contentMode: .fit)
         .clipShape(.rect(cornerRadius: 7))
-        .task(id: "\(asset.id):\(asset.contentRevision):\(spec.width)x\(spec.height)", priority: .utility) {
+        .task(id: ThumbnailKey(assetID: asset.id, revision: asset.contentRevision, recipe: asset.recipe,
+                               paused: false, index: asset.recipe.trimStart, spec: spec), priority: .utility) {
+            if image != nil {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
             let poster = try? await cache.poster(asset, spec: spec)
             if !Task.isCancelled { image = poster }
         }
@@ -767,6 +668,7 @@ private struct OledAssetGrid: View {
     let studio: StudioModel
     let spec: OledSpec
     @State private var importing = false
+    @State private var packagesOnly = false
     @State private var targetDrop = false
     @State private var crop = OledCropMode.cover
 
@@ -778,21 +680,31 @@ private struct OledAssetGrid: View {
             HStack {
                 StudioSectionTitle(title: "素材库", icon: "photo.on.rectangle")
                 Spacer()
-                ThemedSelectMenu("缩放", options: OledCropMode.allCases, selection: $crop, compact: true) {
-                    switch $0 {
-                    case .cover: "铺满"
-                    case .contain: "完整"
-                    case .stretch: "拉伸"
+                if spec.kind == .dotMatrix {
+                    ThemedSelectMenu("缩放", options: OledCropMode.allCases, selection: $crop, compact: true) {
+                        $0.fitTitle
                     }
+                    .help("导入时的缩放方式")
                 }
-                .help("导入时的缩放方式")
-                StudioChip(title: "导入", icon: "plus") { importing = true }
+                StudioChip(title: "导入", icon: "plus") { packagesOnly = false; importing = true }
+                Menu {
+                    Button("导出全部素材包…", systemImage: "square.and.arrow.up") { studio.exportOledPackage() }
+                        .disabled(studio.assets.isEmpty)
+                    Button("导入素材包…", systemImage: "square.and.arrow.down") { packagesOnly = true; importing = true }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 28, height: 26)
+                        .inspectorCard(theme, radius: 13)
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("素材库导入与导出")
             }
             if studio.displayAssets.isEmpty {
-                Button { importing = true } label: {
+                Button { packagesOnly = false; importing = true } label: {
                     VStack(spacing: 8) {
                         Image(systemName: "photo.badge.plus").font(.title2).foregroundStyle(theme.accent)
-                        Text("拖入图片、GIF 或视频，或点击导入").font(.caption).foregroundStyle(theme.muted)
+                        Text("支持 PNG / JPG / WebP / GIF / MP4 / MOV 或 .luthier-oled 素材包")
+                            .font(.caption).foregroundStyle(theme.muted).multilineTextAlignment(.center)
+                            .padding(.horizontal, 12)
                     }
                     .frame(maxWidth: .infinity, minHeight: 100)
                     .overlay {
@@ -829,9 +741,10 @@ private struct OledAssetGrid: View {
             Button("保存") { studio.renameAsset(id, to: title) }
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.image, .movie]) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: packagesOnly ? [.oledPackage] : [.image, .movie, .oledPackage],
+                      allowsMultipleSelection: true) { result in
             switch result {
-            case let .success(url): studio.importMedia(url, crop: crop)
+            case let .success(urls): studio.importMedia(urls, crop: crop)
             case let .failure(error): studio.present(error)
             }
         }
@@ -871,6 +784,15 @@ private struct OledAssetCard: View {
     let rename: () -> Void
 
     @ViewBuilder private var actions: some View {
+        if spec.kind != .dotMatrix {
+            Button("精修编辑", systemImage: "slider.horizontal.3") {
+                studio.previewOledAsset(asset.id)
+                studio.showOledProEditor = true
+            }
+        }
+        Button("导出 PNG/GIF…", systemImage: "photo") { studio.exportOledMedia(asset, spec: spec) }
+        Button("导出素材包…", systemImage: "shippingbox") { studio.exportOledPackage(asset) }
+        Divider()
         Button("重命名", systemImage: "pencil", action: rename)
         Button("删除", systemImage: "trash", role: .destructive) { studio.deleteAsset(asset.id) }
             .disabled(studio.isUploading)
@@ -952,17 +874,18 @@ private struct OledAssetCover: View {
     }
 
     var body: some View {
-        let playback = animating ? Playback(asset: asset, spec: spec) : nil
+        let selected = studio.selectedOledAsset?.id == asset.id && spec.kind != .dotMatrix
+        let playback = animating && !selected ? Playback(asset: asset, spec: spec) : nil
         OledPoster(cache: studio.posters, asset: asset, spec: spec)
             .overlay {
-                if animating, let image {
+                if animating, let image = selected ? studio.oledPreview.image : image {
                     Image(decorative: image, scale: 1).resizable().interpolation(.none).scaledToFit()
                         .clipShape(.rect(cornerRadius: 7))
                 }
             }
             .task(id: playback, priority: .utility) {
                 image = nil
-                guard animating, let range = asset.recipe.frameRange(count: asset.frameCount) else { return }
+                guard playback != nil, let range = asset.recipe.frameRange(count: asset.frameCount) else { return }
                 var index = range.lowerBound
                 do {
                     while !Task.isCancelled {

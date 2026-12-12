@@ -1,10 +1,86 @@
+import DriverSimulated
 import Foundation
 import KeyboardKit
 import OledStudio
 import Testing
+import UniformTypeIdentifiers
 @testable import LuthierApp
 
 struct OledRenderPipelineTests {
+    @Test func draggingDownRevealsTheTopOfAnOverflowingImageAndMovesALetterboxDown() throws {
+        let spec = DisplaySpec(width: 2, height: 2, maxFrames: 1, minFrameMs: 40)
+        let source = OledAssetSummary(id: "test", name: "Top", frameCount: 1, durationMs: 100,
+                                      contentRevision: 1, width: 2, height: 4)
+        let frame = OledFrame(rgba: [UInt8(10), 20, 30, 40].flatMap { [$0, 0, 0, 255, $0, 0, 0, 255] })
+        let viewport = CGSize(width: 200, height: 200)
+        let down = CGSize(width: 0, height: 100)
+        let move = OledRecipe().panned(by: down, in: viewport, asset: source, spec: spec)
+        #expect(move.panY == -1 && move.panX == 0)
+        let upper = try OledMediaDecoder.renderFramed(frame, sourceWidth: 2, sourceHeight: 4,
+                                                       targetWidth: 2, targetHeight: 2, recipe: move)
+        #expect(upper.rgba == Array(frame.rgba.prefix(16)))
+        let contain = OledRecipe(cropFit: .contain, rotationQuarterTurns: 1)
+        let lower = contain.panned(by: down, in: viewport, asset: source, spec: spec)
+        #expect(lower.panY == 1 && lower.panX == 0)
+    }
+
+    @MainActor @Test func continuousGradingDoesNotRestartThePlaybackClock() async throws {
+        let unused = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let renderer = OledRenderCoordinator(repository: .init(directory: unused))
+        let asset = try #require(OledAssetRepository.builtIns.last)
+        let spec = DisplaySpec(width: 24, height: 12, maxFrames: 20, minFrameMs: 40)
+        let player = OledPreviewPlayer()
+        var recipe = asset.recipe
+        let task = Task { await player.play(asset: asset, spec: spec, renderer: renderer) { recipe } }
+        defer { task.cancel() }
+        let limit = ContinuousClock.now + .seconds(3)
+        while player.index == 0, ContinuousClock.now < limit {
+            recipe.zoom += 0.01
+            recipe.saturation += 0.01
+            player.invalidateFrame()
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        #expect(player.index > 0 && player.image != nil && player.error == nil)
+        task.cancel()
+        await task.value
+    }
+
+    @MainActor @Test func packageEditsAndImmediateSlotSyncUseTheRenderedRecipe() async throws {
+        #expect(UTType.oledPackage.preferredFilenameExtension == OledAssetExchange.packageExtension)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = OledAssetRepository(directory: root)
+        let defaults = try #require(UserDefaults(suiteName: "OledSync.\(UUID())"))
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults, library: library)
+        let device = try SimulatedDevice(template: studio.registry.demo().template, uploadStepDelay: .zero)
+        let choice = StudioModel.DeviceChoice(id: UUID(), device: device)
+        studio.demo = true
+        studio.choices = [choice]
+        studio.selection = choice.id
+        let spec = try #require(device.template.oled)
+        let slot = try #require(spec.slots.first?.id)
+        let frame = OledFrame(rgba: [255, 0, 0, 255, 0, 0, 255, 255], delayMs: 100)
+        let source = try await library.save(.init(name: "双色", frames: [frame], width: 2, height: 1))
+        let package = root.appendingPathComponent("test.luthier-oled")
+        try await library.exportPackage([source], to: package)
+        studio.importMedia([package], crop: .cover, assigning: slot)
+        await studio.importMediaTask?.value
+        let id = try #require(studio.assignedAsset(slot)?.id)
+        #expect(id != source.id)
+        studio.editRecipe(.init(zoom: 1.5), for: id)
+        let latest = OledRecipe(temperature: 0.5, zoom: 2, panX: 1, flipHorizontal: true)
+        studio.editRecipe(latest, for: id)
+        let edited = try #require(studio.assignedAsset(slot))
+        studio.syncOledSlots([(slot, edited)])
+        await studio.uploadTask?.value
+        studio.statusTask?.cancel()
+        let animation = try #require(await device.snapshot().oledSlots[slot])
+        let rendered = try await studio.renderer.frame(edited, index: 0, spec: spec)
+        #expect(try #require(rendered.image.dataProvider?.data) as Data == Data(animation.frames[0].rgba))
+        #expect(studio.isOledSynced(slot) && studio.selectedOledAsset?.recipe == latest)
+        #expect(try await library.frame(assetID: id, index: 0) == frame)
+    }
+
     private func spec() throws -> OledSpec {
         let registry = TemplateRegistry(overrideDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         return try #require(registry.load().templates.compactMap(\.oled).first)

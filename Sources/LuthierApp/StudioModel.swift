@@ -16,7 +16,7 @@ enum HardwareActivity: Equatable {
     var notice: String {
         switch self {
         case .idle: "正在处理键盘操作"
-        case .directLighting: "Mac 动画正在播放，请先停止播放"
+        case .directLighting: "Mac 动画正在播放"
         case .oledInteraction: "OLED 双槽互动正在运行"
         case .oledSpectrum: "OLED 实时频谱正在运行"
         case .oledSyncing: "OLED 正在同步中"
@@ -89,6 +89,9 @@ final class StudioModel {
         }
     }
     var effectReadback: DynamicEffectValue?
+    var pendingLiveEffect: DynamicEffectValue?
+    var liveEffectTask: Task<Void, Never>?
+    var saveAfterLiveEffect = false
     var effectPreviewTask: Task<Void, Never>?
     var uploadTask: Task<Void, Never>?
     var pendingEffect: LightingEffect?
@@ -189,8 +192,8 @@ final class StudioModel {
     var isUploading: Bool { uploadTask != nil }
     var isDirect: Bool { directState != .stopped }
     var hardwareActivity: HardwareActivity {
-        if directState == .restoring { return .restoringLighting }
         if isUploading { return .oledSyncing }
+        if directState == .restoring { return .restoringLighting }
         if isDirect { return .directLighting }
         switch oledMode {
         case .dualSlot: return .oledInteraction
@@ -198,8 +201,8 @@ final class StudioModel {
         case nil: return .idle
         }
     }
-    var canWriteHardware: Bool { device != nil && !busy && hardwareActivity == .idle }
-    var isBoardDirty: Bool { mirror?.dirtyRAM(for: activeProfile) == true }
+    var canWriteHardware: Bool { device != nil && !busy && !isUploading }
+    var isBoardDirty: Bool { liveEffectTask != nil || mirror?.dirtyRAM(for: activeProfile) == true }
     var isDirty: Bool { isBoardDirty }
     var activeProfile: UInt8? { status.activeProfile ?? mirror?.lastConfirmedProfile }
     var interruptedSlots: Set<String> { mirror?.interruptedOledSlots ?? [] }
@@ -220,6 +223,8 @@ final class StudioModel {
         didSet { defaults.set(oledAssignments, forKey: "luthier.oledAssignments") }
     }
     var openOledWorkspace = false
+    var showOledProEditor = false
+    var oledEditorTab: OledEditorTab = .framing
     let oledPreview = OledPreviewPlayer()
     var selectedOledAssetID: String?
     var oledPreviewSlot: String?
@@ -335,8 +340,14 @@ final class StudioModel {
 
     func capability<C>(_ type: C.Type) -> C? { device?.capability(type) }
 
+    func stopLiveModesForBoardWrite() async throws {
+        if isDirect { try await returnLighting() }
+        if oledMode != nil { try await stopInteraction() }
+    }
+
     func stopLiveModes() async throws {
         cancelEffectPreview()
+        cancelLiveEffect()
         if let uploadTask {
             uploadTask.cancel()
             await uploadTask.value
@@ -384,7 +395,7 @@ final class StudioModel {
                 let next = rules(in: config, for: target)
                 replaceRules(&config, target: target, mappings: next)
                 if next != old {
-                    perform {
+                    perform(allowed: Self.switchable) {
                         try await self.applySystem(next, to: target, replacing: old)
                         self.finishImport(config, clips: updated)
                     }
@@ -403,8 +414,9 @@ final class StudioModel {
     }
 
     func changeRAM(_ operation: @escaping @MainActor (any KeyboardDevice) async throws -> Void) {
-        perform {
+        perform(allowed: Self.switchable) {
             guard let device = self.device else { return }
+            try await self.stopLiveModesForBoardWrite()
             try await operation(device)
             await self.refreshStatus()
         }
@@ -482,6 +494,7 @@ final class StudioModel {
     private func stopForLifecycle() -> Task<Void, Never> {
         if let liveCleanupTask { return liveCleanupTask }
         cancelEffectPreview()
+        cancelLiveEffect()
         uploadTask?.cancel()
         let task = Task {
             defer { liveCleanupTask = nil }
@@ -509,6 +522,7 @@ final class StudioModel {
         for task in recipeSaveTasks.values { task.cancel() }
         if let demoKeyMonitor { NSEvent.removeMonitor(demoKeyMonitor) }
         effectReadTask?.cancel()
+        liveEffectTask?.cancel()
         effectPreviewTask?.cancel()
         uploadTask?.cancel()
         tap.stop()

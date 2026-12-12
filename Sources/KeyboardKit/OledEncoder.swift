@@ -106,28 +106,122 @@ public enum OledEncoder {
     }
 }
 
+public enum OledCropFit: String, Codable, Sendable, CaseIterable {
+    case cover, contain, stretch
+}
+
+private extension Double {
+    func limited(to range: ClosedRange<Double>, fallback: Double = 1) -> Double {
+        isFinite ? min(range.upperBound, max(range.lowerBound, self)) : fallback
+    }
+}
+
 public struct OledRecipe: Codable, Sendable, Hashable {
     public var trimStart: Int
     public var trimEnd: Int
     public var fpsOverride: Int?
-    public var brightness: Double
-    public var contrast: Double
-    public var dither: Bool
+    public var brightness = 1.0 { didSet { brightness = brightness.limited(to: 0.5...1.5) } }
+    public var contrast = 1.0 { didSet { contrast = contrast.limited(to: 0.5...1.8) } }
+    public var dither = false
+    public var saturation = 1.0 { didSet { saturation = saturation.limited(to: 0...2) } }
+    public var gamma = 1.0 { didSet { gamma = gamma.limited(to: 0.5...2) } }
+    public var temperature = 0.0 { didSet { temperature = temperature.limited(to: -1...1, fallback: 0) } }
+    public var sharpen = 0.0 { didSet { sharpen = sharpen.limited(to: 0...1, fallback: 0) } }
+    public var cropFit = OledCropFit.cover
+    public var zoom = 1.0 { didSet { zoom = zoom.limited(to: 1...4) } }
+    public var panX = 0.0 { didSet { panX = panX.limited(to: -1...1, fallback: 0) } }
+    public var panY = 0.0 { didSet { panY = panY.limited(to: -1...1, fallback: 0) } }
+    public var rotationQuarterTurns = 0 { didSet { rotationQuarterTurns = (rotationQuarterTurns % 4 + 4) % 4 } }
+    public var flipHorizontal = false
+    public var background = RGB(0, 0, 0)
 
     public init(trimStart: Int = 0, trimEnd: Int = .max, fpsOverride: Int? = nil,
-                brightness: Double = 1, contrast: Double = 1, dither: Bool = false) {
+                brightness: Double = 1, contrast: Double = 1, dither: Bool = false,
+                saturation: Double = 1, gamma: Double = 1, temperature: Double = 0, sharpen: Double = 0,
+                cropFit: OledCropFit = .cover, zoom: Double = 1, panX: Double = 0, panY: Double = 0,
+                rotationQuarterTurns: Int = 0, flipHorizontal: Bool = false, background: RGB = RGB(0, 0, 0)) {
         self.trimStart = trimStart
         self.trimEnd = trimEnd
         self.fpsOverride = fpsOverride
+        // Apply the same bounds as later edits. Direct initialization skips didSet.
+        setColor(brightness: brightness, contrast: contrast, dither: dither, saturation: saturation,
+                 gamma: gamma, temperature: temperature, sharpen: sharpen)
+        setFraming(cropFit: cropFit, zoom: zoom, panX: panX, panY: panY, rotationQuarterTurns: rotationQuarterTurns,
+                   flipHorizontal: flipHorizontal, background: background)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            trimStart: values.decodeIfPresent(Int.self, forKey: .trimStart) ?? 0,
+            trimEnd: values.decodeIfPresent(Int.self, forKey: .trimEnd) ?? .max,
+            fpsOverride: values.decodeIfPresent(Int.self, forKey: .fpsOverride),
+            brightness: values.decodeIfPresent(Double.self, forKey: .brightness) ?? 1,
+            contrast: values.decodeIfPresent(Double.self, forKey: .contrast) ?? 1,
+            dither: values.decodeIfPresent(Bool.self, forKey: .dither) ?? false,
+            saturation: values.decodeIfPresent(Double.self, forKey: .saturation) ?? 1,
+            gamma: values.decodeIfPresent(Double.self, forKey: .gamma) ?? 1,
+            temperature: values.decodeIfPresent(Double.self, forKey: .temperature) ?? 0,
+            sharpen: values.decodeIfPresent(Double.self, forKey: .sharpen) ?? 0,
+            cropFit: values.decodeIfPresent(OledCropFit.self, forKey: .cropFit) ?? .cover,
+            zoom: values.decodeIfPresent(Double.self, forKey: .zoom) ?? 1,
+            panX: values.decodeIfPresent(Double.self, forKey: .panX) ?? 0,
+            panY: values.decodeIfPresent(Double.self, forKey: .panY) ?? 0,
+            rotationQuarterTurns: values.decodeIfPresent(Int.self, forKey: .rotationQuarterTurns) ?? 0,
+            flipHorizontal: values.decodeIfPresent(Bool.self, forKey: .flipHorizontal) ?? false,
+            background: values.decodeIfPresent(RGB.self, forKey: .background) ?? RGB(0, 0, 0))
+    }
+
+    public var hasDefaultFraming: Bool {
+        cropFit == .cover && zoom == 1 && panX == 0 && panY == 0 && rotationQuarterTurns == 0 &&
+            !flipHorizontal && background == RGB(0, 0, 0)
+    }
+
+    var hasDefaultGrading: Bool { saturation == 1 && gamma == 1 && temperature == 0 && sharpen == 0 }
+
+    public var hasDefaultColor: Bool { brightness == 1 && contrast == 1 && !dither && hasDefaultGrading }
+
+    public mutating func resetFraming() {
+        setFraming(cropFit: .cover, zoom: 1, panX: 0, panY: 0, rotationQuarterTurns: 0,
+                   flipHorizontal: false, background: RGB(0, 0, 0))
+    }
+
+    public mutating func resetColor() {
+        setColor(brightness: 1, contrast: 1, dither: false, saturation: 1, gamma: 1, temperature: 0, sharpen: 0)
+    }
+
+    private mutating func setColor(brightness: Double, contrast: Double, dither: Bool, saturation: Double,
+                                   gamma: Double, temperature: Double, sharpen: Double) {
         self.brightness = brightness
         self.contrast = contrast
         self.dither = dither
+        self.saturation = saturation
+        self.gamma = gamma
+        self.temperature = temperature
+        self.sharpen = sharpen
+    }
+
+    private mutating func setFraming(cropFit: OledCropFit, zoom: Double, panX: Double, panY: Double,
+                                     rotationQuarterTurns: Int, flipHorizontal: Bool, background: RGB) {
+        self.cropFit = cropFit
+        self.zoom = zoom
+        self.panX = panX
+        self.panY = panY
+        self.rotationQuarterTurns = rotationQuarterTurns
+        self.flipHorizontal = flipHorizontal
+        self.background = background
     }
 
     public func frameRange(count: Int) -> ClosedRange<Int>? {
         guard count > 0 else { return nil }
         let start = min(count - 1, max(0, trimStart))
         return start...min(count - 1, max(start, trimEnd))
+    }
+
+    public func playbackDelayMs(_ delayMs: Int, minimum: Int) -> Int {
+        let minimum = min(Int(UInt16.max), max(10, minimum))
+        guard let fpsOverride, fpsOverride > 0 else { return max(minimum, delayMs) }
+        return max(minimum, Int((1_000.0 / Double(fpsOverride)).rounded(.up)))
     }
 }
 
@@ -139,18 +233,10 @@ public enum OledFrameProcessor {
         guard let range = recipe.frameRange(count: frames.count) else {
             throw DeviceError.invalidArgument("OLED frame count")
         }
-        let minimum = min(Int(UInt16.max), max(10, minFrameMs))
         return try OledAnimation(frames: range.map { index in
             try Task.checkCancellation()
             let frame = frames[index]
-            let delay: Int
-            if range.count == 1 {
-                delay = frame.delayMs
-            } else if let fps = recipe.fpsOverride, fps > 0 {
-                delay = max(minimum, Int((1_000.0 / Double(fps)).rounded(.up)))
-            } else {
-                delay = max(minimum, frame.delayMs)
-            }
+            let delay = range.count == 1 ? frame.delayMs : recipe.playbackDelayMs(frame.delayMs, minimum: minFrameMs)
             let rgba = try pixels(frame.rgba, width: width, height: height, recipe: recipe,
                                   format: format, monoThreshold: monoThreshold)
             return OledFrame(rgba: rgba, delayMs: delay)

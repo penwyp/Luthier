@@ -1,3 +1,5 @@
+import Foundation
+
 /// Converts row-major RGBA into preview pixels representable by a display.
 /// Packing, byte order and row/column traversal belong to the device driver.
 public enum DisplayQuantizer {
@@ -11,8 +13,11 @@ public enum DisplayQuantizer {
                               format: DisplayPixelFormat = .rgb565, monoThreshold: UInt8 = 128) throws -> [UInt8] {
         try validate(rgba, width: width, height: height)
         try Task.checkCancellation()
-        let brightness = recipe.brightness.isFinite ? min(1.5, max(0.5, recipe.brightness)) : 1
-        let contrast = recipe.contrast.isFinite ? min(1.6, max(0.6, recipe.contrast)) : 1
+        // Keep the original LUT and diffusion math for recipes without advanced adjustments.
+        let simple = recipe.hasDefaultGrading
+        let rgba = simple ? rgba : try grade(rgba, width: width, height: height, recipe: recipe)
+        let brightness = simple ? recipe.brightness : 1
+        let contrast = simple ? recipe.contrast : 1
         if format == .rgb888, brightness == 1, contrast == 1 { return rgba }
         let lut = (0..<256).map { min(255, max(0, ((Double($0) - 127.5) * contrast + 127.5) * brightness)) }
         if format == .rgb888 {
@@ -84,6 +89,49 @@ public enum DisplayQuantizer {
             }
             swap(&current, &next)
             next.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
+        }
+        return result
+    }
+
+    private static func grade(_ rgba: [UInt8], width: Int, height: Int, recipe: OledRecipe) throws -> [UInt8] {
+        let lut = (0..<256).map { value in
+            let corrected = pow(Double(value) / 255, 1 / recipe.gamma) * 255
+            return ((corrected - 127.5) * recipe.contrast + 127.5) * recipe.brightness
+        }
+        let warmth = recipe.temperature * 28
+        var result = rgba
+        for i in stride(from: 0, to: rgba.count, by: 4) {
+            if i.isMultiple(of: 4096) { try Task.checkCancellation() }
+            let red = lut[Int(rgba[i])] + warmth
+            let green = lut[Int(rgba[i + 1])]
+            let blue = lut[Int(rgba[i + 2])] - warmth
+            let luma = red * 0.2126 + green * 0.7152 + blue * 0.0722
+            let color = SIMD3(red, green, blue)
+            let graded = luma + (color - luma) * recipe.saturation
+            for channel in 0..<3 {
+                result[i + channel] = UInt8(clamping: Int(graded[channel].rounded()))
+            }
+        }
+        guard recipe.sharpen > 0 else { return result }
+        // Read all four neighbours from the unchanged image, repeating pixels at the edges.
+        let source = result
+        let row = width * 4
+        let amount = recipe.sharpen
+        for y in 0..<height {
+            try Task.checkCancellation()
+            for x in 0..<width {
+                let i = y * row + x * 4
+                let left = x > 0 ? i - 4 : i
+                let right = x + 1 < width ? i + 4 : i
+                let up = y > 0 ? i - row : i
+                let down = y + 1 < height ? i + row : i
+                for c in 0..<3 {
+                    let horizontal = Double(source[left + c]) + Double(source[right + c])
+                    let vertical = Double(source[up + c]) + Double(source[down + c])
+                    let value = Double(source[i + c]) * (1 + 4 * amount) - (horizontal + vertical) * amount
+                    result[i + c] = UInt8(clamping: Int(value.rounded()))
+                }
+            }
         }
         return result
     }

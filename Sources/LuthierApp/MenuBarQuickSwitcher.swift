@@ -73,20 +73,21 @@ struct MenuBarQuickSwitcher: View {
 
     @ViewBuilder private var effectMenu: some View {
         let catalog = studio.dynamicEffectDescriptors
+        let available = studio.canWriteHardware || (studio.liveEffectTask != nil && !studio.isUploading)
         HStack(spacing: 10) {
             Text("键盘灯效").font(.caption.weight(.semibold))
             Spacer(minLength: 0)
             ThemedSelectMenu("键盘灯效", options: catalog.map { Optional($0.id) },
-                             selection: Binding(get: { studio.reportedDynamicEffect?.id }, set: { id in
+                             selection: Binding(get: { studio.editingDynamicEffect?.effectID }, set: { id in
                 guard let descriptor = catalog.first(where: { $0.id == id }) else { return }
                 studio.setDynamicEffect(studio.quickDynamicEffect(descriptor))
             }), icon: "lightbulb", compact: true) { id in
                 guard let descriptor = catalog.first(where: { $0.id == id }) else { return "选择灯效" }
                 return "\(descriptor.title) · \(descriptor.englishName)"
             }
-            .disabled(!studio.canWriteHardware)
+            .disabled(!available)
         }
-        if !studio.canWriteHardware {
+        if !available {
             Text(studio.device == nil ? "请先连接键盘" : studio.hardwareActivity.notice)
                 .font(.caption).foregroundStyle(studio.theme.muted)
         }
@@ -111,15 +112,14 @@ struct MenuBarQuickSwitcher: View {
 
     private var onboardBacklight: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle("RGB 背光", isOn: Binding(get: { studio.boardDynamicEffect?.brightness != 0 }, set: {
+            Toggle("RGB 背光", isOn: Binding(get: { studio.adjustableBacklight?.brightness != 0 }, set: {
                 studio.setBacklight(enabled: $0, brightness: UInt8(max(1, brightness)))
             }))
             HStack(spacing: 7) {
-                Slider(value: $brightness, in: 1...100, step: 1) {
-                    Text("亮度")
-                } onEditingChanged: { editing in
-                    if !editing { studio.setBacklight(enabled: true, brightness: UInt8(brightness)) }
-                }
+                Slider(value: Binding(get: { brightness }, set: { value in
+                    brightness = value
+                    studio.setBacklight(enabled: true, brightness: UInt8(value), immediate: false)
+                }), in: 1...100, step: 1) { Text("亮度") }
                 Text("\(Int(brightness))%").font(.caption.monospacedDigit())
             }
             if studio.staticEffectDescriptor != nil {
@@ -136,8 +136,9 @@ struct MenuBarQuickSwitcher: View {
                 }
             }
         }
-        .onChange(of: studio.boardDynamicEffect, initial: true) {
-            guard let value = studio.boardDynamicEffect?.brightness else { return }
+        .disabled(studio.isUploading)
+        .onChange(of: studio.adjustableBacklight, initial: true) {
+            guard let value = studio.adjustableBacklight?.brightness else { return }
             brightness = Double(value > 0 ? value : studio.restoreBrightness)
         }
     }

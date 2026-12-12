@@ -149,25 +149,81 @@ struct StudioModelTests {
         }
     }
 
-    @Test func directActivityRejectsBoardWritesAndStillAllowsLiveBrightness() async throws {
+    @Test func directActivityAllowsLiveBrightnessAndYieldsToBacklightChanges() async throws {
         let (studio, simulator) = try demoStudio()
         let key = try #require(studio.template?.layout.keys.first { $0.ledId != nil })
         let color = RGB(200, 100, 40)
+        try await simulator.setEffect(studio.newEffect(.static))
+        await studio.refreshStatus()
         studio.startLighting(.init(mode: .paint, primary: color, secondary: RGB(0, 0, 0), speed: 1,
                                    paint: [key.id: color]))
         try await wait { studio.directState == .running && !studio.busy && studio.liveColors[key.id] == color }
-        studio.setBacklight(enabled: true, brightness: 25)
-        #expect(studio.message == HardwareActivity.directLighting.notice)
-        #expect(studio.errorMessage == nil)
-        #expect(await simulator.snapshot().effect == nil)
-
+        #expect(studio.canWriteHardware)
         studio.setDirectBrightness(0.25)
         try await wait { studio.liveColors[key.id] == RGB(50, 25, 10) }
         #expect(studio.directBrightness == 0.25)
         #expect(await simulator.snapshot().colors[key.id] == RGB(50, 25, 10))
+        studio.setBacklight(enabled: true, brightness: 25)
+        await studio.operationTask?.value
+        #expect(studio.hardwareActivity == .idle)
+        #expect(await simulator.snapshot().effect?.brightness == 25)
         #expect(studio.errorMessage == nil)
-        studio.stopLighting()
-        try await wait { studio.canWriteHardware }
+        #expect(studio.canWriteHardware)
+    }
+
+    @Test func boardCommandsAndLiveModesAutomaticallyYieldToEachOther() async throws {
+        let studio = StudioModel(workspaceNotifications: NotificationCenter())
+        let simulator = try SimulatedDevice(template: studio.registry.demo().template)
+        studio.demo = true
+        let id = UUID()
+        studio.choices = [.init(id: id, device: simulator)]
+        studio.selection = id
+        await studio.refreshStatus()
+        let spectrum = DualSlotInteractionEngine.Mode.spectrum(style: simulator.defaultStyle)
+        func play() async throws {
+            studio.startLighting(.init(mode: .paint, primary: RGB(80, 20, 0), secondary: RGB(0, 0, 0), speed: 1))
+            await studio.operationTask?.value
+            try #require(studio.hardwareActivity == .directLighting && studio.oledMode == nil)
+        }
+        try await play()
+        studio.setInteraction(spectrum)
+        await studio.operationTask?.value
+        #expect(!studio.isDirect && studio.isSpectrumActive)
+        try await play()
+        studio.selectDynamicEffect(EffectKind.rainbow.descriptor.asDynamic)
+        await studio.liveEffectTask?.value
+        #expect(studio.hardwareActivity == .idle && studio.isBoardDirty)
+        #expect(await simulator.snapshot().effect?.kind == .rainbow)
+
+        try await play()
+        studio.saveKeyboard()
+        await studio.operationTask?.value
+        #expect(studio.hardwareActivity == .idle && !studio.isBoardDirty)
+        #expect(await simulator.snapshot().flashSaves == 1)
+
+        try await play()
+        studio.selectProfile(2)
+        await studio.operationTask?.value
+        #expect(studio.hardwareActivity == .idle && studio.activeProfile == 2)
+
+        try await play()
+        let key = try #require(simulator.template.layout.keys.first { $0.id == "KeyA" })
+        studio.setMapping(key: key, layer: .base, action: .disabled)
+        await studio.operationTask?.value
+        #expect(studio.hardwareActivity == .idle)
+        #expect(studio.boardMappings.contains { $0.keyID == key.id && $0.action == .disabled })
+        studio.setInteraction(spectrum)
+        await studio.operationTask?.value
+        #expect(studio.isSpectrumActive)
+        studio.discardKeyboard()
+        await studio.operationTask?.value
+        #expect(studio.hardwareActivity == .idle && studio.boardMappings.isEmpty)
+
+        try await play()
+        studio.showNative(1)
+        await studio.operationTask?.value
+        #expect(studio.hardwareActivity == .idle && studio.activeNativePreset == 1)
+        #expect(studio.errorMessage == nil)
     }
 
     @Test func onboardMuteAndMenuSwitchKeepTheAppliedColorsAndRestoreBrightness() async throws {
@@ -191,7 +247,10 @@ struct StudioModelTests {
         studio.draftEffect = studio.newEffect(.rainbow)
         studio.toggleEditorBrightness()
         #expect(studio.draftEffect?.brightness == 0)
-        #expect(await simulator.snapshot().effect == applied)
+        await studio.liveEffectTask?.value
+        let muted = try #require(await simulator.snapshot().effect)
+        #expect(muted.kind == .rainbow && muted.brightness == 0)
+        #expect(studio.lightingDraft == nil)
     }
 
     @Test func oledNativeDisplayAndCustomPreviewsAreIndependent() async throws {
@@ -271,6 +330,14 @@ struct StudioModelTests {
         let cancelled = try #require(studio.uploadTask)
         let job = try #require(studio.syncJob)
         #expect(initialPoll.isCancelled && studio.statusTask == nil)
+        let local = DynamicEffectValue(studio.newEffect(.rainbow))
+        studio.applyDynamicEffectLive(local, immediate: true)
+        studio.showNative(1)
+        studio.selectProfile(2)
+        studio.startLighting(.init(mode: .paint, primary: RGB(0, 0, 0), secondary: RGB(0, 0, 0), speed: 1))
+        #expect(!studio.canWriteHardware && studio.operationTask == nil)
+        #expect(studio.liveEffectTask == nil && studio.editingDynamicEffect == local)
+        #expect(!cancelled.isCancelled && studio.uploadTask == cancelled)
         studio.cancelUpload()
         studio.syncOledSlots([(slot, asset)], showAfterSync: false)
         #expect(studio.message == "正在同步，请先取消")

@@ -8,8 +8,8 @@ struct KeyboardProjection {
     let size: CGSize
     private let origin: CGPoint
 
-    init(bounds: RectU, fitting available: CGSize) {
-        let scale = min(available.width / bounds.w, available.height / bounds.h)
+    init(bounds: RectU, fitting available: CGSize, maxUnit: CGFloat = .infinity) {
+        let scale = min(maxUnit, available.width / bounds.w, available.height / bounds.h)
         unit = scale.isFinite ? max(0, scale) : 0
         size = CGSize(width: bounds.w * unit, height: bounds.h * unit)
         origin = CGPoint(x: (available.width - size.width) / 2 - bounds.x * unit,

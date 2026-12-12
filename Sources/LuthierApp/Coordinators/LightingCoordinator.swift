@@ -226,9 +226,8 @@ extension StudioModel {
     }
 
     func resetEffectPreset(for descriptor: DynamicEffectDescriptor) {
-        cancelEffectPreview()
         effectPresets.removeValue(forKey: "\(lightingPresetScopeKey)|\(descriptor.id)")
-        lightingDraft = .dynamic(newDynamicEffect(descriptor))
+        applyDynamicEffectLive(newDynamicEffect(descriptor), immediate: true)
     }
 
     func selectDynamicEffect(_ descriptor: DynamicEffectDescriptor) {
@@ -237,7 +236,12 @@ extension StudioModel {
             ?? (applied?.effectID == descriptor.id ? applied : nil)
             ?? newDynamicEffect(descriptor)
         // Browsing cards alone must not create a custom preset.
-        if editingDynamicEffect != value { lightingDraft = .dynamic(value) }
+        guard unrecognizedEffectNotice == nil else {
+            cancelLiveEffect()
+            lightingDraft = .dynamic(value)
+            return
+        }
+        applyDynamicEffectLive(value, immediate: true)
     }
 
     func newDynamicEffect(_ descriptor: DynamicEffectDescriptor) -> DynamicEffectValue {
@@ -253,11 +257,95 @@ extension StudioModel {
     }
 
     func editDynamicEffect(_ value: DynamicEffectValue) {
+        editDynamicEffect(value, immediate: false)
+    }
+
+    private func editDynamicEffect(_ value: DynamicEffectValue, immediate: Bool) {
         if value.brightness == 0, let previous = editingDynamicEffect?.brightness, previous > 0 {
             brightnessBeforeOff[activeProfile] = previous
         }
         rememberEffectPreset(value)
+        applyDynamicEffectLive(value, immediate: immediate)
+    }
+
+    func applyDynamicEffectLive(_ value: DynamicEffectValue, immediate: Bool = false) {
+        cancelEffectPreview()
         lightingDraft = .dynamic(value)
+        guard capability((any OnboardEffects).self) != nil, !isUploading, !sleeping, !quitting else {
+            cancelLiveEffect()
+            return
+        }
+        pendingLiveEffect = value
+        // Only the debounce can be replaced. Once the worker owns the HID
+        // operation, let it consume the latest value without cancelling I/O.
+        if let liveEffectTask, liveEffectTask == operationTask { return }
+        liveEffectTask?.cancel()
+        if immediate, !busy {
+            startLiveEffectWrite()
+            return
+        }
+        liveEffectTask = Task { [weak self] in
+            if !immediate {
+                do { try await Task.sleep(for: .milliseconds(80)) }
+                catch { return }
+            }
+            while !Task.isCancelled, let operation = self?.operationTask { await operation.value }
+            guard let self, !Task.isCancelled else { return }
+            startLiveEffectWrite()
+            await operationTask?.value
+        }
+    }
+
+    func cancelLiveEffect() {
+        pendingLiveEffect = nil
+        saveAfterLiveEffect = false
+        if liveEffectTask != operationTask {
+            liveEffectTask?.cancel()
+            liveEffectTask = nil
+        }
+    }
+
+    private func startLiveEffectWrite() {
+        guard canWriteHardware else {
+            cancelLiveEffect()
+            return
+        }
+        perform(allowed: Self.switchable) { try await self.flushPendingLiveEffect() }
+        liveEffectTask = operationTask
+    }
+
+    // Saving or starting another live mode can take over a pending debounce
+    // inside its own hardware operation, without waiting for the timer.
+    func flushPendingLiveEffect(saving: Bool = false) async throws {
+        defer { saveAfterLiveEffect = false }
+        if liveEffectTask != nil { try await drainLiveEffects() }
+        if saving || saveAfterLiveEffect, !sleeping, !quitting, !isUploading {
+            try await commitKeyboard()
+        }
+    }
+
+    private func drainLiveEffects() async throws {
+        if liveEffectTask != operationTask { liveEffectTask?.cancel() }
+        liveEffectTask = operationTask
+        defer {
+            pendingLiveEffect = nil
+            liveEffectTask = nil
+        }
+        guard pendingLiveEffect != nil, let effects = capability((any OnboardEffects).self) else { return }
+        try await stopLiveModesForBoardWrite()
+        while let value = pendingLiveEffect, !sleeping, !quitting, !isUploading {
+            pendingLiveEffect = nil
+            do { try await effects.setEffect(value) }
+            catch {
+                // A newer edit supersedes a failed value too. Only a failed
+                // final write should leave a draft and prevent a queued save.
+                if pendingLiveEffect != nil { continue }
+                throw error
+            }
+            if pendingLiveEffect != nil { continue }
+            await refreshBasicStatus()
+            if pendingLiveEffect == nil, editingDynamicEffect == value { lightingDraft = nil }
+        }
     }
 
     func quickDynamicEffect(_ descriptor: DynamicEffectDescriptor) -> DynamicEffectValue {
@@ -300,13 +388,8 @@ extension StudioModel {
 
     func toggleEditorBrightness() {
         guard var effect = editingDynamicEffect else { return }
-        if lightingDraft == nil, boardDynamicEffect != nil {
-            setBacklight(enabled: effect.brightness == 0)
-        } else {
-            // Keep unapplied colors and example parameters local until the user applies them.
-            effect.brightness = effect.brightness == 0 ? restoreBrightness : 0
-            editDynamicEffect(effect)
-        }
+        effect.brightness = effect.brightness == 0 ? restoreBrightness : 0
+        editDynamicEffect(effect, immediate: true)
     }
 
     func quickEffect(_ kind: EffectKind) -> LightingEffect {
@@ -332,13 +415,11 @@ extension StudioModel {
     func setEffect(_ effect: LightingEffect) {
         cancelEffectPreview()
         rememberEffectPreset(DynamicEffectValue(effect))
-        applyEffect(.legacy(effect))
+        applyEffect(effect)
     }
 
     func setDynamicEffect(_ value: DynamicEffectValue) {
-        cancelEffectPreview()
-        rememberEffectPreset(value)
-        applyEffect(.dynamic(value))
+        applyDynamicEffectLive(value, immediate: true)
     }
 
     func previewEffect(_ effect: LightingEffect) {
@@ -357,7 +438,7 @@ extension StudioModel {
                     return
                 }
                 pendingEffect = nil
-                if unrecognizedEffectNotice == nil { applyEffect(.legacy(effect)) }
+                if unrecognizedEffectNotice == nil { applyEffect(effect) }
                 await operationTask?.value
                 if Task.isCancelled { return }
                 if pendingEffect == nil {
@@ -374,27 +455,21 @@ extension StudioModel {
         pendingEffect = nil
     }
 
-    private func applyEffect(_ draft: LightingDraft) {
+    private func applyEffect(_ effect: LightingEffect) {
         guard let effects = capability((any OnboardEffects).self) else { return }
-        perform {
-            let applied: DynamicEffectValue
-            switch draft {
-            case let .legacy(effect):
-                try await effects.setEffect(effect)
-                applied = DynamicEffectValue(effect)
-            case let .dynamic(value):
-                try await effects.setEffect(value)
-                applied = value
-            }
+        perform(allowed: Self.switchable) {
+            try await self.stopLiveModesForBoardWrite()
+            try await effects.setEffect(effect)
             await self.refreshBasicStatus()
-            if self.editingDynamicEffect == applied { self.lightingDraft = nil }
+            if self.editingDynamicEffect == DynamicEffectValue(effect) { self.lightingDraft = nil }
         }
     }
 
     func startLighting(_ settings: LightingScheduler.Settings) {
-        perform(allowed: Self.oledControls) { [self] in
+        perform(allowed: Self.switchable) { [self] in
             guard let device = self.device else { return }
-            try await self.stopInteraction()
+            try await stopLiveModesForBoardWrite()
+            try await flushPendingLiveEffect()
             guard !sleeping, !quitting else { return }
             self.directBrightness = settings.brightness
             let token = UUID()
@@ -455,6 +530,9 @@ extension StudioModel {
 
     func returnLighting() async throws {
         guard isDirect else { return }
+        // Ignore late frames and the scheduler's stopped readback. The caller
+        // owns the next HID operation and refreshes the resulting state.
+        lightingToken = UUID()
         playback = .restoring
         directState = .restoring
         do {
@@ -462,7 +540,6 @@ extension StudioModel {
             playback = .onboard
             directState = .stopped
             liveColors = [:]
-            lightingToken = UUID()
         } catch {
             playback = .failed(error.localizedDescription)
             directState = .failed(error.localizedDescription)
@@ -475,14 +552,18 @@ extension StudioModel {
         if let lastAppliedEffect, DynamicEffectValue(lastAppliedEffect) == value { return correctingDirection(lastAppliedEffect) }
         return value.legacyEffect
     }
-    var canAdjustBacklight: Bool { !effectReadPending && boardDynamicEffect != nil }
+    var adjustableBacklight: DynamicEffectValue? {
+        if liveEffectTask != nil { return editingDynamicEffect }
+        return effectReadPending ? nil : boardDynamicEffect
+    }
+    var canAdjustBacklight: Bool { adjustableBacklight != nil }
     var staticEffectDescriptor: DynamicEffectDescriptor? {
         dynamicEffectDescriptors.first { $0.legacyKind == .static && $0.params.contains(.singleColor) }
     }
 
-    func setBacklight(enabled: Bool, brightness: UInt8? = nil, color: RGB? = nil) {
-        guard admit([.idle]) else { return }
-        guard canAdjustBacklight, var effect = boardDynamicEffect else {
+    func setBacklight(enabled: Bool, brightness: UInt8? = nil, color: RGB? = nil, immediate: Bool = true) {
+        guard (liveEffectTask != nil && !isUploading) || admit(Self.switchable) else { return }
+        guard var effect = adjustableBacklight else {
             message = unrecognizedEffectNotice ?? "请先在主窗口应用一次键盘灯效"
             return
         }
@@ -493,7 +574,7 @@ extension StudioModel {
         }
         if !enabled, effect.brightness > 0 { brightnessBeforeOff[activeProfile] = effect.brightness }
         effect.brightness = enabled ? brightness ?? (effect.brightness > 0 ? effect.brightness : restoreBrightness) : 0
-        setDynamicEffect(effect)
+        editDynamicEffect(effect, immediate: immediate)
     }
 
     func saveClip(_ clip: KeyframeClip) {

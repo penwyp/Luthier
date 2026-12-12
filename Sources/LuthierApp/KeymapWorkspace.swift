@@ -78,6 +78,13 @@ struct KeymapWorkspace: View {
     let studio: StudioModel
     var openOLED: () -> Void = {}
     @State private var selectedLayer = KeyLayer.base
+
+    init(studio: StudioModel, initialLayer: KeyLayer = .base, openOLED: @escaping () -> Void = {}) {
+        self.studio = studio
+        self.openOLED = openOLED
+        _selectedLayer = State(initialValue: initialLayer)
+    }
+
     @State private var tier: Tier?
     @State private var scopedOnly = false
     @State private var pendingQuick: [String] = []

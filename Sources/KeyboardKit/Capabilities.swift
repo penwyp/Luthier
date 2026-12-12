@@ -69,7 +69,7 @@ public struct DeviceStatus: Codable, Sendable, Equatable {
     public init() {}
 }
 
-public struct RGB: Codable, Sendable, Equatable {
+public struct RGB: Codable, Sendable, Hashable {
     public var red: UInt8
     public var green: UInt8
     public var blue: UInt8

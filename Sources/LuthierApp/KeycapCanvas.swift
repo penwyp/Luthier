@@ -31,6 +31,7 @@ private extension EnvironmentValues {
 }
 
 struct KeyboardStage: View {
+    static let maxUnit: CGFloat = 54
     @Environment(\.studioTheme) private var theme
     let studio: StudioModel
     let template: KeyboardTemplate
@@ -47,11 +48,11 @@ struct KeyboardStage: View {
             let padding = min(22, max(6, min(proxy.size.width, proxy.size.height) * 0.035))
             let rim = padding * 0.4
             let spacing = padding * 0.55
-            let headerHeight: CGFloat = 20
+            let headerHeight: CGFloat = 24
             let chrome = (padding + rim) * 2
             let available = CGSize(width: max(0, proxy.size.width - chrome),
                                    height: max(0, proxy.size.height - chrome - spacing - headerHeight))
-            let fit = KeyboardProjection(bounds: template.layout.boundingBox, fitting: available)
+            let fit = KeyboardProjection(bounds: template.layout.boundingBox, fitting: available, maxUnit: Self.maxUnit)
             let factor = scale(pinch)
             VStack(spacing: spacing) {
                 header.frame(width: fit.size.width + 2 * rim, height: headerHeight)
@@ -91,11 +92,12 @@ struct KeyboardStage: View {
     private var header: some View {
         HStack(spacing: 8) {
             Text(template.model)
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .tracking(1.4)
-            Text(template.formFactor).font(.caption2.monospaced())
+                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                .tracking(0.8)
+                .foregroundStyle(theme.text.opacity(0.92))
+            Text(template.formFactor)
             Spacer(minLength: 0)
-            if let firmware = studio.status.firmware { Text("FW \(firmware)").font(.caption2.monospaced()) }
+            if let firmware = studio.status.firmware { Text("FW \(firmware)") }
             // Some templates describe a real knob without a physical position.
             ForEach(Array(template.layout.resolvedKnobs.enumerated()), id: \.element.id) { index, knob in
                 if knob.rect == nil {
@@ -108,8 +110,7 @@ struct KeyboardStage: View {
                     Text("\(Int((scale(pinch) * 100).rounded()))%").monospacedDigit()
                     Image(systemName: "arrow.down.right.and.arrow.up.left")
                 }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(scale(pinch) > 1 ? theme.accentText : theme.muted)
+                .foregroundStyle(theme.muted)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -119,6 +120,7 @@ struct KeyboardStage: View {
             Capsule().fill(theme.accent).frame(width: 12, height: 3).shadow(color: theme.accent, radius: 5)
         }
         .lineLimit(1)
+        .font(.system(size: 11, weight: .medium, design: .monospaced))
         .foregroundStyle(theme.muted)
         .padding(.horizontal, 4)
     }
@@ -233,40 +235,49 @@ struct KeycapCanvas: View {
 
     private func draw(_ key: KeyDescriptor, in bounds: CGRect, context: GraphicsContext) {
         let side = min(bounds.width, bounds.height)
-        let gap = min(3, side * 0.042)
+        let gap = min(1.5, max(0.75, side * 0.022))
         let rect = bounds.insetBy(dx: gap, dy: gap)
-        let depth = min(1.5, side / 40)
-        let radius = min(theme.isDark ? 10 : 12, side * 0.17)
         let pressed = pressedKeys.contains(key.id)
+        let bevelX = min(2.0, max(1.0, side * 0.036))
+        let bevelTop = pressed ? bevelX * 1.3 : bevelX * 0.65
+        let bevelBottom = pressed ? bevelX * 0.85 : bevelX * 1.55
+        let radius = min(theme.isDark ? 8.5 : 10, side * 0.16)
         let active = selectedKey == key.id
         let combo = comboKeys.contains(key.id)
         let special = key.group == "accent" || key.group == "modifier" || key.fnReserved
         let rgb = colors[key.id]
         let light = pressed ? theme.accent : rgb.flatMap { $0 == RGB(0, 0, 0) ? nil : Color(rgb: $0) }
         let shell = Path(roundedRect: rect, cornerRadius: radius)
-        let face = CGRect(x: rect.minX + 2 * depth, y: rect.minY + (pressed ? 3 : 1.4) * depth,
-                          width: rect.width - 4 * depth, height: rect.height - (pressed ? 4.5 : 6) * depth)
-        let top = Path(roundedRect: face, cornerRadius: radius - depth)
+        let face = CGRect(x: rect.minX + bevelX, y: rect.minY + bevelTop,
+                          width: max(1, rect.width - 2 * bevelX), height: max(1, rect.height - bevelTop - bevelBottom))
+        let top = Path(roundedRect: face, cornerRadius: max(0, radius - bevelX))
         context.fill(shell, with: .color(theme.skirt))
         if let light {
             context.drawLayer { layer in
-                layer.addFilter(.shadow(color: light.opacity(pressed ? 0.85 : 0.46), radius: 5 * depth))
-                layer.stroke(shell, with: .color(light.opacity(pressed ? 0.95 : 0.57)), lineWidth: 1.4 * depth)
+                layer.addFilter(.shadow(color: light.opacity(pressed ? 0.94 : 0.65), radius: 3.6 * bevelX))
+                layer.stroke(shell, with: .color(light.opacity(pressed ? 1 : 0.74)), lineWidth: 1.1 * bevelX)
             }
         }
         context.fill(top, with: .linearGradient(Gradient(colors: theme.keyFace(special: special)),
                                                 startPoint: CGPoint(x: face.midX, y: face.minY),
                                                 endPoint: CGPoint(x: face.midX, y: face.maxY)))
-        if let light { context.fill(top, with: .color(light.opacity(pressed ? 0.40 : (theme.isDark ? 0.34 : 0.24)))) }
-        context.stroke(top, with: .color(.white.opacity(theme.isDark ? 0.16 : 0.91)), lineWidth: 0.8 * depth)
-        if active || combo { context.stroke(shell, with: .color(combo ? theme.accent : theme.pink), lineWidth: 2 * depth) }
+        if let light {
+            context.fill(top, with: .color(light.opacity(pressed ? 0.46 : (theme.isDark ? 0.42 : 0.30))))
+            context.stroke(top, with: .linearGradient(Gradient(colors: [light, light.opacity(0.12)]),
+                                                       startPoint: CGPoint(x: face.midX, y: face.minY),
+                                                       endPoint: CGPoint(x: face.midX, y: face.midY)), lineWidth: 1.2)
+        }
+        context.stroke(top, with: .color(.white.opacity(theme.isDark ? 0.16 : light == nil ? 0.91 : 0.46)), lineWidth: 0.8)
+        if active || combo { context.stroke(shell, with: .color(combo ? theme.accent : theme.pink), lineWidth: 1.5 * bevelX) }
 
         var lettering = context
         lettering.clip(to: top)
-        legends(key, in: face, context: lettering)
+        legends(key, in: face, lit: light != nil, context: lettering)
     }
 
-    private func legends(_ key: KeyDescriptor, in face: CGRect, context: GraphicsContext) {
+    private func legends(_ key: KeyDescriptor, in face: CGRect, lit: Bool, context: GraphicsContext) {
+        let ink: Color = lit && theme.isDark ? .white : theme.text
+        let secondary = lit && theme.isDark ? Color.white.opacity(0.88) : theme.muted
         let area = face.insetBy(dx: min(3, face.width * 0.07), dy: min(2, face.height * 0.04))
         guard min(area.width, area.height) >= 5 else { return }
         let mapping = mappings[key.id]
@@ -275,14 +286,14 @@ struct KeycapCanvas: View {
         let mac = key.macLegend.flatMap { $0.isEmpty ? nil : $0 }
         if let mac, mac != key.label, legend.width >= 38, legend.height >= 24 {
             let rows = legend.divided(atDistance: legend.height * 0.52, from: .minYEdge)
-            caption(key.label, in: rows.slice, size: 15, color: theme.text, context: context)
-            caption(mac, in: rows.remainder, size: 13, color: theme.muted, context: context)
+            caption(key.label, in: rows.slice, size: 15, color: ink, context: context)
+            caption(mac, in: rows.remainder, size: 13, color: secondary, context: context)
         } else if legend.width >= 19, legend.height >= 10 {
             let text = mode == .keymapSelect ? mac ?? key.label : key.label
-            caption(text, in: legend, size: min(15, 0.4 * min(face.width, face.height)), color: theme.text, context: context)
+            caption(text, in: legend, size: min(15, 0.4 * min(face.width, face.height)), color: ink, context: context)
         } else {
             let text = mac ?? key.label
-            caption(String(text.prefix(1)), in: legend, size: 9, color: theme.text, context: context)
+            caption(String(text.prefix(1)), in: legend, size: 9, color: ink, context: context)
         }
 
         guard let mapping else { return }

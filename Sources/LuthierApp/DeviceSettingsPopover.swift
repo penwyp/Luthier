@@ -64,7 +64,10 @@ struct DeviceSettingsPopover: View {
                 Text(error).font(.caption).foregroundStyle(theme.emphasisText)
                 Spacer()
                 StudioChip(title: "重新读取", icon: "arrow.clockwise") {
-                    studio.perform { await studio.refreshStatus() }
+                    studio.perform(allowed: StudioModel.switchable) {
+                        try await studio.stopLiveModesForBoardWrite()
+                        await studio.refreshStatus()
+                    }
                 }.disabled(!studio.canWriteHardware)
             }
         } else if let notice = state.notice {

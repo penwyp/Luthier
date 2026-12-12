@@ -125,8 +125,9 @@ extension StudioModel {
             reportMapping(.failed("当前无法应用键盘映射"))
             return
         }
-        perform {
+        perform(allowed: Self.switchable) {
             do {
+                try await self.stopLiveModesForBoardWrite()
                 try await operation()
                 await self.refreshStatus()
                 if let layout = self.template?.layout, let detail = warning(self.resolver(layout)) {
@@ -598,7 +599,7 @@ extension StudioModel {
             reportMapping(.failed("当前无法应用系统映射"))
             return
         }
-        perform {
+        perform(allowed: Self.switchable) {
             var mappings = self.storedSystemMappings.filter { $0.sourceUsage != source }
             if let destination { mappings.append(HidutilMapping(sourceUsage: source, destinationUsage: destination)) }
             try await self.applySystem(mappings, to: target, replacing: self.storedSystemMappings)

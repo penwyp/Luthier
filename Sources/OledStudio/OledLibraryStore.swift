@@ -6,6 +6,10 @@ import KeyboardKit
 
 public enum DisplayAssetKind: String, Codable, Sendable {
     case rasterMedia, pixelMatrix
+
+    func sampling(for spec: OledSpec) -> PixelSamplingMode {
+        self == .pixelMatrix ? .nearest : (spec.kind == .dotMatrix ? .areaAverage : .auto)
+    }
 }
 
 public struct OledAssetSummary: Identifiable, Equatable, Sendable {
@@ -301,23 +305,35 @@ public actor OledAssetRepository {
         return OledFrame(rgba: Array(bytes), delayMs: info.delays[index])
     }
 
-    // Preview and upload share the same source. Native pixels never pass through a resampler.
-    public func frame(assetID id: String, index: Int, revision: UInt64, spec: OledSpec) throws -> OledFrame {
-        let info = try manifest(id)
-        let source = try frame(assetID: id, index: index, revision: revision)
-        if spec.width == info.width && spec.height == info.height { return source }
-        let image = try OledAsset.previewImage(source, width: info.width, height: info.height)
-        let sampling: PixelSamplingMode = info.assetKind == .pixelMatrix ? .nearest
-            : (spec.kind == .dotMatrix ? .areaAverage : .auto)
-        return try OledMediaDecoder().frame(image, crop: .contain, delay: source.delayMs,
-                                            width: spec.width, height: spec.height, sampling: sampling)
+    private func defaultFraming(_ info: Manifest, spec: OledSpec) throws -> OledRecipe {
+        // The pixel editor requests the native source without baking in edits from a saved recipe.
+        if info.assetKind == .pixelMatrix {
+            return info.width == spec.width && info.height == spec.height ? .init() : .init(cropFit: .contain)
+        }
+        return try summary(info.id).recipe
     }
 
-    public func frames(assetID id: String, revision: UInt64? = nil, spec: OledSpec? = nil) throws -> [OledFrame] {
+    // Both preview and upload frame the source here. Grading and quantization follow at the display size.
+    public func frame(assetID id: String, index: Int, revision: UInt64, spec: OledSpec,
+                      recipe: OledRecipe? = nil) throws -> OledFrame {
         let info = try manifest(id)
+        let source = try frame(assetID: id, index: index, revision: revision)
+        return try OledMediaDecoder.renderFramed(source, sourceWidth: info.width, sourceHeight: info.height,
+                                                 targetWidth: spec.width, targetHeight: spec.height,
+                                                 recipe: recipe ?? defaultFraming(info, spec: spec),
+                                                 sampling: info.assetKind.sampling(for: spec))
+    }
+
+    public func frames(assetID id: String, revision: UInt64? = nil, spec: OledSpec? = nil,
+                       recipe: OledRecipe? = nil) throws -> [OledFrame] {
+        let info = try manifest(id)
+        var framing = recipe
+        if let spec, framing == nil { framing = try defaultFraming(info, spec: spec) }
         return try info.delays.indices.map {
             try Task.checkCancellation()
-            if let spec { return try frame(assetID: id, index: $0, revision: revision ?? info.revision, spec: spec) }
+            if let spec {
+                return try frame(assetID: id, index: $0, revision: revision ?? info.revision, spec: spec, recipe: framing)
+            }
             return try frame(assetID: id, index: $0, revision: revision)
         }
     }

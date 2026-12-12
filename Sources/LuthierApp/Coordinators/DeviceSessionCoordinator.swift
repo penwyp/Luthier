@@ -52,7 +52,6 @@ extension StudioModel {
     }
 
     static let switchable: [HardwareActivity] = [.idle, .directLighting, .restoringLighting, .oledInteraction, .oledSpectrum]
-    static let oledControls: [HardwareActivity] = [.idle, .oledInteraction, .oledSpectrum]
 
     func requestRescan() {
         guard !quitting else { return }
@@ -216,6 +215,7 @@ extension StudioModel {
         effectReadback = nil
         playback = .onboard
         cancelEffectPreview()
+        cancelLiveEffect()
         let previousEvents = eventTask
         eventTask = nil
         previousEvents?.cancel()
@@ -309,7 +309,7 @@ extension StudioModel {
 
     func selectProfile(_ index: UInt8) {
         guard index != activeProfile else { return }
-        guard admit(Self.oledControls) else { return }
+        guard admit(Self.switchable) else { return }
         if isBoardDirty { pendingProfile = index }
         else { switchProfile(index, saving: false) }
     }
@@ -320,11 +320,12 @@ extension StudioModel {
             message = "请先完成中断的 OLED 槽位重传"
             return
         }
-        perform(allowed: Self.oledControls) {
-            try await self.stopInteraction()
-            if saving { try await self.capability((any FlashCommit).self)?.commitToFlash() }
+        perform(allowed: Self.switchable) {
+            try await self.stopLiveModesForBoardWrite()
+            if saving { try await self.flushPendingLiveEffect(saving: true) }
             try await self.capability((any ProfileSwitching).self)?.selectProfile(index)
             self.cancelEffectPreview()
+            self.cancelLiveEffect()
             self.draftEffect = nil
             self.effectReadback = nil
             self.settings = SettingsState()
@@ -337,27 +338,39 @@ extension StudioModel {
 
     func saveKeyboard() {
         guard interruptedSlots.isEmpty else { message = "请先完成中断的 OLED 槽位重传"; return }
-        guard isBoardDirty, let flash = capability((any FlashCommit).self) else { return }
-        perform(allowed: Self.oledControls) {
-            try await self.stopInteraction()
-            do {
-                try await flash.commitToFlash()
-                await self.refreshStatus()
-                self.reportMapping(self.demo ? .simulated : .savedToKeyboard)
-            } catch {
-                self.reportMapping(.failed(error.localizedDescription))
-                throw error
-            }
+        guard canSaveKeyboard else { return }
+        if let liveEffectTask, liveEffectTask == operationTask, !isUploading, !sleeping, !quitting {
+            saveAfterLiveEffect = true
+            return
+        }
+        perform(allowed: Self.switchable) {
+            try await self.stopLiveModesForBoardWrite()
+            try await self.flushPendingLiveEffect(saving: true)
+        }
+    }
+
+    func commitKeyboard() async throws {
+        guard let flash = capability((any FlashCommit).self) else { return }
+        do {
+            try await flash.commitToFlash()
+            await refreshStatus()
+            reportMapping(demo ? .simulated : .savedToKeyboard)
+        } catch {
+            reportMapping(.failed(error.localizedDescription))
+            throw error
         }
     }
 
     func discardKeyboard() {
         guard isBoardDirty else { return }
-        perform {
+        perform(allowed: Self.switchable) {
             guard let discard = self.capability((any RamDiscard).self) else {
                 throw StudioError.discardUnavailable
             }
+            try await self.stopLiveModesForBoardWrite()
+            self.cancelLiveEffect()
             try await discard.discardRAMChanges()
+            if self.pendingLiveEffect == nil { self.lightingDraft = nil }
             await self.refreshStatus()
         }
     }
@@ -506,6 +519,7 @@ extension StudioModel {
             summary = "按键报告 · \(descriptor?.name ?? layer.rawValue) · \(pressed.count) 键"
         case let .profile(profile, effect):
             cancelEffectPreview()
+            cancelLiveEffect()
             draftEffect = nil
             effectReadback = nil
             if status.activeProfile != profile { settings = SettingsState() }
@@ -591,7 +605,8 @@ extension StudioModel {
         let drafts = settings.drafts
         let profile = status.activeProfile
         let session = selection
-        perform { [self] in
+        perform(allowed: Self.switchable) { [self] in
+            try await stopLiveModesForBoardWrite()
             settings.generation = UUID()
             settings.notice = nil
             for descriptor in control.settingDescriptors {

@@ -12,7 +12,7 @@ private struct FrameKey: Hashable {
     let height: Int
     let recipe: OledRecipe
 
-    init(_ asset: OledAssetSummary, index: Int, spec: OledSpec, recipe: OledRecipe) {
+    init(_ asset: OledAssetSummary, index: Int, spec: OledSpec) {
         assetID = asset.id
         assetKind = asset.assetKind
         displayKind = spec.kind
@@ -22,7 +22,7 @@ private struct FrameKey: Hashable {
         width = spec.width
         height = spec.height
         // Exclude only playback settings so new pixel adjustments participate by default.
-        var pixelRecipe = recipe
+        var pixelRecipe = asset.recipe
         pixelRecipe.trimStart = 0
         pixelRecipe.trimEnd = .max
         pixelRecipe.fpsOverride = nil
@@ -75,9 +75,10 @@ public actor OledRenderCoordinator {
 
     public func frame(_ asset: OledAssetSummary, index: Int, spec: OledSpec) async throws -> RenderedFrame {
         try Task.checkCancellation()
-        let key = FrameKey(asset, index: index, spec: spec, recipe: asset.recipe)
+        let key = FrameKey(asset, index: index, spec: spec)
         if let hit = cache.lookup(key) { return hit }
-        let raw = try await repository.frame(assetID: asset.id, index: index, revision: asset.contentRevision, spec: spec)
+        let raw = try await repository.frame(assetID: asset.id, index: index, revision: asset.contentRevision,
+                                             spec: spec, recipe: asset.recipe)
         try Task.checkCancellation()
         if let hit = cache.lookup(key) { return hit }
         let pixels = try OledFrameProcessor.pixels(raw.rgba, width: spec.width, height: spec.height,
@@ -101,18 +102,16 @@ public actor OledRenderCoordinator {
 }
 
 public actor PosterCache {
-    private let repository: OledAssetRepository
-    private var cache = FrameCache(budget: 8 * 1024 * 1024)
+    private let renderer: OledRenderCoordinator
 
-    public init(repository: OledAssetRepository) { self.repository = repository }
+    public init(repository: OledAssetRepository) {
+        renderer = OledRenderCoordinator(repository: repository, budget: 8 * 1024 * 1024)
+    }
 
     public func poster(_ asset: OledAssetSummary, spec: OledSpec) async throws -> CGImage {
-        // Library covers show the original source, independently of the preview recipe.
-        let key = FrameKey(asset, index: 0, spec: spec, recipe: .init())
-        if let hit = cache.lookup(key) { return hit.image }
-        try Task.checkCancellation()
-        let image = try await repository.poster(assetID: asset.id, spec: spec)
-        cache.insert(RenderedFrame(image: image, delayMs: 0), for: key)
-        return image
+        guard let first = asset.recipe.frameRange(count: asset.frameCount)?.lowerBound else {
+            throw OledMediaError.invalidAsset
+        }
+        return try await renderer.frame(asset, index: first, spec: spec).image
     }
 }

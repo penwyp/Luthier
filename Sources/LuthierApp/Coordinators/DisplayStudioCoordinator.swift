@@ -1,6 +1,7 @@
 import AppKit
 import KeyboardKit
 import OledStudio
+import UniformTypeIdentifiers
 
 @MainActor
 extension StudioModel {
@@ -41,8 +42,8 @@ extension StudioModel {
 
     func showNative(_ index: UInt8) {
         guard let slots = capability((any OledSlots).self) else { return }
-        perform(allowed: Self.oledControls) {
-            try await self.stopInteraction()
+        perform(allowed: Self.switchable) {
+            try await self.stopLiveModesForBoardWrite()
             try await slots.showNativePreset(index)
             self.status.oledPage = slots.nativePage
             self.status.oledSlot = index
@@ -55,8 +56,8 @@ extension StudioModel {
 
     func showSlot(_ slot: String) {
         guard let slots = capability((any OledSlots).self) else { return }
-        perform(allowed: Self.oledControls) {
-            try await self.stopInteraction()
+        perform(allowed: Self.switchable) {
+            try await self.stopLiveModesForBoardWrite()
             try await slots.showSlot(slot)
             self.didDisplaySlot(slot)
             if self.isOledSynced(slot) { self.previewOledSlot(slot) }
@@ -75,9 +76,11 @@ extension StudioModel {
             message = "请先为槽位 A 和 B 分配并同步素材"
             return
         }
-        perform(allowed: Self.oledControls) { [self] in
-            try await self.stopInteraction()
-            guard !sleeping, !quitting, !isDirect, let mode, let device = self.device else { return }
+        perform(allowed: Self.switchable) { [self] in
+            try await stopLiveModesForBoardWrite()
+            guard let mode, let device = self.device else { return }
+            try await flushPendingLiveEffect()
+            guard !sleeping, !quitting else { return }
             let token = UUID()
             self.interactionToken = token
             try await self.interaction.start(device: device, mode: mode, onLevels: { [weak self] values in
@@ -122,21 +125,68 @@ extension StudioModel {
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 do {
-                    let asset = try await OledMediaDecoder().decode(url, targetSpec: spec, crop: crop)
-                    try Task.checkCancellation()
-                    let summary = try await library.save(asset)
-                    assets.append(summary)
+                    let imported: [OledAssetSummary]
+                    if url.pathExtension.lowercased() == OledAssetExchange.packageExtension {
+                        imported = try await library.importPackage(from: url)
+                    } else {
+                        let asset = try await OledMediaDecoder().decode(url, targetSpec: spec, crop: crop)
+                        try Task.checkCancellation()
+                        imported = [try await library.save(asset)]
+                    }
+                    assets.append(contentsOf: imported)
                     guard !Task.isCancelled, selection == selected else { return }
+                    let kind: DisplayAssetKind = spec.kind == .dotMatrix ? .pixelMatrix : .rasterMedia
+                    guard let asset = imported.first(where: { $0.assetKind == kind }) else {
+                        message = "已导入 \(imported.count) 个素材，请切换到对应屏幕类型查看"
+                        continue
+                    }
                     if let slot {
                         assignAsset(asset.id, to: slot)
                         previewOledSlot(slot)
                     } else { previewOledAsset(asset.id) }
-                    message = "已导入 \(asset.name)"
+                    message = imported.count == 1 ? "已导入 \(asset.name)" : "已导入 \(imported.count) 个素材"
                 } catch {
                     guard !Task.isCancelled else { return }
                     present(error)
                 }
             }
+        }
+    }
+
+    func exportOledMedia(_ asset: OledAssetSummary, spec: OledSpec, scale: Int = 1) {
+        let type: UTType = asset.mediaFileExtension == "gif" ? .gif : .png
+        exportOled(name: asset.name, type: type, items: [asset]) { items, url in
+            try await self.library.exportMedia(items[0], spec: spec, scale: scale, to: url)
+        }
+    }
+
+    func exportOledPackage(_ asset: OledAssetSummary? = nil) {
+        exportOled(name: asset?.name ?? "Luthier 素材库", type: .oledPackage,
+                   items: asset.map { [$0] } ?? assets) { items, url in
+            try await self.library.exportPackage(items, to: url)
+        }
+    }
+
+    private func exportOled(name: String, type: UTType, items: [OledAssetSummary],
+                            write: @escaping ([OledAssetSummary], URL) async throws -> Void) {
+        guard let window = NSApp.keyWindow, !items.isEmpty else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [type]
+        panel.nameFieldStringValue = name.replacingOccurrences(of: "/", with: "-") + "." + (type.preferredFilenameExtension ?? "")
+        panel.prompt = "导出"
+        Task {
+            guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return }
+            do {
+                for item in items { await pixelSaveTasks[item.id]?.value }
+                let current = try items.map { item in
+                    guard unsavedPixels[item.id] == nil, let latest = assets.first(where: { $0.id == item.id }) else {
+                        throw OledMediaError.invalidAsset
+                    }
+                    return latest
+                }
+                try await write(current, url)
+                message = "已导出 \(url.lastPathComponent)"
+            } catch { present(error) }
         }
     }
 
@@ -176,11 +226,14 @@ extension StudioModel {
                     do {
                         await recipeSaveTasks[asset.id]?.value
                         try Task.checkCancellation()
-                        guard !assets.contains(where: { $0.id == asset.id && $0.receipt != asset.receipt }) else {
+                        // A coalesced save may replace the provisional recipe revision.
+                        let saved = assets.first { $0.id == asset.id } ?? asset
+                        guard saved.contentRevision == asset.contentRevision, saved.recipe == asset.recipe else {
                             throw OledMediaError.invalidAsset
                         }
-                        let processor = Task.detached(priority: .userInitiated) { [library] in
-                            let frames = try await library.frames(assetID: asset.id, revision: asset.contentRevision, spec: spec)
+                        let processor = Task.detached(priority: .userInitiated) { [library, asset = saved] in
+                            let frames = try await library.frames(assetID: asset.id, revision: asset.contentRevision,
+                                                                  spec: spec, recipe: asset.recipe)
                             let processed = try OledFrameProcessor.process(frames, recipe: asset.recipe, width: spec.width,
                                                                           height: spec.height, minFrameMs: spec.minFrameMs,
                                                                           format: spec.pixelFormat)
@@ -261,7 +314,8 @@ extension StudioModel {
     }
 
     func syncClock() {
-        perform(allowed: Self.oledControls) {
+        perform(allowed: Self.switchable) {
+            try await self.stopLiveModesForBoardWrite()
             await self.syncClock(on: self.device, manual: true)
         }
     }
@@ -360,6 +414,8 @@ extension StudioModel {
         assets[index].recipeRevision += 1
         let requested = assets[index].recipeRevision
         let previous = recipeSaveTasks[id]
+        let raster = assets[index].assetKind == .rasterMedia
+        if raster { previous?.cancel() }
         let token = UUID()
         recipeSaveTokens[id] = token
         recipeSaveTasks[id] = Task { [weak self] in
@@ -373,6 +429,7 @@ extension StudioModel {
             }
             guard !Task.isCancelled else { return }
             do {
+                if raster { try await Task.sleep(for: .milliseconds(120)) }
                 let saved = try await library.saveRecipe(recipe, for: id)
                 if recipeSaveTokens[id] == token,
                    let index = assets.firstIndex(where: { $0.id == id && $0.recipeRevision == requested }) {
@@ -430,6 +487,10 @@ extension StudioModel {
             } catch { present(error) }
         }
     }
+}
+
+extension UTType {
+    static let oledPackage = UTType(filenameExtension: OledAssetExchange.packageExtension, conformingTo: .data) ?? .data
 }
 
 extension DisplayKind {

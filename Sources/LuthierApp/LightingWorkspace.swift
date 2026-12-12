@@ -63,9 +63,9 @@ struct LightingWorkspace: View {
     @State private var undoRevision = 0
     @State private var ripples: [KeyRipple] = []
 
-    init(studio: StudioModel) {
+    init(studio: StudioModel, initialPage: Page? = nil) {
         self.studio = studio
-        _page = State(initialValue: studio.dynamicEffectDescriptors.isEmpty ? .live : .onboard)
+        _page = State(initialValue: initialPage ?? (studio.dynamicEffectDescriptors.isEmpty ? .live : .onboard))
     }
 
     private var undo: UndoManager { windowUndo ?? fallbackUndo }
@@ -107,7 +107,9 @@ struct LightingWorkspace: View {
                 KeyboardStage(studio: studio, template: template, canvas: canvas(template, now: timeline.date))
             }
         } workbench: {
-            if page == .oled, let spec = template.oled, spec.kind != .dotMatrix { OledTrimmer(studio: studio, spec: spec) }
+            if page == .oled, let spec = template.oled, spec.kind != .dotMatrix {
+                OledStudioWorkbench(studio: studio, spec: spec)
+            }
             else if page == .frames { timeline }
         } inspector: {
             if page == .oled, let spec = template.oled {
@@ -118,8 +120,8 @@ struct LightingWorkspace: View {
         } inspectorFooter: {
             if page == .oled, template.oled != nil, studio.capability((any OledSlots).self) != nil {
                 OledSyncFooter(studio: studio)
-            } else if page == .onboard, let effect = studio.editingDynamicEffect {
-                onboardFooter(effect)
+            } else if page == .onboard {
+                onboardFooter
             }
         }
         .onChange(of: page) { _, value in
@@ -131,23 +133,21 @@ struct LightingWorkspace: View {
         }
     }
 
-    private func onboardFooter(_ effect: DynamicEffectValue) -> some View {
-        let draft = studio.lightingDraft != nil
-        let status = draft || studio.boardDynamicEffect == nil ? "预览中 · 未应用" : studio.isBoardDirty ? "已应用 · 待保存" : "已保存"
+    private var onboardFooter: some View {
+        let syncing = studio.liveEffectTask != nil
+        let local = studio.lightingDraft != nil
+        let status = syncing ? "正在同步…" : local ? "仅本机预览 · 尚未生效" :
+            studio.isBoardDirty ? "已实时生效 · 待保存 ⌘S" : "已保存到键盘"
         return HStack(spacing: 6) {
-            Text(status).font(.caption).foregroundStyle(draft ? theme.accentText : theme.muted)
+            Circle().fill(syncing || local ? theme.pink : studio.isBoardDirty ? theme.accent : .green).frame(width: 6, height: 6)
+            Text(status).font(.caption).foregroundStyle(theme.muted)
                 .lineLimit(1).minimumScaleFactor(0.85)
             Spacer(minLength: 0)
-            if draft {
-                StudioChip(title: "放弃编辑", compact: true) {
-                    studio.cancelEffectPreview()
-                    studio.lightingDraft = nil
-                }
-            }
-            ThemedPrimaryButton("应用到键盘", icon: "keyboard") { studio.setDynamicEffect(effect) }
-                .disabled(!studio.canWriteHardware)
+            ThemedPrimaryButton("保存到键盘", icon: "internaldrive") { studio.saveKeyboard() }
+                .fixedSize()
+                .disabled(!studio.isBoardDirty || !studio.interruptedSlots.isEmpty || !studio.canWriteHardware)
         }
-        .padding(12).background(theme.surface)
+        .frame(height: 32).padding(12).background(theme.surface)
         .overlay(alignment: .top) { theme.line.frame(height: 1) }
     }
 
@@ -822,13 +822,10 @@ private struct OnboardInspector: View {
         let current = studio.reportedDynamicEffect
         let editing = studio.editingDynamicEffect
         InspectorSection("键盘灯效", icon: "lightbulb") {
-            Text("保存到键盘后，关闭 App 也能继续使用").font(.system(size: 11)).foregroundStyle(theme.muted)
-            if let notice = studio.unrecognizedEffectNotice {
-                Text(notice).font(.caption).foregroundStyle(theme.emphasisText)
-            } else if let current, current.id != editing?.effectID {
-                Text("键盘当前 · \(current.title) \(current.englishName)")
-                    .font(.caption).foregroundStyle(theme.accentText)
-            }
+            Text(studio.unrecognizedEffectNotice ?? "点选即生效，保存到键盘后断电保留")
+                .font(.system(size: 11))
+                .foregroundStyle(studio.unrecognizedEffectNotice == nil ? theme.muted : theme.emphasisText)
+                .lineLimit(1).minimumScaleFactor(0.85).help(studio.unrecognizedEffectNotice ?? "")
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
                 ForEach(catalog, id: \.id) { item in
                     EffectCard(title: item.title, english: item.englishName,
@@ -847,8 +844,7 @@ private struct OnboardInspector: View {
         }
         if let editing, let descriptor = catalog.first(where: { $0.id == editing.effectID }) {
             let saved = studio.savedEffectPreset(for: descriptor)
-            let source = studio.boardDynamicEffect != nil ? "上次应用" : saved != nil ? "本机预设" : "示例参数"
-            InspectorSection(studio.lightingDraft != nil ? "本次编辑" : source) {
+            InspectorSection("灯效参数") {
                 EffectControls(effect: Binding(get: { studio.editingDynamicEffect ?? editing }, set: studio.editDynamicEffect),
                                descriptor: LightingParameters(descriptor), toggleBrightness: studio.toggleEditorBrightness)
                     .id(descriptor.id)

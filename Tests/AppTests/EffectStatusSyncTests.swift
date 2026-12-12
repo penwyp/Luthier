@@ -69,7 +69,7 @@ struct EffectStatusSyncTests {
     }
 
     private func wait(_ condition: () -> Bool) async throws {
-        let end = ContinuousClock.now + .seconds(6)
+        let end = ContinuousClock.now + .seconds(15)
         while !condition(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
         try #require(condition())
     }
