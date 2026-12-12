@@ -177,7 +177,7 @@ struct ProtocolTests {
     @Test func transportMatchesEchoAndDetectsNAK() async throws {
         let template = try template()
         let sim = SimTransport(endpoints: template.matches[0].endpoints,
-                               policy: RogFramePolicy.make(template: template)) { _, bytes in
+                               policy: RogFramePolicy.make(template: template), classifier: RogResponseClassifier()) { _, bytes in
             bytes[1] == 0 ? [[0x90, 1], [0x12, 0, 22]] : [[0xff, 0xaa]]
         }
         var unsolicited = await sim.inputs(role: .command).makeAsyncIterator()

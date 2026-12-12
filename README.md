@@ -4,100 +4,112 @@
 
 <h1 align="center">Luthier</h1>
 
-**Luthier** 是一个开源、原生、零驱动依赖的 **macOS 客制化键盘工作台**（Swift 6 + SwiftUI + AppKit + `IOKit.hid` + `CGEventTap`）。
+Luthier 是一款原生 macOS 键盘工作台。你可以在键盘布局上编排灯光、制作小屏动画、编辑固件键位，也可以给 Mac 配置按应用生效的快捷键。没有对应硬件时，可直接使用演示键盘库。
 
-应用层不写死任何键盘品牌或型号——键帽布局、三向旋钮、OLED 屏幕、连接端点与硬件能力全部由热加载的 JSON 模板与可插拔协议驱动声明。内置对 **ROG Azoth Extreme / Extreme SE**（USB 有线与 2.4GHz Omni Receiver 非独占直连）以及通用 macOS 外接键盘的完整支持，同时自带免硬件演示模式。
+应用使用 Swift 6、SwiftUI、AppKit、`IOKit.hid` 和 `CGEventTap`。JSON 模板描述键盘外形、连接规则和能力。驱动插件负责协议握手、报告校验和设备操作。工作台根据当前设备实际提供的能力显示控件。
 
----
+## 快速体验
 
-## 核心特性
+需要 macOS 14 或更高版本，以及支持本仓库 Swift 6 语法与 macOS SDK 的 Xcode 工具链。部署目标与包依赖见 [Package.swift](Package.swift)。
 
-### 1. 动画与灯光（Lighting & OLED）
-- **10 种板载键盘灯效（中英双语对照）**：完整覆盖 `Static / Breathing / Color Cycle / Reactive / Rainbow / Ripple / Starry Night / Quicksand / Current / Raindrop`，按硬件能力动态呈现颜色模式（单色 / 双色 / 随机）、正确映射的三档速度、9 方向、波宽、最多 7 色标渐变条、背景底色与流沙 6 色板，并自动与键盘物理切灯事件双向同步。
-- **Mac 动态光效与自定义帧动画编辑器**：内置多款实时光效与空间化多帧逐键编辑器（真实键盘布局缩略图、新建起点预设、毫秒快选、按行/区域填充、水平/垂直镜像、帧间过渡生成、快捷键与 `⌘Z / ⇧⌘Z` 撤销重做），支持有线 60 FPS / 2.4GHz 15 FPS 实时播放，退出或休眠自动恢复键盘自带灯效。
-- **OLED 屏幕工坊（零卡顿管线）**：支持拖入本地图片、GIF 与视频，提供非破坏性帧裁剪（起止帧 / FPS / 亮度 / 对比度 / Floyd–Steinberg RGB565 抖动，预览与编码同源）、双列卡片素材画廊、单槽或 `Slot A + Slot B` 自动顺序同步队列（实时剩秒、取消保护与单槽重传）、原生预设 `#0–#5`、双槽互动触发、实时打字频谱，以及屏幕开关/硬件亮度/自动对时。
-
-### 2. 键位与 Mac 增强（Keymap & Mac Enhancer）
-- **三层统一映射体系（L0 / L1 / L2）**：
-  - **L0 键盘内置（固件层）**：Base / Fn 双层改键与三向旋钮配置，按 `P1–P6` 隔离 RAM 脏状态并显式提交闪存（`⌘S`）。
-  - **L1 macOS 系统映射（`hidutil`）**：面向可识别的外接设备（2.4GHz 接收器下自动安全禁用）。
-  - **L2 Mac 增强（`CGEventTap`）**：一键恢复 Mac 原生 F1–F12 亮度/调度中心/聚焦搜索/媒体键（按住修饰键或 Fn 透传标准 F 键）、`Del → Esc`、单键与实时修饰键组合键录制、按前台 App 生效、启动 App / 运行快捷指令 / 禁用动作，以及冲突检查与实键诊断测试器。
-- **双皮肤与菜单栏快捷栏**：内置持久化 `暗黑 · Obsidian Pro` 与 `甜美 · Sakura Cream` 两套预设皮肤（换肤绝不覆盖灯光颜色），提供热插拔无感重连（有线 ↔ 2.4GHz 按序列号重绑）、开机自启、本机配置导入导出与菜单栏快捷切换面板。
-
-### 3. 命令行工具 `kbctl`
-- 列出并校验键盘模板、查询实时设备遥测（固件/电量/回报率/OLED/配置）、监听键盘事件流及验证驱动写入安全策略。
-
----
-
-## 快速开始
-
-### 环境要求
-- **macOS 14.0+**（Apple Silicon / Intel）
-- **Swift 6.0+** 工具链（Xcode 16+）
-
-### 开发构建与运行
+在仓库根目录启动演示模式。
 
 ```bash
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/cache"
+swift run --disable-sandbox LuthierApp --demo
+```
 
-# 运行全量单元测试（严格零警告）
+1. 点左上角的键盘名称，在「演示键盘库」搜索 `98%`，勾选「点阵屏」，选择 V98Pro V4。
+2. 进入「动画与灯光 → 点阵屏」。从「表情」选一个动画，或点「导入图片/GIF」将素材采样到 7×7。首次修改内置表情会自动创建副本。
+3. 在帧条点选一帧，复制后打开「洋葱皮」，参照上一帧绘制。点击「播放」检查节奏。分配到自定义槽位后，可在模拟设备中演练同步。
+4. 搜索 `Alice` 体验双旋钮，或搜索 `QMK` 体验八个固件层与单色屏。右上角的月亮或太阳按钮切换 Obsidian Pro 与 Sakura Cream。
+
+省略 `--demo` 会启动真实设备发现。演示模式下的固件操作由模拟器处理，系统映射和 Mac 增强规则不会写入真实输入链路。屏幕素材与灯光片段仍保存在本机。
+
+## 支持范围
+
+仓库包含 [9 份模板](Sources/KeyboardKit/Resources/Templates)，其中 8 份可进入演示库。用户模板会改变实际数量。
+
+| 设备或模板 | 可用范围 |
+| --- | --- |
+| ROG Azoth Extreme / Extreme SE | 厂商驱动支持 USB 有线与 2.4 GHz 共享接收器。81 键、三向旋钮、6 个 Profile、184×97 RGB565 OLED、两个自定义槽位。具体功能取决于连接与握手结果 |
+| VGN V98Pro V4 1K / 双 8K | 98% 配列、100 键、7×7 RGB888 点阵、四层键位、动态设置和高级键均可演示。**真机协议待验证**，当前插件跳过物理发现，默认策略拒绝写入 |
+| 普通 macOS 键盘 | 使用通用 ANSI 参考布局，提供 Mac 端映射所需的设备身份。无厂商灯光、固件改键或屏幕控制，不列入演示库 |
+| 四款模拟模板 | 61 键无屏、Alice 双旋钮、65% 磁轴、八层 128×64 单色 OLED，用于预览和回归测试 |
+
+模板通过校验只说明数据结构和通用约束成立。离线策略自检也无法代替真机验证。
+
+## 工作台
+
+### 动画与灯光
+
+- **键盘灯效**按描述符显示可用效果及颜色、方向、速度、渐变和自定义参数。调整后看状态栏区分预览、应用和待保存。支持闪存提交的设备可以用 `⌘S` 保存当前 Profile。
+- **Mac 动画**由 Mac 实时播放。可预览动态光效，或在真实键位布局上逐帧绘制、镜像、生成过渡帧。帧率与停止后的恢复等待由驱动确定。ROG 直控上限为有线 60 FPS、无线 15 FPS。
+- **点阵画板**有画笔、橡皮、四邻域油漆桶、吸管、水平镜像和清空本帧。拖动按一次笔划记录，`⌘Z` 撤销，`⇧⌘Z` 重做。可插入、复制、删除和移动帧，单独调节帧时长。洋葱皮仅在编辑画板上显示。
+- **OLED 与其他图像屏幕**支持导入图片、GIF 和视频，调整起止帧、FPS、亮度、对比度与抖动。双槽互动、打字频谱、硬件亮度和对时按设备能力提供。
+
+**画板保存到本机、素材同步到槽位、板载设置写入闪存是三项不同操作。** 点阵编辑自动保存。要更新键盘显示，先分配素材，再在底部选择待同步槽位。若提示上传中断，先重传对应槽位。演示同步仅改变模拟设备。
+
+### 键位与 Mac 增强
+
+| 生效位置 | 适用场景 |
+| --- | --- |
+| 存在键盘里（L0） | 在设备支持的固件层上改键、设定旋钮，按能力配置 Mod-Tap、Rapid Select、DKS、Toggle、SOCD 或宏 |
+| 这台 Mac · 系统级（L1） | 通过 `hidutil` 映射可定位的外接键盘。内建键盘和共享接收器禁用此路径，专用单设备接收器按身份判断 |
+| 这台 Mac · Luthier（L2） | 通过 `CGEventTap` 处理所有键盘的输入，可按前台 App 限定规则，支持组合键、媒体键、打开 App、运行快捷指令和禁用动作 |
+
+固件层与上述生效位置相互独立。应用可提示冲突，并通过「实键测试」检查输入、命中规则与结果。启用真实 Mac 增强需要辅助功能授权，规则可先保存再授权。厂商 HID 通信在用户态非独占执行，无需安装内核扩展。
+
+## 命令行与验证
+
+[kbctl](Sources/kbctl/CLI.swift) 共提供五个子命令。以下三条验收命令可在没有目标键盘的环境中执行。
+
+```bash
+export CLANG_MODULE_CACHE_PATH="$PWD/.build/cache"
 swift test --disable-sandbox \
   --cache-path "$PWD/.build/spm-cache" \
   --config-path "$PWD/.build/spm-config" \
   --security-path "$PWD/.build/spm-security" \
   -Xswiftc -warnings-as-errors
-
-# 直接启动主程序（省略 --demo 即自动扫描硬件）
-swift run --disable-sandbox LuthierApp --demo
-
-# 使用 CLI 探针查看真机或演示设备信息
-swift run --disable-sandbox kbctl info
-swift run --disable-sandbox kbctl info --demo
+swift run --disable-sandbox kbctl templates
+swift run --disable-sandbox kbctl verify-policy --all
 ```
 
-### 打包原生 `.app`
+| 用法 | 行为 |
+| --- | --- |
+| `kbctl templates` | 列出有效模板。若用户模板存在错误，报告诊断并以非零状态退出 |
+| `kbctl info` | 读取首选设备身份、状态与能力。可传 `--link wired`、`--link receiver` 或 `--link bluetooth` 限定链路 |
+| `kbctl events` | 监听支持事件的设备。可用同样的链路参数，`--seconds N` 指定 1–86400 秒，省略时持续监听 |
+| `kbctl verify-policy` | 默认等同于 `--all`，只汇总提供自检的插件。可用 `--template ID` 检查单个模板 |
+| `kbctl probe` | 枚举 HID 注册表元数据。`--json` 输出接口数组，`--emit-match-json` 输出匹配规则草案，一起使用则同时输出两者 |
+
+`info` 和 `events` 可改用 `--demo`，此时可通过 `--template` 指定演示设备，不能同时传 `--link`。
+
+```bash
+swift run --disable-sandbox kbctl info --demo --template vgn.v98pro-v4-1k.ansi
+swift run --disable-sandbox kbctl events --demo --template sim.alice-dual-knob --seconds 3
+swift run --disable-sandbox kbctl probe --json --emit-match-json
+```
+
+## 打包与本机数据
 
 ```bash
 ./scripts/bundle.sh
 open dist/Luthier.app
-# 或打开演示模式：open dist/Luthier.app --args --demo
+# 以演示模式打开新进程
+open dist/Luthier.app --args --demo
 ```
 
-打包脚本执行 Release 构建并生成 ad-hoc 签名的 `dist/Luthier.app`（内含主应用、`kbctl`、内置键盘模板资源与 MIT 许可证）。
+[打包脚本](scripts/bundle.sh) 会替换 `dist/Luthier.app`，包含 Release 主程序、`kbctl`、资源包、图标和许可证。签名优先使用 `LUTHIER_SIGN_IDENTITY`，其次使用本地的 `Luthier Local Dev` 证书，否则采用 ad-hoc 签名。打开新包或改用启动参数前，先用 `⌘Q` 退出旧进程。
 
-若打包时提示 Luthier 仍在运行，请先用 ⌘Q 退出旧进程，再打开新包。可在「设备设置 → 诊断 → 打开诊断日志」查看启动路径、PID、权限、命中规则和派发结果。日志保存在 `~/Library/Logs/Luthier/luthier.log`，达到 2 MiB 后轮转，保留一份 `luthier.old.log`。
+- 数据根目录为 `~/Library/Application Support/Luthier/`。把自定义 JSON 放入 `Templates/`，点击「重新发现」加载。相同 ID 可覆盖内置模板。
+- 「设备设置」可导入或导出本机灯光片段与 Mac 映射。JSON 不包含屏幕素材、硬件镜像或键盘闪存备份。菜单栏可切换 Profile、灯效或屏幕内容，并可设置开机自启。
+- 「设备设置 → 诊断」可打开模板目录与日志。日志位于 `~/Library/Logs/Luthier/luthier.log`，达到 2 MiB 后轮转，保留一份 `luthier.old.log`。实键测试或环境变量 `LUTHIER_DEBUG_EVENTS=1` 会扩大输入记录范围。排障时避免输入敏感内容，分享日志或 `kbctl info` 输出前检查按键、应用标识和序列号。
 
-平时只对命中规则的输入记录按键码、修饰键、前台应用标识和动作。打开「实键测试」或以 `LUTHIER_DEBUG_EVENTS=1` 启动时，记录范围扩大到监听到的全部按键事件及硬件按键报告。排障期间请避免输入敏感内容，分享前检查日志。关闭测试弹窗即可结束临时记录，环境变量开启的记录需退出后取消变量并重新启动。
+## 开发文档
 
-> **权限说明**：读写外接键盘 HID 与 OLED 完全在用户态非独占执行，**不需要 root 或内核驱动**；仅启用 **L2 Mac 增强（`CGEventTap` 全局/按应用改键）** 时需要授予 macOS 辅助功能权限。
+- [系统架构](docs/ARCHITECTURE.md) 覆盖 13 个 SwiftPM 产品的依赖、驱动和传输边界、状态持久化及测试。
+- [交互设计](docs/DESIGN.md) 说明双皮肤、工作区布局、快捷键和保存反馈。
+- [添加键盘](docs/ADDING_A_KEYBOARD.md) 提供可运行的 Schema v2 示例、字段说明与插件接入步骤。
 
----
-
-## 模块结构
-
-| 模块 | 职责 |
-| --- | --- |
-| `KeyboardKit` | 模板 JSON Schema、布局几何、设备能力协议、灯效描述符、OLED RGB565 编码器与帧策略接口 |
-| `HIDTransport` | 非独占 `IOKit.hid` 传输、收发序列化、单一写出口安全校验与 `HIDDeviceMonitor` 热插拔监听 |
-| `DriverASUSRog` | ROG 协议帧编解码、先拒后允白名单策略、Profile 感知状态写入、逐键直控租约与恢复 |
-| `DriverGenericMac` / `DriverSimulated` | 通用 macOS 键盘支持与全能力模拟设备（用于演示与自动化回归测试） |
-| `DriverRegistry` | 模板发现、驱动注册与有线优先设备匹配 |
-| `LightingEngine` | 实时着色器、板载预览、多帧 `KeyframeClip` 采样/持久化与自适应帧率调度器 |
-| `OledStudio` | 媒体解码、`OledAssetRepository` 分文件按需存储、LRU `OledRenderCoordinator`、双槽同步队列与互动引擎 |
-| `MacRemap` | `CGEventTapEngine`（含实时组合键录制与运行状态反馈）、`HidutilRemapper` 与 `RuleConflictChecker` |
-| `StateStore` | 按序列号与 Profile 隔离的本地镜像存储、OLED 同步凭据与跨进程直控租约锁 |
-| `LuthierApp` / `kbctl` | SwiftUI 原生双皮肤工作台与命令行诊断工具 |
-
----
-
-## 设计与扩展文档
-
-- [系统架构与硬件安全设计](docs/ARCHITECTURE.md)
-- [UX 视觉规范与交互设计](docs/DESIGN.md)
-- [添加新键盘或新协议指南](docs/ADDING_A_KEYBOARD.md)
-
----
-
-## 许可证
-
-本项目采用纯净室原创实现，基于 [MIT License](LICENSE) 开源。
+项目基于 [MIT 许可证](LICENSE) 开源。

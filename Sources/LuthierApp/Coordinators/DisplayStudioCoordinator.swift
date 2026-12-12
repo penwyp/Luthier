@@ -1,0 +1,782 @@
+import AppKit
+import KeyboardKit
+import OledStudio
+
+@MainActor
+extension StudioModel {
+    // The first custom slot can share its page with the factory presets.
+    var activeNativePreset: Int? {
+        guard oledMode == nil, let spec = template?.oled, let slots = capability((any OledSlots).self),
+              status.oledPage == slots.nativePage, let index = status.oledSlot,
+              Int(index) < spec.nativePresets else { return nil }
+        return Int(index)
+    }
+    var activeOledSlot: String? {
+        guard !isSpectrumActive, activeNativePreset == nil, let page = status.oledPage else { return nil }
+        return template?.oled?.slots.first { $0.page == page }?.id
+    }
+
+    var previewNativePreset: OledPresetDescriptor? {
+        guard oledPreviewSlot == nil, selectedOledAssetID == nil, let index = activeNativePreset else { return nil }
+        return template?.oled?.presetDescriptor(at: index)
+    }
+    var selectedOledAsset: OledAssetSummary? {
+        guard previewNativePreset == nil else { return nil }
+        return displayAssets.first { $0.id == selectedOledAssetID } ?? displayAssets.first
+    }
+    var previewSlotLabel: String? {
+        previewNativePreset.map { "内置 #\($0.id)" } ?? oledPreviewSlot.map { "槽位 \($0)" }
+    }
+    var isSpectrumActive: Bool { if case .spectrum = oledMode { true } else { false } }
+    var isInteractionActive: Bool { if case .dualSlot = oledMode { true } else { false } }
+
+    var displayAssets: [OledAssetSummary] {
+        let kind: DisplayAssetKind = template?.oled?.kind == .dotMatrix ? .pixelMatrix : .rasterMedia
+        return assets.filter { $0.assetKind == kind }
+    }
+
+    func showingNative(_ index: Int) -> Bool {
+        activeNativePreset == index
+    }
+
+    func showNative(_ index: UInt8) {
+        guard let slots = capability((any OledSlots).self) else { return }
+        perform(allowed: Self.oledControls) {
+            try await self.stopInteraction()
+            try await slots.showNativePreset(index)
+            self.status.oledPage = slots.nativePage
+            self.status.oledSlot = index
+            self.endPixelEditing()
+            self.selectedOledAssetID = nil
+            self.oledPreviewSlot = nil
+            await self.refreshStatus()
+        }
+    }
+
+    func showSlot(_ slot: String) {
+        guard let slots = capability((any OledSlots).self) else { return }
+        perform(allowed: Self.oledControls) {
+            try await self.stopInteraction()
+            try await slots.showSlot(slot)
+            self.didDisplaySlot(slot)
+            if self.isOledSynced(slot) { self.previewOledSlot(slot) }
+            await self.refreshStatus()
+        }
+    }
+
+    private func didDisplaySlot(_ slot: String) {
+        status.oledPage = template?.oled?.slots.first { $0.id == slot }?.page
+        status.oledSlot = nil
+    }
+
+    func setInteraction(_ mode: DualSlotInteractionEngine.Mode?) {
+        if case let .dualSlot(active, idle, _, _, _) = mode,
+           active == idle || !isOledSynced(active) || !isOledSynced(idle) {
+            message = "请先为槽位 A 和 B 分配并同步素材"
+            return
+        }
+        perform(allowed: Self.oledControls) { [self] in
+            try await self.stopInteraction()
+            guard !sleeping, !quitting, !isDirect, let mode, let device = self.device else { return }
+            let token = UUID()
+            self.interactionToken = token
+            try await self.interaction.start(device: device, mode: mode, onLevels: { [weak self] values in
+                Task { @MainActor [weak self] in
+                    if self?.interactionToken == token { self?.oledSpectrumLevels = values }
+                }
+            }) { [weak self] reason in
+                Task { @MainActor in
+                    guard self?.interactionToken == token else { return }
+                    StudioLogger.shared.log("oled.interactionFailed", ["error": reason])
+                    self?.oledMode = nil
+                    self?.errorMessage = reason
+                }
+            }
+            self.oledMode = mode
+            if case let .dualSlot(_, idle, _, _, _) = mode { didDisplaySlot(idle) }
+        }
+    }
+
+    func stopInteraction() async throws {
+        defer {
+            oledMode = nil
+            oledSpectrumLevels = []
+            interactionToken = UUID()
+        }
+        try await interaction.stop()
+    }
+
+    func importMedia(_ url: URL, crop: OledCropMode) {
+        importMedia([url], crop: crop)
+    }
+
+    func importMedia(_ urls: [URL], crop: OledCropMode, assigning slot: String? = nil) {
+        guard importMediaTask == nil else { message = "正在导入屏幕素材"; return }
+        guard let spec = template?.oled else { return }
+        let selected = selection
+        importMediaTask = Task { [weak self] in
+            guard let self else { return }
+            defer { importMediaTask = nil }
+            for url in urls {
+                guard !Task.isCancelled else { return }
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let asset = try await OledMediaDecoder().decode(url, targetSpec: spec, crop: crop)
+                    try Task.checkCancellation()
+                    let summary = try await library.save(asset)
+                    assets.append(summary)
+                    guard !Task.isCancelled, selection == selected else { return }
+                    if let slot {
+                        assignAsset(asset.id, to: slot)
+                        previewOledSlot(slot)
+                    } else { previewOledAsset(asset.id) }
+                    message = "已导入 \(asset.name)"
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    present(error)
+                }
+            }
+        }
+    }
+
+    func syncOledSlots(_ items: [(slot: String, asset: OledAssetSummary)], showAfterSync: Bool = true) {
+        guard uploadTask == nil else { message = "正在同步，请先取消"; return }
+        guard !items.isEmpty, admit(Self.switchable),
+              let spec = template?.oled, let slots = capability((any OledSlots).self) else { return }
+        let requested = spec.slots.compactMap { slot in items.first { $0.slot == slot.id } }
+        guard !requested.isEmpty else { return }
+        guard !requested.contains(where: { unsavedPixels[$0.asset.id] != nil }) else {
+            message = "请等画板保存完成后再同步"
+            return
+        }
+        let previousPreset = activeNativePreset
+        let previousSlot = activeOledSlot
+        let previousPage = status.oledPage
+        let selected = selection
+        let token = UUID()
+        uploadToken = token
+        let previous = syncJob?.items ?? []
+        let next = requested.map { OledSlotSyncItem(slotID: $0.slot, assetID: $0.asset.id, assetName: $0.asset.name) }
+        syncJob = OledSyncJob(id: token, items: previous.filter { prior in !next.contains { $0.id == prior.id } } + next)
+        let poll = statusTask
+        statusTask = nil
+        poll?.cancel()
+        uploadProgress = nil
+        uploadTask = Task { [self] in
+            await poll?.value
+            do {
+                try Task.checkCancellation()
+                try await returnLighting()
+                try await stopInteraction()
+                var lastSynced: String?
+                for (slot, asset) in requested {
+                    try Task.checkCancellation()
+                    updateSyncItem(slot, .uploading(.init(completedPackets: 0, totalPackets: 0, packetsPerSecond: 0), etaSeconds: nil))
+                    do {
+                        await recipeSaveTasks[asset.id]?.value
+                        guard !assets.contains(where: { $0.id == asset.id && $0.receipt != asset.receipt }) else {
+                            throw OledMediaError.invalidAsset
+                        }
+                        let processor = Task.detached(priority: .userInitiated) { [library] in
+                            let frames = try await library.frames(assetID: asset.id, revision: asset.contentRevision, spec: spec)
+                            let processed = try OledFrameProcessor.process(frames, recipe: asset.recipe, width: spec.width,
+                                                                          height: spec.height, minFrameMs: spec.minFrameMs,
+                                                                          format: spec.pixelFormat)
+                            return OledAnimation(frames: processed.frames, receipt: asset.receipt)
+                        }
+                        let animation = try await withTaskCancellationHandler {
+                            try await processor.value
+                        } onCancel: { processor.cancel() }
+                        try Task.checkCancellation()
+                        try await slots.upload(animation, to: slot) { [weak self] progress in
+                            Task { @MainActor [weak self] in
+                                guard let self, uploadToken == token, case let .uploading(old, _) = syncState(slot),
+                                      progress.completedPackets >= old.completedPackets else { return }
+                                let eta = progress.packetsPerSecond > 0
+                                    ? Double(progress.totalPackets - progress.completedPackets) / progress.packetsPerSecond : nil
+                                uploadProgress = progress
+                                updateSyncItem(slot, .uploading(progress, etaSeconds: eta))
+                            }
+                        }
+                        lastSynced = slot
+                        didDisplaySlot(slot)
+                        updateSyncItem(slot, .succeeded)
+                    } catch is CancellationError {
+                        updateSyncItem(slot, .cancelled)
+                        throw CancellationError()
+                    } catch {
+                        StudioLogger.shared.log("oled.uploadFailed", ["slot": slot, "error": String(describing: error)])
+                        updateSyncItem(slot, .failed(error.localizedDescription))
+                    }
+                }
+                try Task.checkCancellation()
+                if let lastSynced, selected == selection, !quitting {
+                    // Upload itself can start playback. Restore a known prior display when opted out.
+                    if showAfterSync {
+                        try await slots.showSlot(lastSynced)
+                        didDisplaySlot(lastSynced)
+                        previewOledSlot(lastSynced)
+                    } else if let previousPreset {
+                        try await slots.showNativePreset(UInt8(previousPreset))
+                    } else if let previousSlot, previousSlot != lastSynced {
+                        try await slots.showSlot(previousSlot)
+                    } else if let previousPage, previousSlot == nil {
+                        try await slots.showOledPage(previousPage)
+                    }
+                }
+            } catch is CancellationError {
+                for item in next where syncState(item.id) == .pending { updateSyncItem(item.id, .cancelled) }
+                message = "OLED 同步已取消"
+            } catch {
+                StudioLogger.shared.log("oled.syncFailed", ["error": String(describing: error)])
+                for item in next where syncState(item.id) == .pending {
+                    updateSyncItem(item.id, .failed(error.localizedDescription))
+                }
+                showBusy(error.localizedDescription)
+            }
+            guard uploadToken == token else { return }
+            await Task { await self.refreshStatus() }.value
+            guard uploadToken == token else { return }
+            uploadToken = UUID()
+            uploadTask = nil
+            if selected == selection, !quitting { startStatusPolling(choice: selected) }
+        }
+    }
+
+    private func syncState(_ slot: String) -> OledSlotSyncItem.State? {
+        syncJob?.items.first { $0.slotID == slot }?.state
+    }
+
+    private func updateSyncItem(_ slot: String, _ state: OledSlotSyncItem.State) {
+        if let index = syncJob?.items.firstIndex(where: { $0.slotID == slot }) { syncJob?.items[index].state = state }
+    }
+
+    func cancelUpload() { uploadTask?.cancel() }
+
+    func changeOledSettings(_ action: @escaping @Sendable (any OledOverlays) async throws -> Void) {
+        guard let overlays = capability((any OledOverlays).self) else { return }
+        changeRAM { _ in try await action(overlays) }
+    }
+
+    func syncClock() {
+        perform(allowed: Self.oledControls) {
+            await self.syncClock(on: self.device, manual: true)
+        }
+    }
+
+    func syncClock(on device: (any KeyboardDevice)?, manual: Bool = false) async {
+        guard let clock = device?.capability((any OledOverlays).self) else { return }
+        let components = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second],
+                                                                            from: .now)
+        guard let year = components.year, let month = components.month, let day = components.day,
+              let hour = components.hour, let minute = components.minute, let second = components.second else { return }
+        do {
+            try await clock.setOledClock(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
+            if manual { message = "OLED 时间已同步" }
+        } catch is CancellationError {
+            return
+        } catch {
+            StudioLogger.shared.log("oled.clockFailed", ["error": String(describing: error)])
+            if manual { present(error) }
+            else { appendEvent("OLED 自动对时：\(error.localizedDescription)") }
+        }
+    }
+
+    func previewOledAsset(_ id: String) {
+        guard let asset = displayAssets.first(where: { $0.id == id }) else { return }
+        selectedOledAssetID = id
+        loadPixelAsset(asset)
+        oledPreviewSlot = nil
+    }
+
+    func previewOledSlot(_ slot: String) {
+        guard let asset = assignedAsset(slot) else { message = "请先为该槽位分配素材"; return }
+        oledPreviewSlot = slot
+        selectedOledAssetID = asset.id
+        loadPixelAsset(asset)
+    }
+
+    func cycleOledSlot() {
+        guard let slots = template?.oled?.slots.filter({ assignedAsset($0.id) != nil }), !slots.isEmpty else { return }
+        let current = oledPreviewSlot ?? activeOledSlot
+        let index = slots.firstIndex { $0.id == current }.map { ($0 + 1) % slots.count } ?? 0
+        let slot = slots[index].id
+        previewOledSlot(slot)
+    }
+
+    func assignAsset(_ id: String, to slot: String) {
+        guard !isUploading, let template, template.oled?.slots.contains(where: { $0.id == slot }) == true,
+              assets.contains(where: { $0.id == id }) else { return }
+        oledAssignments[template.id, default: [:]][slot] = id
+        if oledPreviewSlot == slot { previewOledSlot(slot) }
+    }
+
+    func unassignOledSlot(_ slot: String) {
+        guard !isUploading, let template, oledAssignments[template.id]?[slot] != nil else { return }
+        var stop = activeOledSlot == slot
+        if case let .dualSlot(active, idle, _, _, _) = oledMode {
+            stop = stop || slot == active || slot == idle
+        }
+        if stop && oledMode != nil {
+            guard !busy else { showBusy(); return }
+            setInteraction(nil)
+        }
+        oledAssignments[template.id]?[slot] = nil
+        if stop || oledPreviewSlot == slot { oledPreviewSlot = nil }
+    }
+
+    var actionableOledSlots: [String] {
+        guard let spec = template?.oled else { return [] }
+        return spec.slots.map(\.id).filter { id in
+            guard assignedAsset(id) != nil else { return false }
+            if case .uploading = syncState(id) { return false }
+            if isUploading, syncState(id) == .succeeded { return false }
+            return !isOledSynced(id)
+        }
+    }
+
+    func assignedAsset(_ slot: String) -> OledAssetSummary? {
+        guard let template, let id = oledAssignments[template.id]?[slot] else { return nil }
+        return assets.first { $0.id == id }
+    }
+
+    func isOledSynced(_ slot: String) -> Bool {
+        guard let asset = assignedAsset(slot), !interruptedSlots.contains(slot),
+              unsavedPixels[asset.id] == nil, recipeSaveTasks[asset.id] == nil else { return false }
+        return mirror?.oledReceipts[slot] == asset.receipt
+    }
+
+    func editRecipe(_ recipe: OledRecipe, for id: String) {
+        guard let index = assets.firstIndex(where: { $0.id == id }), assets[index].recipe != recipe else { return }
+        guard assets[index].recipeRevision < .max else { present(OledMediaError.invalidAsset); return }
+        assets[index].recipe = recipe
+        // Until the first pixel save creates the manifest there is no recipe file to update.
+        if assets[index].contentRevision == 0, let draft = unsavedPixels[id] {
+            schedulePixelSave(draft)
+            return
+        }
+        assets[index].recipeRevision += 1
+        let requested = assets[index].recipeRevision
+        let previous = recipeSaveTasks[id]
+        let token = UUID()
+        recipeSaveTokens[id] = token
+        recipeSaveTasks[id] = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            defer {
+                if recipeSaveTokens[id] == token {
+                    recipeSaveTasks[id] = nil
+                    recipeSaveTokens[id] = nil
+                }
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                let saved = try await library.saveRecipe(recipe, for: id)
+                if recipeSaveTokens[id] == token,
+                   let index = assets.firstIndex(where: { $0.id == id && $0.recipeRevision == requested }) {
+                    assets[index].recipeRevision = saved.recipeRevision
+                }
+            } catch {
+                guard !Task.isCancelled, recipeSaveTokens[id] == token else { return }
+                if let saved = try? await library.summaries().first(where: { $0.id == id }),
+                   let index = assets.firstIndex(where: { $0.id == id && $0.recipeRevision == requested }) {
+                    assets[index].recipe = saved.recipe
+                    assets[index].recipeRevision = saved.recipeRevision
+                }
+                present(error)
+            }
+        }
+    }
+
+    func renameAsset(_ id: String, to name: String) {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            do {
+                await pixelSaveTasks[id]?.value
+                try await library.rename(id, to: title)
+                if pixelEditor?.id == id { pixelEditor?.name = title }
+                unsavedPixels[id]?.name = title
+                if let index = assets.firstIndex(where: { $0.id == id }) { assets[index].name = title }
+            } catch { present(error) }
+        }
+    }
+
+    func deleteAsset(_ id: String) {
+        let saving = pixelSaveTasks.removeValue(forKey: id)
+        saving?.cancel()
+        unsavedPixels[id] = nil
+        if pixelEditor?.id == id { endPixelEditing() }
+        let pending = recipeSaveTasks.removeValue(forKey: id)
+        recipeSaveTokens[id] = nil
+        pending?.cancel()
+        Task {
+            await pending?.value
+            await saving?.value
+            do {
+                if assets.contains(where: { $0.id == id && $0.contentRevision != 0 }) {
+                    try await library.delete(id: id)
+                }
+                if selectedOledAssetID == id {
+                    selectedOledAssetID = nil
+                    oledPreviewSlot = nil
+                }
+                assets.removeAll { $0.id == id }
+                if template?.oled?.kind == .dotMatrix, selectedOledAssetID == nil, let next = displayAssets.first {
+                    previewOledAsset(next.id)
+                }
+                oledAssignments = oledAssignments.mapValues { $0.filter { $0.value != id } }
+            } catch { present(error) }
+        }
+    }
+}
+
+extension DisplayKind {
+    var title: String {
+        switch self {
+        case .dotMatrix: "点阵屏"
+        case .oled: "OLED 屏幕"
+        case .tft: "屏幕"
+        }
+    }
+}
+
+enum PixelTool: String, CaseIterable {
+    case brush = "画笔", eraser = "橡皮", fill = "油漆桶", picker = "吸管"
+}
+
+struct PixelEditor {
+    var id: String
+    var name: String
+    let width: Int
+    let height: Int
+    var frames: [OledFrame]
+    var index = 0
+    var frame: OledFrame { frames[index] }
+    var isPreset: Bool { OledAssetRepository.dotMatrixBuiltIns.contains { $0.id == id } }
+    var revision = UUID()
+
+    // Array snapshots share unchanged frames and pixel buffers. Identity, asset
+    // name and save revisions must never roll back (especially on a preset copy).
+    private struct Snapshot {
+        let frames: [OledFrame]
+        let index: Int
+    }
+    private struct Edit {
+        let stroke: UUID?
+        let before: Snapshot
+        var after: Snapshot
+    }
+    private var history: [Edit] = []
+    private var future: [Edit] = []
+    var canUndo: Bool { !history.isEmpty }
+    var canRedo: Bool { !future.isEmpty }
+    private var snapshot: Snapshot { Snapshot(frames: frames, index: index) }
+
+    init(id: String, name: String, width: Int, height: Int, frames: [OledFrame]) {
+        self.id = id
+        self.name = name
+        self.width = width
+        self.height = height
+        self.frames = frames
+    }
+
+    fileprivate mutating func record(before: PixelEditor, stroke: UUID?) {
+        if let stroke, history.last?.stroke == stroke {
+            history[history.count - 1].after = snapshot
+        } else {
+            if history.count >= 100 { history.removeFirst() }
+            history.append(Edit(stroke: stroke, before: before.snapshot, after: snapshot))
+        }
+        future.removeAll()
+    }
+
+    fileprivate mutating func restore(redo: Bool) -> Bool {
+        guard let edit = redo ? future.popLast() : history.popLast() else { return false }
+        if redo { history.append(edit) } else { future.append(edit) }
+        // Browsing or playback between edits must not change the redo selection.
+        let target = redo ? edit.after : edit.before
+        frames = target.frames
+        index = target.index
+        return true
+    }
+
+    func pixelOffset(x: Int, y: Int) -> Int? {
+        guard (0..<width).contains(x), (0..<height).contains(y) else { return nil }
+        return (y * width + x) * 4
+    }
+
+    fileprivate mutating func replacePixels(_ pixels: [UInt8]) {
+        frames[index] = OledFrame(rgba: pixels, delayMs: frame.delayMs)
+    }
+
+    fileprivate mutating func fill(from start: Int, color: RGB) -> Bool {
+        var pixels = frame.rgba
+        let target = pixels[start..<(start + 4)]
+        let replacement = [color.red, color.green, color.blue, UInt8.max]
+        guard !target.elementsEqual(replacement) else { return false }
+        // Mark cells when enqueuing so each connected pixel is visited once.
+        var pending = [Int]()
+        func visit(_ offset: Int) {
+            let range = offset..<(offset + 4)
+            guard pixels[range].elementsEqual(target) else { return }
+            pixels.replaceSubrange(range, with: replacement)
+            pending.append(offset)
+        }
+        visit(start)
+        let row = width * 4
+        while let offset = pending.popLast() {
+            if offset % row > 0 { visit(offset - 4) }
+            if offset % row < row - 4 { visit(offset + 4) }
+            if offset >= row { visit(offset - row) }
+            if offset < pixels.count - row { visit(offset + row) }
+        }
+        replacePixels(pixels)
+        return true
+    }
+}
+
+@MainActor
+extension StudioModel {
+    var displayTitle: String { template?.oled?.kind.title ?? "屏幕" }
+
+    func endPixelEditing() {
+        pixelLoadTask?.cancel()
+        pixelLoadTask = nil
+        pixelEditor = nil
+        oledPreview.matrixFrame = nil
+    }
+}
+
+@MainActor
+extension StudioModel {
+    var pixelSaveFailed: Bool {
+        guard let id = pixelEditor?.id else { return false }
+        return unsavedPixels[id] != nil && pixelSaveTasks[id] == nil
+    }
+
+    var pixelSaveStatus: String {
+        if pixelSaveFailed { return "本地保存失败，画板仍保留更改" }
+        if let id = pixelEditor?.id, pixelSaveTasks[id] != nil { return "正在保存画板…" }
+        return "已保存到本机"
+    }
+
+    func retryPixelSave() {
+        guard let editor = pixelEditor, pixelSaveFailed else { return }
+        schedulePixelSave(editor)
+    }
+
+    private func loadPixelAsset(_ asset: OledAssetSummary) {
+        guard let spec = template?.oled, spec.kind == .dotMatrix, asset.assetKind == .pixelMatrix else { return }
+        // Previewing the slot after a sync should keep this editing session.
+        if let editor = pixelEditor, editor.id == asset.id {
+            selectPixelFrame(editor.index)
+            return
+        }
+        endPixelEditing()
+        oledPreview.error = nil
+        oledPreview.playing = false
+        if let draft = unsavedPixels[asset.id] {
+            pixelEditor = draft
+            oledPreview.matrixFrame = draft.frame
+            return
+        }
+        let session = selection
+        pixelLoadTask = Task { [weak self, library] in
+            do {
+                let frames = try await library.frames(assetID: asset.id, revision: asset.contentRevision, spec: spec)
+                guard let self, !Task.isCancelled, selection == session, selectedOledAssetID == asset.id else { return }
+                guard let first = frames.first else { throw OledMediaError.invalidAsset }
+                pixelEditor = PixelEditor(id: asset.id, name: asset.name, width: spec.width,
+                                          height: spec.height, frames: frames)
+                oledPreview.matrixFrame = first
+            } catch {
+                if !Task.isCancelled { self?.oledPreview.error = "载入画板失败，请重新选择素材" }
+            }
+        }
+    }
+
+    func createPixelAsset() {
+        guard let spec = template?.oled, spec.kind == .dotMatrix, spec.width <= Int.max / spec.height / 4 else { return }
+        let blank = OledFrame(rgba: Self.blankPixels(width: spec.width, height: spec.height),
+                              delayMs: max(spec.minFrameMs, 100))
+        let editor = PixelEditor(id: UUID().uuidString, name: "新建点阵画", width: spec.width,
+                                 height: spec.height, frames: [blank])
+        endPixelEditing()
+        updatePixels(editor)
+    }
+
+    private static func blankPixels(width: Int, height: Int) -> [UInt8] {
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        for alpha in stride(from: 3, to: pixels.count, by: 4) { pixels[alpha] = .max }
+        return pixels
+    }
+
+    func selectPixelFrame(_ index: Int) {
+        guard let editor = pixelEditor, editor.frames.indices.contains(index) else { return }
+        oledPreview.playing = false
+        pixelEditor?.index = index
+        oledPreview.matrixFrame = editor.frames[index]
+    }
+
+    func playPixelFrames() async {
+        guard let spec = template?.oled, spec.kind == .dotMatrix else { return }
+        while oledPreview.playing, let editor = pixelEditor, editor.frames.count > 1 {
+            do { try await Task.sleep(for: .milliseconds(max(spec.minFrameMs, editor.frame.delayMs))) }
+            catch { return }
+            guard !Task.isCancelled, oledPreview.playing, editor.revision == pixelEditor?.revision else { return }
+            let next = (editor.index + 1) % editor.frames.count
+            pixelEditor?.index = next
+            oledPreview.matrixFrame = editor.frames[next]
+        }
+    }
+
+    func applyPixelTool(x: Int, y: Int, stroke: UUID? = nil) {
+        guard var editor = pixelEditor, let offset = editor.pixelOffset(x: x, y: y) else { return }
+        // Even a matching pixel or a non-mutating sample freezes playback.
+        oledPreview.playing = false
+        switch pixelTool {
+        case .brush, .eraser:
+            paintPixel(x: x, y: y, color: pixelTool == .eraser ? RGB(0, 0, 0) : pixelColor, stroke: stroke)
+        case .fill:
+            guard editor.fill(from: offset, color: pixelColor) else { return }
+            commitPixelEdit(editor)
+        case .picker:
+            let pixels = editor.frame.rgba
+            pixelColor = RGB(pixels[offset], pixels[offset + 1], pixels[offset + 2])
+            pixelTool = .brush
+        }
+    }
+
+    func paintPixel(x: Int, y: Int, color: RGB, stroke: UUID? = nil) {
+        guard var editor = pixelEditor, let offset = editor.pixelOffset(x: x, y: y) else { return }
+        var pixels = editor.frame.rgba
+        let rgba = [color.red, color.green, color.blue, UInt8.max]
+        guard !pixels[offset..<(offset + 4)].elementsEqual(rgba) else { return }
+        pixels.replaceSubrange(offset..<(offset + 4), with: rgba)
+        editor.replacePixels(pixels)
+        commitPixelEdit(editor, stroke: stroke)
+    }
+
+    func mirrorPixelFrame() {
+        guard var editor = pixelEditor else { return }
+        var pixels = editor.frame.rgba
+        for y in 0..<editor.height {
+            for x in 0..<(editor.width / 2) {
+                let left = (y * editor.width + x) * 4
+                let right = (y * editor.width + editor.width - 1 - x) * 4
+                for channel in 0..<4 { pixels.swapAt(left + channel, right + channel) }
+            }
+        }
+        guard pixels != editor.frame.rgba else { return }
+        editor.replacePixels(pixels)
+        commitPixelEdit(editor)
+    }
+
+    func clearPixelFrame() {
+        guard var editor = pixelEditor else { return }
+        let blank = Self.blankPixels(width: editor.width, height: editor.height)
+        guard editor.frame.rgba != blank else { return }
+        editor.replacePixels(blank)
+        commitPixelEdit(editor)
+    }
+
+    func addPixelFrame(duplicate: Bool = false) {
+        guard var editor = pixelEditor, let spec = template?.oled, editor.frames.count < spec.maxFrames else { return }
+        let next = duplicate ? editor.frame : OledFrame(rgba: Self.blankPixels(width: editor.width, height: editor.height),
+                                                        delayMs: editor.frame.delayMs)
+        editor.frames.insert(next, at: editor.index + 1)
+        editor.index += 1
+        commitPixelEdit(editor)
+    }
+
+    func duplicatePixelFrame() { addPixelFrame(duplicate: true) }
+
+    func movePixelFrame(to index: Int) {
+        guard var editor = pixelEditor, editor.frames.indices.contains(index), editor.index != index else { return }
+        let frame = editor.frames.remove(at: editor.index)
+        editor.frames.insert(frame, at: index)
+        editor.index = index
+        commitPixelEdit(editor)
+    }
+
+    func deletePixelFrame() {
+        guard var editor = pixelEditor, editor.frames.count > 1 else { return }
+        editor.frames.remove(at: editor.index)
+        editor.index = min(editor.index, editor.frames.count - 1)
+        commitPixelEdit(editor)
+    }
+
+    func setPixelDuration(_ ms: Int) {
+        guard var editor = pixelEditor, let spec = template?.oled, ms != editor.frame.delayMs,
+              (spec.minFrameMs...Int(UInt16.max)).contains(ms) else { return }
+        editor.frames[editor.index] = OledFrame(rgba: editor.frame.rgba, delayMs: ms)
+        commitPixelEdit(editor)
+    }
+
+    private func commitPixelEdit(_ value: PixelEditor, stroke: UUID? = nil) {
+        guard let before = pixelEditor else { return }
+        var editor = value
+        editor.record(before: before, stroke: stroke)
+        updatePixels(editor)
+    }
+
+    func undoPixelEdit() { restorePixelEdit(redo: false) }
+    func redoPixelEdit() { restorePixelEdit(redo: true) }
+
+    private func restorePixelEdit(redo: Bool) {
+        guard var editor = pixelEditor, editor.restore(redo: redo) else { return }
+        updatePixels(editor)
+    }
+
+    private func updatePixels(_ value: PixelEditor) {
+        var editor = value
+        if editor.isPreset {
+            editor.id = UUID().uuidString
+            editor.name += " 副本"
+            oledPreviewSlot = nil
+        }
+        editor.revision = UUID()
+        if !assets.contains(where: { $0.id == editor.id }) {
+            // Revision zero belongs only to a new, unsaved local draft.
+            assets.insert(.init(id: editor.id, name: editor.name, frameCount: editor.frames.count,
+                                durationMs: editor.frames.reduce(0) { $0 + $1.delayMs }, contentRevision: 0,
+                                width: editor.width, height: editor.height, assetKind: .pixelMatrix), at: 0)
+            oledPreviewSlot = nil
+        }
+        selectedOledAssetID = editor.id
+        pixelEditor = editor
+        oledPreview.playing = false
+        oledPreview.error = nil
+        oledPreview.matrixFrame = editor.frame
+        schedulePixelSave(editor)
+    }
+
+    private func schedulePixelSave(_ editor: PixelEditor) {
+        let id = editor.id
+        unsavedPixels[id] = editor
+        pixelSaveTasks[id]?.cancel()
+        pixelSaveTasks[id] = Task { [weak self, library] in
+            do {
+                try await Task.sleep(for: .milliseconds(120))
+                await self?.recipeSaveTasks[id]?.value
+                guard let self, !Task.isCancelled, let asset = assets.first(where: { $0.id == id }) else { return }
+                var saved = try await library.savePixelFrames(id: id, name: editor.name, width: editor.width,
+                                                             height: editor.height, frames: editor.frames, recipe: asset.recipe)
+                guard !Task.isCancelled, unsavedPixels[id]?.revision == editor.revision,
+                      let index = assets.firstIndex(where: { $0.id == id }) else { return }
+                if assets[index].recipeRevision > saved.recipeRevision {
+                    saved.recipe = assets[index].recipe
+                    saved.recipeRevision = assets[index].recipeRevision
+                }
+                assets[index] = saved
+                unsavedPixels[id] = nil
+                pixelSaveTasks[id] = nil
+            } catch {
+                guard let self, !Task.isCancelled, unsavedPixels[id]?.revision == editor.revision else { return }
+                pixelSaveTasks[id] = nil
+                message = "「\(editor.name)」未能保存，请在画板中重试"
+            }
+        }
+    }
+}

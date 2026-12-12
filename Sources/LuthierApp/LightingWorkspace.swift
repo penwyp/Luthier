@@ -8,7 +8,7 @@ struct LightingWorkspace: View {
         case onboard = "键盘灯效"
         case live = "动态光效"
         case frames = "自定义动画"
-        case oled = "OLED 屏幕"
+        case oled = "屏幕"
     }
 
     private enum Tool: String, CaseIterable {
@@ -65,7 +65,7 @@ struct LightingWorkspace: View {
 
     init(studio: StudioModel) {
         self.studio = studio
-        _page = State(initialValue: studio.effectDescriptors.isEmpty ? .live : .onboard)
+        _page = State(initialValue: studio.dynamicEffectDescriptors.isEmpty ? .live : .onboard)
     }
 
     private var undo: UndoManager { windowUndo ?? fallbackUndo }
@@ -107,7 +107,7 @@ struct LightingWorkspace: View {
                 KeyboardStage(studio: studio, template: template, canvas: canvas(template, now: timeline.date))
             }
         } workbench: {
-            if page == .oled, let spec = template.oled { OledTrimmer(studio: studio, spec: spec) }
+            if page == .oled, let spec = template.oled, spec.kind != .dotMatrix { OledTrimmer(studio: studio, spec: spec) }
             else if page == .frames { timeline }
         } inspector: {
             if page == .oled, let spec = template.oled {
@@ -118,22 +118,22 @@ struct LightingWorkspace: View {
         } inspectorFooter: {
             if page == .oled, template.oled != nil, studio.capability((any OledSlots).self) != nil {
                 OledSyncFooter(studio: studio)
-            } else if page == .onboard, let effect = studio.editingEffect {
+            } else if page == .onboard, let effect = studio.editingDynamicEffect {
                 onboardFooter(effect)
             }
         }
         .onChange(of: page) { _, value in
             if value == .live || value == .frames { macPage = value }
-            if value != .frames { canvasPlayback = false; renaming = false }
+            if value != .frames { finishStroke(); canvasPlayback = false; renaming = false }
         }
         .onChange(of: tool) { _, value in
             if value == .brush || value == .fill { previousTool = value }
         }
     }
 
-    private func onboardFooter(_ effect: LightingEffect) -> some View {
-        let draft = studio.draftEffect != nil
-        let status = draft || studio.boardEffect == nil ? "预览中 · 未应用" : studio.isBoardDirty ? "已应用 · 待保存" : "已保存"
+    private func onboardFooter(_ effect: DynamicEffectValue) -> some View {
+        let draft = studio.lightingDraft != nil
+        let status = draft || studio.boardDynamicEffect == nil ? "预览中 · 未应用" : studio.isBoardDirty ? "已应用 · 待保存" : "已保存"
         return HStack(spacing: 6) {
             Text(status).font(.caption).foregroundStyle(draft ? theme.accentText : theme.muted)
                 .lineLimit(1).minimumScaleFactor(0.85)
@@ -141,10 +141,10 @@ struct LightingWorkspace: View {
             if draft {
                 StudioChip(title: "放弃编辑", compact: true) {
                     studio.cancelEffectPreview()
-                    studio.draftEffect = nil
+                    studio.lightingDraft = nil
                 }
             }
-            ThemedPrimaryButton("应用到键盘", icon: "keyboard") { studio.setEffect(effect) }
+            ThemedPrimaryButton("应用到键盘", icon: "keyboard") { studio.setDynamicEffect(effect) }
                 .disabled(!studio.canWriteHardware)
         }
         .padding(12).background(theme.surface)
@@ -154,15 +154,15 @@ struct LightingWorkspace: View {
     private func toolbar(_ template: KeyboardTemplate) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 4) {
-                let pages: [Page] = (studio.effectDescriptors.isEmpty ? [] : [.onboard]) + [.live] + (template.oled == nil ? [] : [.oled])
+                let pages: [Page] = (studio.dynamicEffectDescriptors.isEmpty ? [] : [.onboard]) + [.live] + (template.oled == nil ? [] : [.oled])
                 SegmentedControlRow(options: pages, selection: Binding(
                     get: { page == .frames ? .live : page },
                     set: { page = $0 == .live ? macPage : $0 }
-                )) { $0 == .live ? "Mac 动画" : $0.rawValue }
+                )) { $0 == .live ? "Mac 动画" : $0 == .oled ? studio.displayTitle : $0.rawValue }
                 .frame(maxWidth: 340)
                 Spacer(minLength: 4)
-                if case let .playing(source) = studio.playback, let link = studio.device?.identity.link {
-                    Text("● \(studio.playbackName(source)) · \(LightingScheduler.frameRate(for: link)) FPS")
+                if case let .playing(source) = studio.playback, let rate = studio.directMaxFPS {
+                    Text("● \(studio.playbackName(source)) · \(rate) FPS")
                         .font(.caption.weight(.medium)).foregroundStyle(theme.accentText).lineLimit(1)
                     StudioChip(title: "停止", icon: "stop.fill", compact: true) { studio.stopLighting() }
                 } else {
@@ -205,22 +205,23 @@ struct LightingWorkspace: View {
         if case .failed = studio.playback { return "播放异常" }
         switch studio.hardwareActivity {
         case .directLighting:
-            if let link = studio.device?.identity.link {
-                return studio.demo ? "演示播放 · \(LightingScheduler.frameRate(for: link)) FPS 上限"
-                    : "\(LightingScheduler.frameRate(for: link)) FPS \(studio.connectionTitle)"
+            if let rate = studio.directMaxFPS {
+                return studio.demo ? "演示播放 · \(rate) FPS 上限" : "\(rate) FPS \(studio.connectionTitle)"
             }
-        case .restoringLighting: return "正在恢复键盘灯效…"
-        case .oledSyncing: return "OLED 正在同步"
-        case .oledSpectrum: return "OLED · 实时频谱"
-        case .oledInteraction: return "OLED · 双槽互动"
+        case .restoringLighting: return studio.lightingRestoreHint ?? "正在恢复键盘灯效…"
+        case .oledSyncing: return "\(studio.displayTitle) 正在同步"
+        case .oledSpectrum: return "\(studio.displayTitle) · 实时频谱"
+        case .oledInteraction: return "\(studio.displayTitle) · 双槽互动"
         case .idle: break
         }
-        if page == .onboard { return "键盘灯效" }
+        if page == .onboard {
+            return studio.editingDynamicEffect != nil && effect == nil ? "颜色预览 · 动画以键盘为准" : "键盘灯效"
+        }
         if page == .oled {
             if let index = studio.activeNativePreset, let spec = studio.template?.oled {
-                return "OLED · \(spec.presetDescriptor(at: index).title)"
+                return "\(studio.displayTitle) · \(spec.presetDescriptor(at: index).title)"
             }
-            return studio.activeOledSlot.map { "OLED · 槽位 \($0)" } ?? "OLED · 本机预览"
+            return studio.activeOledSlot.map { "\(studio.displayTitle) · 槽位 \($0)" } ?? "\(studio.displayTitle) · 本机预览"
         }
         return "画布预览"
     }
@@ -244,6 +245,8 @@ struct LightingWorkspace: View {
         } else if page == .onboard, let boardEffect = studio.editingEffect {
             colors = PerKeyShader.renderOnboard(boardEffect, time: now.timeIntervalSince(previewStart),
                                                 layout: template.layout, events: ripples)
+        } else if page == .onboard, let value = studio.editingDynamicEffect {
+            colors = value.colorPreview(layout: template.layout)
         } else if (page == .live || page == .frames), studio.playback == .playing(PlaybackSource(settings)), !studio.liveColors.isEmpty {
             colors = studio.liveColors
         } else if page == .live || page == .frames {
@@ -392,7 +395,7 @@ struct LightingWorkspace: View {
             HStack(spacing: 2) {
                 Text("帧 \(index + 1)")
                 Spacer(minLength: 0)
-                FrameDurationButton(frame: item, link: studio.device?.identity.link) { ms, all in
+                FrameDurationButton(frame: item, maxFPS: studio.directMaxFPS) { ms, all in
                     editClip { clip in
                         for i in clip.frames.indices where all || clip.frames[i].id == item.id {
                             clip.frames[i].holdMs = ms
@@ -535,7 +538,7 @@ struct LightingWorkspace: View {
 
     private func finishStroke() {
         defer { stroke = nil; sampled = false }
-        if let stroke, let clip, stroke != clip { registerUndo(stroke, replacing: clip) }
+        if let stroke, let clip, stroke.id == clip.id, stroke != clip { registerUndo(stroke, replacing: clip) }
     }
 
     private func shortcut(_ event: NSEvent) -> Bool {
@@ -596,7 +599,9 @@ struct LightingWorkspace: View {
             OnboardInspector(studio: studio)
         } else {
             InspectorSection("Mac 动画", icon: "sparkles") {
-                Text("由 Mac 实时播放，退出 App 后恢复键盘灯效").font(.system(size: 11)).foregroundStyle(theme.muted)
+                Text(studio.directMaxFPS == nil ? "当前设备仅支持画布预览" :
+                    "由 Mac 实时播放，" + (studio.lightingRestoreHint ?? "退出 App 后恢复键盘灯效"))
+                    .font(.system(size: 11)).foregroundStyle(theme.muted)
                 if page == .live {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())]) {
                         ForEach(PerKeyShaderMode.allCases.filter { $0 != .keyframeClip && $0 != .paint }, id: \.self) { mode in
@@ -628,7 +633,7 @@ struct LightingWorkspace: View {
                     }
                 }
                 PaletteGrid(color: primary)
-                if page == .live && template.capabilities.perKeyDirect && !studio.isDirect {
+                if page == .live && studio.capability((any PerKeyLighting).self) != nil && !studio.isDirect {
                     ThemedPrimaryButton("在键盘上播放", icon: "play.fill", fullWidth: true) {
                         studio.startLighting(liveSettings)
                     }
@@ -663,7 +668,7 @@ private struct LightingSyncBindings: ViewModifier {
             .onChange(of: studio.selection) { _, _ in
                 clipID = nil
                 frameID = nil
-                page = studio.effectDescriptors.isEmpty ? .live : .onboard
+                page = studio.dynamicEffectDescriptors.isEmpty ? .live : .onboard
             }
             .onChange(of: studio.openOledWorkspace, initial: true) { _, opened in
                 if opened {
@@ -710,7 +715,7 @@ private struct LightingSyncBindings: ViewModifier {
     }
 }
 
-private struct PaletteGrid: View {
+struct PaletteGrid: View {
     @Environment(\.studioTheme) private var theme
     @Binding var color: Color
     @State private var expanded = false
@@ -761,7 +766,7 @@ private struct EffectCard: View {
     let english: String
     let selected: Bool
     var reported = false
-    var preview: EffectKind?
+    var preview: [Color]?
     let action: () -> Void
 
     var body: some View {
@@ -775,7 +780,7 @@ private struct EffectCard: View {
                 Text(english).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(theme.muted)
                 if let preview {
                     Capsule()
-                        .fill(LinearGradient(colors: preview.swatches, startPoint: .leading, endPoint: .trailing))
+                        .fill(LinearGradient(colors: preview, startPoint: .leading, endPoint: .trailing))
                         .frame(height: 5).padding(.top, 2)
                         .accessibilityHidden(true)
                 }
@@ -817,49 +822,61 @@ private struct OnboardInspector: View {
     let studio: StudioModel
 
     var body: some View {
+        let catalog = studio.dynamicEffectDescriptors
+        let current = studio.reportedDynamicEffect
+        let editing = studio.editingDynamicEffect
         InspectorSection("键盘灯效", icon: "lightbulb") {
             Text("保存到键盘后，关闭 App 也能继续使用").font(.system(size: 11)).foregroundStyle(theme.muted)
-            if let reported = studio.reportedEffect, reported != studio.editingEffect?.kind {
-                Text("键盘当前 · \(reported.descriptor.chineseName) \(reported.descriptor.englishName)")
+            if let notice = studio.unrecognizedEffectNotice {
+                Text(notice).font(.caption).foregroundStyle(theme.emphasisText)
+            } else if let current, current.id != editing?.effectID {
+                Text("键盘当前 · \(current.title) \(current.englishName)")
                     .font(.caption).foregroundStyle(theme.accentText)
             }
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
-                ForEach(studio.effectDescriptors, id: \.kind) { item in
-                    EffectCard(title: item.chineseName, english: item.englishName,
-                               selected: studio.editingEffect?.kind == item.kind,
-                               reported: studio.reportedEffect == item.kind, preview: item.kind) {
-                        guard studio.editingEffect?.kind != item.kind else { return }
-                        studio.draftEffect = studio.boardEffect?.kind == item.kind ? studio.boardEffect : studio.newEffect(item.kind)
+                ForEach(catalog, id: \.id) { item in
+                    EffectCard(title: item.title, english: item.englishName,
+                               selected: editing?.effectID == item.id,
+                               reported: current?.id == item.id,
+                               preview: item.legacyKind?.swatches ?? [Color(rgb: studio.lightPrimary), Color(rgb: studio.lightSecondary)]) {
+                        guard editing?.effectID != item.id else { return }
+                        if let applied = studio.boardDynamicEffect, applied.effectID == item.id {
+                            studio.editDynamicEffect(applied)
+                        } else {
+                            studio.editDynamicEffect(studio.newDynamicEffect(item))
+                        }
                     }
                 }
             }
         } accessory: {
-            Text("\(studio.effectDescriptors.count) 种板载灯效")
+            Text("\(catalog.count) 种板载灯效")
                 .font(.caption.weight(.medium)).foregroundStyle(theme.accentText)
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(theme.accent.opacity(0.09), in: Capsule())
         }
-        if let effect = studio.editingEffect,
-           let descriptor = studio.effectDescriptors.first(where: { $0.kind == effect.kind }) {
-            InspectorSection(studio.draftEffect != nil ? "本次编辑" : studio.boardEffect == nil ? "示例参数" : "上次应用") {
-                EffectControls(effect: Binding(get: { studio.editingEffect ?? effect }, set: studio.editEffect),
-                               descriptor: descriptor, toggleBrightness: studio.toggleEditorBrightness)
+        if let editing, let descriptor = catalog.first(where: { $0.id == editing.effectID }) {
+            InspectorSection(studio.lightingDraft != nil ? "本次编辑" : studio.boardDynamicEffect == nil ? "示例参数" : "上次应用") {
+                EffectControls(effect: Binding(get: { studio.editingDynamicEffect ?? editing }, set: studio.editDynamicEffect),
+                               descriptor: LightingParameters(descriptor), toggleBrightness: studio.toggleEditorBrightness)
+                    .id(descriptor.id)
             }
         }
     }
 }
 
 private struct EffectControls: View {
-    @Binding var effect: LightingEffect
-    let descriptor: EffectDescriptor
+    @Binding var effect: DynamicEffectValue
+    let descriptor: LightingParameters
     let toggleBrightness: () -> Void
+
+    private var mode: EffectColorMode { effect.editorColorMode }
 
     private func color(_ value: Binding<RGB>) -> Binding<Color> {
         Binding(get: { Color(rgb: value.wrappedValue) }, set: { value.wrappedValue = $0.rgb })
     }
 
     var body: some View {
-        let hasPrimary = descriptor.hasSingleColor || (descriptor.supportsColorMode && effect.resolvedColorMode != .random)
+        let hasPrimary = descriptor.hasSingleColor || (descriptor.supportsColorMode && mode != .random)
         InspectorFormGrid {
             FormRow("亮度") {
                 HStack(spacing: 5) {
@@ -872,7 +889,9 @@ private struct EffectControls: View {
             }
             if descriptor.hasSpeed {
                 FormRow("速度") {
-                    SegmentedControlRow(options: EffectSpeed.allCases.map(Optional.some), selection: $effect.speedLevel) {
+                    SegmentedControlRow(options: EffectSpeed.allCases, selection: Binding(
+                        get: { effect.speedLevel ?? .normal }, set: { effect.speedLevel = $0 }
+                    )) {
                         $0 == .slow ? "慢速" : $0 == .fast ? "快速" : "标准"
                     }
                 }
@@ -880,46 +899,60 @@ private struct EffectControls: View {
             if descriptor.supportsColorMode {
                 FormRow("颜色模式") {
                     SegmentedControlRow(options: EffectColorMode.allCases, selection: Binding(
-                        get: { effect.resolvedColorMode }, set: { effect.colorMode = $0 }
+                        get: { mode }, set: { effect.colorMode = $0 }
                     )) { $0 == .single ? "单色" : $0 == .dual ? "双色" : "随机" }
                 }
             }
             if hasPrimary {
                 FormRow("主色") { ColorPicker("主色", selection: color($effect.color), supportsOpacity: false) }
-                if descriptor.supportsColorMode && effect.resolvedColorMode == .dual {
+                if descriptor.supportsColorMode && mode == .dual {
                     FormRow("辅色") { ColorPicker("辅色", selection: color($effect.secondaryColor), supportsOpacity: false) }
                 }
             }
             if descriptor.hasBackground {
                 FormRow("背景") { ColorPicker("背景", selection: color($effect.background), supportsOpacity: false) }
             }
-            if descriptor.hasDirection {
+            if !descriptor.directions.isEmpty {
                 FormRow("方向") {
-                    ThemedSelectMenu("方向", options: descriptor.directionOptions,
-                                     selection: $effect.direction, title: descriptor.directionTitle)
+                    ThemedSelectMenu("方向", options: descriptor.directions.map(\.code), selection: $effect.direction) { code in
+                        descriptor.directions.first { $0.code == code }?.label ?? "—"
+                    }
                 }
             }
-            if descriptor.hasWidth {
+            if !descriptor.widths.isEmpty {
                 FormRow("波宽") {
-                    SegmentedControlRow(options: descriptor.widthOptions, selection: $effect.gradientWidth, title: descriptor.widthTitle)
+                    SegmentedControlRow(options: descriptor.widths.map(\.code), selection: $effect.gradientWidth) { code in
+                        descriptor.widths.first { $0.code == code }?.label ?? "—"
+                    }
                 }
             }
-            if descriptor.hasGradient || descriptor.hasPalette {
+            ForEach(descriptor.sliders, id: \.id) { spec in
+                FormRow(spec.title) {
+                    DescriptorSlider(spec: spec, value: Binding(
+                        get: { effect.customValues[spec.id]?.numeric ?? spec.min },
+                        set: { effect.customValues[spec.id] = spec.effectValue($0) }
+                    ))
+                }
+            }
+            if !descriptor.supportsColorMode && (descriptor.maxStops > 0 || descriptor.paletteSize > 0) {
                 FormRow("随机配色") {
-                    Toggle("随机配色", isOn: Binding(get: { effect.resolvedColorMode == .random },
+                    Toggle("随机配色", isOn: Binding(get: { mode == .random },
                                                    set: { effect.colorMode = $0 ? .random : .single }))
                 }
             }
         }
         if hasPrimary { PaletteGrid(color: color($effect.color)) }
-        if effect.resolvedColorMode != .random {
-            if descriptor.hasGradient { gradientControls }
-            if descriptor.hasPalette { paletteControls }
+        if mode != .random {
+            if descriptor.maxStops > 0 { gradientControls }
+            if descriptor.paletteSize > 0 { paletteControls }
         }
     }
 
     private var paletteControls: some View {
-        let palette = Binding(get: { effect.resolvedPalette }, set: { effect.palette = $0 })
+        let palette = Binding(get: {
+            if effect.palette.count == descriptor.paletteSize { return effect.palette }
+            return (0..<descriptor.paletteSize).map { $0.isMultiple(of: 2) ? effect.color : effect.secondaryColor }
+        }, set: { effect.palette = $0 })
         return VStack {
             HStack(spacing: 4) {
                 ForEach(palette.wrappedValue.indices, id: \.self) { index in
@@ -929,7 +962,7 @@ private struct EffectControls: View {
                 }
             }
             HStack {
-                StudioChip(title: "反转", icon: "arrow.left.arrow.right") { effect.palette = Array(effect.resolvedPalette.reversed()) }
+                StudioChip(title: "反转", icon: "arrow.left.arrow.right") { effect.palette = Array(palette.wrappedValue.reversed()) }
                 StudioChip(title: "随机生成", icon: "shuffle") {
                     effect.palette = (0..<descriptor.paletteSize).map { _ in PALETTE_256.randomElement() ?? effect.color }
                 }
@@ -938,7 +971,11 @@ private struct EffectControls: View {
     }
 
     private var gradientControls: some View {
-        let stops = Binding(get: { effect.resolvedGradient }, set: { effect.gradient = $0 })
+        let stops = Binding(get: {
+            if !effect.gradient.isEmpty { return effect.gradient }
+            let defaults = [LightingStop(position: 0, color: effect.color), LightingStop(position: 100, color: effect.secondaryColor)]
+            return Array(defaults.prefix(descriptor.maxStops))
+        }, set: { effect.gradient = $0 })
         let values = stops.wrappedValue
         return VStack {
             LinearGradient(stops: values.map { .init(color: Color(rgb: $0.color), location: Double($0.position) / 100) },
@@ -949,7 +986,9 @@ private struct EffectControls: View {
                 HStack {
                     ColorPicker("色标", selection: color(stops[i].color), supportsOpacity: false)
                         .labelsHidden()
-                    ThemedStepper("位置", value: stops[i].position, in: UInt8(low)...UInt8(high)) { "\($0)%" }
+                    if low <= high {
+                        ThemedStepper("位置", value: stops[i].position, in: UInt8(low)...UInt8(high)) { "\($0)%" }
+                    }
                     Spacer()
                     ThemedSecondaryButton("移除", icon: "minus") { stops.wrappedValue.remove(at: i) }
                         .disabled(values.count <= 2)

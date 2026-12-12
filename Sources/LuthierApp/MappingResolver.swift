@@ -22,46 +22,129 @@ enum MappingApplyResult: Sendable, Equatable {
 }
 
 struct ResolvedMapping: Equatable, Sendable {
+    struct Output: Equatable, Sendable {
+        let key: KeyDescriptor?
+        let hidUsage: UInt16?
+        let systemKey: KeyDescriptor?
+        let input: KeyCombo?
+        let matchedRuleID: UUID?
+        let finalAction: MacAction?
+    }
+
     let physicalKeyID: String
     let firmwareAction: FirmwareAction
-    let firmwareKey: KeyDescriptor?
-    let systemKey: KeyDescriptor?
-    let input: KeyCombo?
-    let matchedRuleID: UUID?
-    let finalAction: MacAction?
+    let advancedTrigger: String?
+    // The first output drives the preview. Other stages can also be intercepted by L2.
+    let outputs: [Output]
 
-    var effectiveHIDUsage: UInt16? { firmwareKey?.hidUsage }
+    var primaryOutputKey: KeyDescriptor? { outputs.first?.key }
+    var hasAdvancedTrigger: Bool { advancedTrigger != nil }
+    var firmwareKey: KeyDescriptor? { primaryOutputKey }
+    var systemKey: KeyDescriptor? { outputs.first?.systemKey }
+    var input: KeyCombo? { outputs.first?.input }
+    var matchedRuleID: UUID? { outputs.first?.matchedRuleID }
+    var finalAction: MacAction? { outputs.first?.finalAction }
+    var effectiveHIDUsage: UInt16? { outputs.first?.hidUsage }
     var effectiveMacKeyCode: UInt16? { input?.keyCode }
+
+    var advancedConflict: String? {
+        guard let intercepted = outputs.first(where: { $0.finalAction != nil }) else { return nil }
+        return warning(for: intercepted)
+    }
+
+    fileprivate func warning(for output: Output) -> String? {
+        guard let advancedTrigger, let target = output.systemKey else { return nil }
+        return "Mac L2 规则会拦截 \(physicalKeyID) 的高级触发（\(advancedTrigger)）输出 \(target.label)"
+    }
 }
 
 struct MappingResolver: Sendable {
+    static let defaultLayers = [
+        FirmwareLayerDescriptor(id: "base", index: 0, name: "基础层"),
+        FirmwareLayerDescriptor(id: "fn", index: 1, name: "Fn", isFnSemantic: true),
+    ]
+
     let layout: KeyboardLayout
+    var layers = defaultLayers
     var firmware: [FirmwareMapping] = []
+    var macros: [MacroDefinition] = []
+    var socdPairs: [SOCDPair] = []
     var system: [HidutilMapping] = []
     var config = MacRemapConfig()
     var running = false
     var postingDenied = false
     var frontmostBundleID: String?
 
-    func resolve(_ key: KeyDescriptor, layer: KeyLayer = .base, modifiers: MacModifiers = []) -> ResolvedMapping {
-        var action = firmware.first { $0.keyID == key.id && $0.layer == layer }?.action ?? .restoreDefault
-        let output: KeyDescriptor?
-        switch action {
-        case .restoreDefault: output = key
-        case .disabled: output = nil
-        case let .key(code):
-            if layer == .base && key.fwCode == code {
-                action = .restoreDefault
-                output = key
-            } else { output = layout.keys.first { $0.fwCode == code } }
+    private func firmwareAction(for key: KeyDescriptor, layer: KeyLayer) -> FirmwareAction {
+        func binding(_ source: KeyLayer) -> FirmwareAction? {
+            if let mapping = firmware.first(where: { $0.keyID == key.id && $0.layer == source }) {
+                return mapping.action
+            }
+            if let pair = socdPairs.first(where: { $0.layer == source && ($0.keyA == key.id || $0.keyB == key.id) }) {
+                let partner = pair.keyA == key.id ? pair.keyB : pair.keyA
+                return .socd(.init(partnerKeyID: partner, resolution: pair.resolution))
+            }
+            return nil
         }
-        var downstream = output
-        if let usage = output?.hidUsage, let mapping = system.first(where: { $0.sourceUsage == usage }) {
+
+        // A missing binding retains the legacy default. Only explicit transparency starts a walk.
+        var source = layer
+        var action = binding(source) ?? .restoreDefault
+        while action == .transparent, source.index > 0 {
+            guard let parent = layers.lazy.map(\.index).filter({ $0 < source.index }).max() else { break }
+            source = .layer(parent)
+            action = binding(source) ?? .transparent
+        }
+        if action == .transparent || (source == .base && key.fwCode.map(FirmwareAction.key) == action) {
+            return .restoreDefault
+        }
+        return action
+    }
+
+    func resolve(_ key: KeyDescriptor, layer: KeyLayer = .base, modifiers: MacModifiers = []) -> ResolvedMapping {
+        let action = firmwareAction(for: key, layer: layer)
+        let fn = layers.first { $0.index == layer.index }?.isFnSemantic == true
+        // Keep any Fn bit reported by the caller (e.g. F1 diagnostics). Only a semantic Fn layer adds one.
+        let flags = modifiers.union(fn ? .function : [])
+        func output(_ key: KeyDescriptor?) -> ResolvedMapping.Output {
+            route(key, usage: key?.hidUsage, flags: flags)
+        }
+        func usages(_ values: [UInt16]) -> [ResolvedMapping.Output] {
+            var seen = Set<UInt16>()
+            return values.filter { $0 != 0 && seen.insert($0).inserted }.map { usage in
+                route(layout.keys.first { $0.hidUsage == usage }, usage: usage, flags: flags)
+            }
+        }
+
+        let trigger: String?
+        let outputs: [ResolvedMapping.Output]
+        switch action {
+        case .restoreDefault, .transparent: (trigger, outputs) = (nil, [output(key)])
+        case .disabled: (trigger, outputs) = (nil, [])
+        case let .key(code): (trigger, outputs) = (nil, [output(layout.keys.first { $0.fwCode == code })])
+        case let .modTap(tap, hold, _): (trigger, outputs) = ("MT", usages([tap, hold]))
+        case let .dks(dks): (trigger, outputs) = ("DKS", usages([dks.down1, dks.down2, dks.up1, dks.up2]))
+        case let .toggle(usage): (trigger, outputs) = ("TGL", usages([usage]))
+        case .socd: (trigger, outputs) = ("SOCD", [output(key)])
+        case .rapidSelect: (trigger, outputs) = ("RS", [output(key)])
+        case let .macro(id, name):
+            let macro = macros.first { $0.id == id }
+            let steps = macro?.steps ?? []
+            (trigger, outputs) = ("宏 \(macro?.name ?? name)", usages(steps.filter(\.isDown).map(\.usage)))
+        // Layer changes and consumer-page usages do not emit keyboard-page key codes.
+        case .layerSwitch: (trigger, outputs) = ("切层", [])
+        case .consumer: (trigger, outputs) = ("媒体键", [])
+        }
+        return .init(physicalKeyID: key.id, firmwareAction: action, advancedTrigger: trigger, outputs: outputs)
+    }
+
+    private func route(_ key: KeyDescriptor?, usage: UInt16?, flags: MacModifiers) -> ResolvedMapping.Output {
+        var downstream = key
+        if let usage, let mapping = system.first(where: { $0.sourceUsage == usage }) {
             downstream = layout.keys.first { $0.hidUsage == mapping.destinationUsage }
         }
-        let flags = modifiers.subtracting(MacKeyCode.modifier(forHIDUsage: downstream?.hidUsage))
-            .union(layer == .fn ? .function : [])
-        let input = downstream?.macKeyCode.map { KeyCombo(keyCode: $0, modifiers: flags) }
+        let modifiers = flags.subtracting(MacKeyCode.modifier(forHIDUsage: downstream?.hidUsage))
+        let input = downstream?.macKeyCode.map { KeyCombo(keyCode: $0, modifiers: modifiers) }
         var ruleID: UUID?
         var final: MacAction?
         if running, config.l2Enabled, let input {
@@ -73,7 +156,7 @@ struct MappingResolver: Sendable {
                 final = action
             }
         }
-        return .init(physicalKeyID: key.id, firmwareAction: action, firmwareKey: output, systemKey: downstream,
+        return .init(key: key, hidUsage: usage, systemKey: downstream,
                      input: input, matchedRuleID: ruleID, finalAction: final)
     }
 
@@ -90,19 +173,37 @@ struct MappingResolver: Sendable {
     func conflicts(for candidate: HostRemapRule) -> [RuleConflict] {
         var results = RuleConflictChecker.check(candidate: candidate, existing: config.customRules,
                                                  macFunctionRowEnabled: config.macFunctionRowEnabled)
-        let layer: KeyLayer = candidate.input.modifiers.contains(.function) ? .fn : .base
-        let sources = layout.keys.filter { resolve($0, layer: layer).effectiveMacKeyCode == candidate.input.keyCode }
-        if sources.count > 1 { results.append(.mergedInputs(sources.map(\.label))) }
+        var sources = Set<String>()
+        for layer in matchingLayers(for: candidate.input) {
+            for key in layout.keys {
+                let match = resolve(key, layer: layer, modifiers: candidate.input.modifiers)
+                guard let output = match.outputs.first(where: { $0.input == candidate.input }) else { continue }
+                sources.insert(key.id)
+                if candidate.enabled, let warning = match.warning(for: output),
+                   !results.contains(.advancedTriggerWarning(warning)) {
+                    results.append(.advancedTriggerWarning(warning))
+                }
+            }
+        }
+        if sources.count > 1 { results.append(.mergedInputs(layout.keys.filter { sources.contains($0.id) }.map(\.label))) }
         return results
+    }
+
+    func matchingLayers(for combo: KeyCombo) -> [KeyLayer] {
+        let fn = combo.modifiers.contains(.function)
+        return layers.filter { $0.isFnSemantic == fn }.map { .layer($0.index) }
     }
 
     func highlights(_ combo: KeyCombo) -> Set<String> {
         let fn = combo.modifiers.contains(.function)
+        let layers = matchingLayers(for: combo)
         return Set(layout.keys.filter { key in
-            let match = resolve(key, layer: fn ? .fn : .base)
-            let modifier = MacKeyCode.modifier(forHIDUsage: match.systemKey?.hidUsage)
-            return match.effectiveMacKeyCode == combo.keyCode || (!modifier.isEmpty && combo.modifiers.contains(modifier))
-                || (fn && key.fnReserved)
+            layers.contains { layer in
+                (fn && key.fnReserved) || resolve(key, layer: layer).outputs.contains { output in
+                    let modifier = MacKeyCode.modifier(forHIDUsage: output.systemKey?.hidUsage)
+                    return output.input?.keyCode == combo.keyCode || (!modifier.isEmpty && combo.modifiers.contains(modifier))
+                }
+            }
         }.map(\.id))
     }
 

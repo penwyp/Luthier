@@ -5,7 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum KeymapSelection: Equatable {
-    case none, key(String), rule(UUID), recording, knob
+    case none, key(String), rule(UUID), recording, knob(String)
 }
 
 struct KeymapWorkspace: View {
@@ -13,11 +13,6 @@ struct KeymapWorkspace: View {
         let title: String
         let source: KeyDescriptor
         let target: KeyDescriptor
-    }
-
-    private enum Layer: String, CaseIterable {
-        case base = "直接按"
-        case fn = "按住 Fn"
     }
 
     private enum Tier: String, CaseIterable {
@@ -82,7 +77,7 @@ struct KeymapWorkspace: View {
     @Environment(\.undoManager) private var undoManager
     let studio: StudioModel
     var openOLED: () -> Void = {}
-    @State private var layer = Layer.base
+    @State private var selectedLayer = KeyLayer.base
     @State private var tier: Tier?
     @State private var scopedOnly = false
     @State private var pendingQuick: [String] = []
@@ -97,21 +92,40 @@ struct KeymapWorkspace: View {
     private var selected: String? {
         if case let .key(id) = selection { return id }
         guard case .rule = selection, let input = draft.input, let layout = studio.template?.layout else { return nil }
-        let resolver = studio.resolver(layout)
-        let source: KeyLayer = input.modifiers.contains(.function) ? .fn : .base
-        return layout.keys.first { resolver.resolve($0, layer: source).effectiveMacKeyCode == input.keyCode }?.id
+        return sourceKey(for: input, in: studio.resolver(layout), layer: firmwareLayer)
+    }
+
+    private func sourceKey(for input: KeyCombo, in resolver: MappingResolver, layer: KeyLayer) -> String? {
+        resolver.layout.keys.first {
+            resolver.resolve($0, layer: layer, modifiers: input.modifiers).outputs.contains { $0.input == input }
+        }?.id
     }
 
     @State private var draft = Draft()
     @State private var pickingApp = false
     @State private var pickingLaunchTarget = false
     @State private var quickLaunchKey: String?
-    @State private var knobPosition: UInt8 = 1
+    @State private var knobPosition: UInt8 = 0
     @State private var knobAction: UInt16?
     @State private var customKnobAction = ""
 
     private static let forwardDeleteTarget = "mac.forwardDelete"
-    private var options: KnobOptions { studio.capability((any KnobControl).self)?.options ?? .init() }
+
+    private var selectedKnobID: String? {
+        if case let .knob(id) = selection { return id }
+        return nil
+    }
+
+    private var selectedKnob: KnobDescriptor? { studio.knobs.first { $0.id == selectedKnobID } }
+
+    private var options: KnobOptions {
+        guard let id = selectedKnobID, let control = studio.capability((any KnobControl).self) else { return .init() }
+        return control.options(for: id)
+    }
+
+    private var storedKnobAction: UInt16? {
+        selectedKnobID.flatMap { studio.knobAction(knobID: $0, position: knobPosition) }
+    }
 
     var body: some View {
         if let template = studio.template {
@@ -123,7 +137,7 @@ struct KeymapWorkspace: View {
             } workbench: {
                 comboWorkbench(layout)
             } inspector: {
-                if selection == .knob, template.capabilities.knob { knobInspector }
+                if let selectedKnob { knobInspector(selectedKnob) }
                 else {
                     SegmentedControlRow(options: Inspector.allCases, selection: Binding(
                         get: { inspector }, set: { value in
@@ -148,6 +162,7 @@ struct KeymapWorkspace: View {
                 cancelRecording()
                 pendingQuick = []
                 selection = .none
+                selectedLayer = .base
                 inspector = .key
                 draft = Draft()
             }
@@ -160,8 +175,9 @@ struct KeymapWorkspace: View {
             .onChange(of: studio.recording) {
                 if !studio.recording && selection == .recording { restoreSelection() }
             }
-            .onChange(of: knobPosition, initial: true) { loadKnobAction() }
-            .onChange(of: studio.boardProfileSettings) { loadKnobAction() }
+            .onChange(of: selectedKnobID) { loadKnobAction() }
+            .onChange(of: knobPosition) { loadKnobAction() }
+            .onChange(of: storedKnobAction) { loadKnobAction() }
             .onDisappear { cancelRecording(); studio.testingInput = false }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                 cancelRecording()
@@ -197,13 +213,15 @@ struct KeymapWorkspace: View {
 
     private func keyboardStage(_ template: KeyboardTemplate) -> some View {
         let layout = template.layout
-        let knob: (() -> Void)? = studio.capability((any KnobControl).self) == nil ? nil : { selectKnob() }
+        let knob: ((String) -> Void)?
+        if studio.knobs.isEmpty { knob = nil }
+        else { knob = { id in selectKnob(id) } }
         return KeyboardStage(studio: studio, template: template,
                               canvas: KeycapCanvas(layout: layout, mode: .keymapSelect, mappings: labels(layout),
                                                    selectedKey: selected, pressedKeys: studio.pressedKeys,
                                                    comboKeys: comboHighlights(layout), oledPreview: studio.oledPreview,
                                                    nativePreset: studio.previewNativePreset, slotLabel: studio.previewSlotLabel,
-                                                   knobSelected: selection == .knob,
+                                                   selectedKnobID: selectedKnobID,
                                                    onOLED: openOLED, onOLEDDoubleTap: { studio.cycleOledSlot(); openOLED() },
                                                    onKnob: knob, onKey: select))
     }
@@ -211,17 +229,16 @@ struct KeymapWorkspace: View {
     private func toolbar(_ layout: KeyboardLayout) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                SegmentedControlRow(options: Layer.allCases, selection: Binding(get: { layer }, set: { next in
-                    guard next != layer else { return }
-                    cancelRecording()
-                    selection = selected.map(KeymapSelection.key) ?? .none
-                    inspector = .key
-                    layer = next
-                    tier = nil
-                    pendingQuick = []
-                    draft = Draft()
-                })) { $0.rawValue }
-                .frame(width: 184)
+                let layers = studio.firmwareLayers.map { KeyLayer.layer($0.index) }
+                if layers.count > 4 {
+                    ThemedSelectMenu("键盘层", options: layers, selection: layerSelection, icon: "square.3.layers.3d",
+                                     title: layerTitle).frame(width: 184)
+                } else if layers.count > 1 {
+                    SegmentedControlRow(options: layers, selection: layerSelection, title: layerTitle)
+                        .frame(width: CGFloat(layers.count) * 92)
+                } else if let layer = layers.first {
+                    Text(layerTitle(layer)).font(.callout.weight(.medium))
+                }
                 Spacer(minLength: 0)
                 if !studio.pressedKeys.isEmpty {
                     Text(pressedSummary(layout)).font(.caption.monospaced()).lineLimit(1).foregroundStyle(theme.accentText)
@@ -261,16 +278,17 @@ struct KeymapWorkspace: View {
             Divider()
             setting("启用本机增强 (Luthier)", "支持启动 App、媒体键、组合键与指定 App 规则（作用于当前 Mac 的所有键盘）",
                     Binding(get: { studio.remapConfig.l2Enabled }, set: studio.setL2Enabled))
-            if layout.knob != nil, studio.capability((any KnobControl).self) != nil {
-                InspectorActionTile(title: "三向旋钮 ›", icon: "dial.medium", action: selectKnob)
+            ForEach(studio.knobs, id: \.id) { knob in
+                InspectorActionTile(title: knobTitle(knob), icon: "dial.medium") { selectKnob(knob.id) }
             }
         }
     }
 
-    private func selectKnob() {
+    private func selectKnob(_ id: String) {
         cancelRecording()
         pendingQuick = []
-        selection = .knob
+        selection = .knob(id)
+        knobPosition = 0
         draft = Draft()
     }
 
@@ -290,7 +308,7 @@ struct KeymapWorkspace: View {
                 let available = availableTiers(key, layout: layout, draft: draft)
                 let effective = effectiveTier(available)
                 let match = studio.resolver(layout).resolve(key, layer: firmwareLayer)
-                let rule = match.input.flatMap { candidate(input: $0, layout: layout) }
+                let rule = bindingInput(match).flatMap { candidate(input: $0, layout: layout) }
                 singleHero(key, match: match, layout: layout)
                 quickBindings(key, layout: layout)
                 if !pendingQuick.isEmpty {
@@ -355,8 +373,15 @@ struct KeymapWorkspace: View {
                     }
                 }
                 .disabled(!pendingQuick.isEmpty)
+                if let capability = studio.advancedKeyCapability, !capability.supportedModes.isEmpty,
+                   !key.fnReserved, key.fwCode != nil || key.matrix != nil {
+                    AdvancedBindingEditor(studio: studio, layout: layout, key: key, layer: firmwareLayer,
+                                          capability: capability, match: match)
+                        .id(key.id + "." + firmwareLayer.rawValue)
+                        .disabled(!pendingQuick.isEmpty)
+                }
                 ThemedSecondaryButton("整体设置", icon: "slider.horizontal.3") { selection = .none; draft = Draft() }
-                if let input = match.input {
+                if let input = bindingInput(match) {
                     ForEach(studio.remapConfig.customRules.filter {
                         $0.input == input && (!scopedOnly || $0.appScope != nil)
                     }) { rule in ruleItem(rule, layout: layout) }
@@ -375,7 +400,7 @@ struct KeymapWorkspace: View {
             ThemedSecondaryButton("移除绑定", icon: "minus.circle") {
                 if studio.removeRule(active, undoManager: undoManager) { select(key) }
             }
-        } else if hasSystem, let usage, layer == .base, tier == nil || effective == .hidutil {
+        } else if hasSystem, let usage, !isFnLayer, tier == nil || effective == .hidutil {
             ThemedSecondaryButton("恢复默认", icon: "arrow.counterclockwise") {
                 studio.setHidutil(source: usage, destination: nil)
             }
@@ -383,7 +408,7 @@ struct KeymapWorkspace: View {
             ThemedSecondaryButton("恢复默认", icon: "arrow.counterclockwise") {
                 studio.setMapping(key: key, layer: firmwareLayer, action: .restoreDefault)
             }
-            .disabled(match.firmwareAction == .restoreDefault)
+            .disabled(!studio.boardMappings.contains { $0.keyID == key.id && $0.layer == firmwareLayer })
         }
     }
 
@@ -399,7 +424,7 @@ struct KeymapWorkspace: View {
         if effective == .mac {
             if let rule { conflictNotes(rule) }
         } else if studio.hidutilTarget == nil && studio.device?.identity.link == .receiver {
-            Text("接收器连接不支持系统级改键").font(.caption).foregroundStyle(theme.muted)
+            Text("仅单设备专属接收器支持系统级改键").font(.caption).foregroundStyle(theme.muted)
         }
     }
 
@@ -408,6 +433,11 @@ struct KeymapWorkspace: View {
         return rules.first { $0.id == selectedRule }
             ?? rules.first { $0.id == match.matchedRuleID }
             ?? rules.first { $0.input == match.input && match.finalAction == nil && $0.appScope == nil }
+    }
+
+    // A rule opened from the workbench may target a later stage of a macro or DKS.
+    private func bindingInput(_ match: ResolvedMapping) -> KeyCombo? {
+        selectedRule == draft.id ? draft.input : match.input
     }
 
     private func singleHero(_ key: KeyDescriptor, match: ResolvedMapping, layout: KeyboardLayout) -> some View {
@@ -425,8 +455,8 @@ struct KeymapWorkspace: View {
             target = match.systemKey?.label ?? "未知输出"
             result = studio.demo ? .simulated : .appliedToSystem
         } else {
-            target = match.firmwareKey?.label ?? (match.firmwareAction == .disabled ? "禁用" : "未知输出")
-            context = layer.rawValue
+            target = match.advancedTrigger ?? match.firmwareKey?.label ?? (match.firmwareAction == .disabled ? "禁用" : "未知输出")
+            context = layerTitle(firmwareLayer)
             if let profile = studio.activeProfile { context += " · P\(profile)" }
             if match.firmwareAction == .restoreDefault {
                 context += " · 默认"
@@ -500,7 +530,31 @@ struct KeymapWorkspace: View {
         draft.scoped || draft.type == .media || draft.type == .openApp || draft.type == .shortcut || (draft.type == .key && !draft.output.isEmpty)
     }
 
-    private var firmwareLayer: KeyLayer { layer == .fn ? .fn : .base }
+    private var firmwareLayer: KeyLayer {
+        if studio.firmwareLayers.contains(where: { $0.index == selectedLayer.index }) { return selectedLayer }
+        return studio.firmwareLayers.first.map { .layer($0.index) } ?? .base
+    }
+
+    private var isFnLayer: Bool {
+        studio.firmwareLayers.first { $0.index == firmwareLayer.index }?.isFnSemantic == true
+    }
+
+    private func layerTitle(_ layer: KeyLayer) -> String {
+        studio.firmwareLayers.first { $0.index == layer.index }?.name ?? layer.rawValue
+    }
+
+    private var layerSelection: Binding<KeyLayer> {
+        Binding(get: { firmwareLayer }, set: { next in
+            guard next != firmwareLayer else { return }
+            cancelRecording()
+            selection = selected.map(KeymapSelection.key) ?? .none
+            inspector = .key
+            selectedLayer = next
+            tier = nil
+            pendingQuick = []
+            draft = Draft()
+        })
+    }
 
     private func effectiveTier(_ available: [Tier]) -> Tier? {
         tier.flatMap { available.contains($0) ? $0 : nil } ?? available.first
@@ -511,11 +565,13 @@ struct KeymapWorkspace: View {
         var result: [Tier] = []
         let destination = layout.keys.first { $0.id == draft.target }
         if !needsMac(draft) {
-            if !(layer == .fn && draft.type == .disabled), studio.capability((any FirmwareKeymap).self) != nil, key.fwCode != nil, !key.fnReserved,
+            if !(isFnLayer && draft.type == .disabled), studio.capability((any FirmwareKeymap).self) != nil,
+               !studio.firmwareLayers.isEmpty, key.fwCode != nil || key.matrix != nil, !key.fnReserved,
                draft.target == nil || draft.type == .disabled || destination?.fwCode != nil {
                 result.append(.firmware)
             }
-            if layer != .fn, draft.type == .key, studio.hidutilTarget != nil, studio.resolver(layout).resolve(key).effectiveHIDUsage != nil,
+            if !isFnLayer, draft.type == .key, studio.hidutilTarget != nil,
+               studio.resolver(layout).resolve(key, layer: firmwareLayer).effectiveHIDUsage != nil,
                draft.target == nil || destination?.hidUsage != nil {
                 result.append(.hidutil)
             }
@@ -610,7 +666,7 @@ struct KeymapWorkspace: View {
 
     private func applySingleBinding(_ key: KeyDescriptor, layout: KeyboardLayout, quick: Bool = false) {
         let effective = effectiveTier(availableTiers(key, layout: layout, draft: draft))
-        let input = studio.resolver(layout).resolve(key, layer: firmwareLayer).input
+        let input = bindingInput(studio.resolver(layout).resolve(key, layer: firmwareLayer))
         let rule = input.flatMap { candidate(input: $0, layout: layout) }
         guard canApply(tier: effective, layout: layout, rule: rule) else { return }
         if quick, effective == .mac || effective == .hidutil {
@@ -625,7 +681,7 @@ struct KeymapWorkspace: View {
 
     @ViewBuilder private func actionFields(_ layout: KeyboardLayout, currentTier: Tier?) -> some View {
         FormRow("目标动作") {
-            let actions = Destination.allCases.filter { inspector != .key || layer != .fn || $0 != .disabled }
+            let actions = Destination.allCases.filter { inspector != .key || !isFnLayer || $0 != .disabled }
             ThemedSelectMenu("目标动作", options: actions, selection: $draft.type) { $0.rawValue }
         }
         switch draft.type {
@@ -752,7 +808,8 @@ struct KeymapWorkspace: View {
                 studio.setMapping(key: key, layer: firmwareLayer, action: action)
             }
         case .hidutil:
-            if let source = studio.resolver(layout).resolve(key).effectiveHIDUsage, let target = destination?.hidUsage {
+            if let source = studio.resolver(layout).resolve(key, layer: firmwareLayer).effectiveHIDUsage,
+               let target = destination?.hidUsage {
                 studio.setHidutil(source: source, destination: target)
             }
         case nil:
@@ -784,6 +841,8 @@ struct KeymapWorkspace: View {
             return "该规则会同时影响物理键 " + labels.joined(separator: "、")
         case let .systemShortcutWarning(shortcut):
             return "与系统快捷键 \(shortcut) 重叠"
+        case let .advancedTriggerWarning(message):
+            return message
         }
     }
 
@@ -795,8 +854,8 @@ struct KeymapWorkspace: View {
                     StudioChip(title: "全部", selected: !scopedOnly, compact: true) { scopedOnly = false }
                     StudioChip(title: "仅限 App", selected: scopedOnly, compact: true) { scopedOnly = true }
                     Spacer()
-                    if selection != .none, layout.knob != nil, studio.capability((any KnobControl).self) != nil {
-                        StudioChip(title: knobSummary, icon: "dial.medium") { selectKnob() }
+                    if selection != .none, let knob = selectedKnob ?? studio.knobs.first {
+                        StudioChip(title: knobTitle(knob), icon: "dial.medium") { selectKnob(knob.id) }
                     }
                     StudioChip(title: "录制新组合键", icon: "plus", selected: studio.recording) {
                         startRecording(new: true)
@@ -937,7 +996,11 @@ struct KeymapWorkspace: View {
         cancelRecording()
         pendingQuick = []
         selection = .rule(rule.id)
-        layer = rule.input.modifiers.contains(.function) ? .fn : .base
+        let resolver = studio.resolver(layout)
+        let layers = resolver.matchingLayers(for: rule.input)
+        if !layers.contains(firmwareLayer) || sourceKey(for: rule.input, in: resolver, layer: firmwareLayer) == nil {
+            selectedLayer = layers.first { sourceKey(for: rule.input, in: resolver, layer: $0) != nil } ?? layers.first ?? .base
+        }
         tier = .mac
         inspector = rule.input.modifiers.isEmpty ? .key : .combos
         var edit = Draft(id: rule.id, enabled: rule.enabled, input: rule.input)
@@ -987,6 +1050,8 @@ struct KeymapWorkspace: View {
             } else if match.systemKey != match.firmwareKey {
                 let title = match.systemKey?.macLegend ?? match.systemKey?.label ?? "未知输出"
                 result[key.id] = .init(glyph: .text(title), origin: .mac, accessibilityText: title)
+            } else if let trigger = match.advancedTrigger {
+                result[key.id] = .init(glyph: .text(trigger), origin: .keyboard, accessibilityText: trigger)
             } else if match.firmwareKey != key && match.firmwareAction != .restoreDefault {
                 let title = match.firmwareAction == .disabled ? "禁用" : match.firmwareKey?.label ?? "未知动作"
                 result[key.id] = .init(glyph: .text(title), origin: .keyboard, accessibilityText: title)
@@ -1047,59 +1112,69 @@ struct KeymapWorkspace: View {
         }
     }
 
-    private var knobSummary: String {
-        if let mode = studio.status.knobMode, options.knobModes.indices.contains(Int(mode)) {
-            return "旋钮 · " + options.knobModes[Int(mode)]
-        }
-        return "三向旋钮"
+    private func knobTitle(_ knob: KnobDescriptor) -> String {
+        knob.name ?? (studio.knobs.count == 1 ? "旋钮" : "旋钮 · \(knob.id)")
     }
 
-    private var knobInspector: some View {
-        InspectorSection("三向旋钮", icon: "dial.medium") {
-            InspectorFormGrid {
-                ForEach(options.directions.indices, id: \.self) { direction in
-                    let saved = storedKnobAction(UInt8(direction))
-                    FormRow(options.directions[direction]) {
-                        Text(saved.flatMap { value in
-                            options.knobPresets.first { $0.code == value }?.title ?? String(format: "%04X", value)
-                        } ?? "设备默认")
-                    }
-                }
-                FormRow("方向") {
-                    SegmentedControlRow(options: options.directions.indices.map { UInt8($0) }, selection: $knobPosition) {
-                        options.directions[Int($0)]
-                    }
-                }
-                FormRow("旋钮动作") {
-                    let presets = options.knobPresets
-                    let actions = presets.map { Optional($0.code) } + [nil]
-                    ThemedSelectMenu("旋钮动作", options: actions, selection: $knobAction) { code in
-                        presets.first { $0.code == code }?.title ?? "自定义动作码"
-                    }
+    private func knobInspector(_ knob: KnobDescriptor) -> some View {
+        let options = options
+        let positions = options.directions.indices.compactMap { UInt8(exactly: $0) }
+        let modes = options.knobModes
+        return InspectorSection(knobTitle(knob), icon: "dial.medium") {
+            if studio.knobs.count > 1 {
+                ThemedSelectMenu("选择旋钮", options: studio.knobs.map(\.id),
+                                 selection: Binding(get: { knob.id }, set: selectKnob)) { id in
+                    studio.knobs.first { $0.id == id }.map(knobTitle) ?? id
                 }
             }
-            if knobAction == nil {
-                ThemedCollapsibleSection("高级 · 自定义动作码") {
-                    TextField("十六进制动作码", text: $customKnobAction).textFieldStyle(ThemedTextFieldStyle())
-                }
-            }
-            let action = knobAction ?? Self.parseKnobAction(customKnobAction)
-            ThemedPrimaryButton("应用旋钮动作", icon: "checkmark", fullWidth: true) {
-                if let action { studio.setKnobAction(position: knobPosition, action: action) }
-            }
-            .disabled(action == nil)
-            Divider()
-            InspectorFormGrid {
-                FormRow("旋钮模式") {
-                    let modes = options.knobModes
-                    ThemedSelectMenu("旋钮模式", options: modes.indices.map { UInt8($0) }, selection: Binding(
-                        get: { studio.status.knobMode ?? 0 }, set: studio.setKnobMode
-                    )) {
-                        modes.indices.contains(Int($0)) ? modes[Int($0)] : "未识别"
+            if !positions.isEmpty {
+                InspectorFormGrid {
+                    ForEach(positions, id: \.self) { direction in
+                        let saved = studio.knobAction(knobID: knob.id, position: direction)
+                        FormRow(options.directions[Int(direction)]) {
+                            Text(saved.map { value in
+                                options.knobPresets.first { $0.code == value }?.title ?? String(format: "%04X", value)
+                            } ?? "设备默认")
+                        }
+                    }
+                    FormRow("方向") {
+                        SegmentedControlRow(options: positions, selection: $knobPosition) {
+                            options.directions[Int($0)]
+                        }
+                    }
+                    FormRow("旋钮动作") {
+                        let presets = options.knobPresets
+                        let actions = presets.map { Optional($0.code) } + [nil]
+                        ThemedSelectMenu("旋钮动作", options: actions, selection: $knobAction) { code in
+                            presets.first { $0.code == code }?.title ?? "自定义动作码"
+                        }
                     }
                 }
+                if knobAction == nil {
+                    ThemedCollapsibleSection("高级 · 自定义动作码") {
+                        TextField("十六进制动作码", text: $customKnobAction).textFieldStyle(ThemedTextFieldStyle())
+                    }
+                }
+                let action = knobAction ?? Self.parseKnobAction(customKnobAction)
+                ThemedPrimaryButton("应用旋钮动作", icon: "checkmark", fullWidth: true) {
+                    if let action { studio.setKnobAction(knobID: knob.id, position: knobPosition, action: action) }
+                }
+                .disabled(action == nil || !studio.canWriteHardware)
             }
-            .disabled(!studio.canWriteHardware)
+            if !modes.isEmpty {
+                Divider()
+                InspectorFormGrid {
+                    FormRow("旋钮模式") {
+                        ThemedSelectMenu("旋钮模式", options: modes.indices.compactMap { UInt8(exactly: $0) }, selection: Binding(
+                            get: { studio.knobMode(knobID: knob.id) ?? 0 },
+                            set: { studio.setKnobMode(knobID: knob.id, mode: $0) }
+                        )) {
+                            modes.indices.contains(Int($0)) ? modes[Int($0)] : "未识别"
+                        }
+                    }
+                }
+                .disabled(!studio.canWriteHardware)
+            }
         } accessory: {
             ThemedSecondaryButton("返回键位", icon: "chevron.left") {
                 selection = .none
@@ -1108,14 +1183,12 @@ struct KeymapWorkspace: View {
         }
     }
 
-    private func storedKnobAction(_ position: UInt8) -> UInt16? {
-        let settings = studio.boardProfileSettings
-        guard let low = settings["knobBinding.\(position).low"], let high = settings["knobBinding.\(position).high"] else { return nil }
-        return (UInt16(high) << 8) | UInt16(low)
-    }
-
     private func loadKnobAction() {
-        let code = storedKnobAction(knobPosition) ?? options.knobPresets[0].code
+        guard let code = storedKnobAction ?? options.knobPresets.first?.code else {
+            knobAction = nil
+            customKnobAction = ""
+            return
+        }
         knobAction = options.knobPresets.contains { $0.code == code } ? code : nil
         customKnobAction = String(format: "%04X", code)
     }
@@ -1168,4 +1241,236 @@ struct KeymapWorkspace: View {
         }
     }
 
+}
+
+private struct AdvancedBindingEditor: View {
+    let studio: StudioModel
+    let layout: KeyboardLayout
+    let key: KeyDescriptor
+    let layer: KeyLayer
+    let capability: AdvancedKeyCapability
+    let match: ResolvedMapping
+
+    @State private var mode = AdvancedKeyMode.modTap
+    @State private var stages = DKSConfig(down1: 0, down2: 0, up1: 0, up2: 0)
+    @State private var term: UInt16 = 200
+    @State private var partner = ""
+    @State private var resolution = SOCDResolution.neutral
+    @State private var macro = MacroDefinition(id: UUID().uuidString, name: "", steps: [])
+    @State private var step = MacroStep(usage: 0, isDown: true, delayMs: 0)
+
+    private var pair: SOCDPair? {
+        studio.boardSOCDPairs.first { $0.layer == layer && ($0.keyA == key.id || $0.keyB == key.id) }
+    }
+
+    private var binding: FirmwareAction? {
+        studio.boardMappings.first { $0.keyID == key.id && $0.layer == layer }?.action
+    }
+
+    private var savedMacro: MacroDefinition? { studio.boardMacros.first { $0.id == macro.id } }
+
+    private var action: FirmwareAction? {
+        switch mode {
+        case .modTap:
+            guard stages.down1 != 0, stages.down2 != 0, term > 0 else { return nil }
+            return .modTap(tapUsage: stages.down1, holdUsage: stages.down2, termMs: term)
+        case .rapidSelect:
+            return partner.isEmpty ? nil : .rapidSelect(partnerKeyID: partner)
+        case .dks:
+            let outputs = [stages.down1, stages.down2, stages.up1, stages.up2]
+            return outputs.allSatisfy { $0 == 0 } ? nil : .dks(stages)
+        case .toggle:
+            return stages.down1 == 0 ? nil : .toggle(usage: stages.down1)
+        case .socd:
+            return partner.isEmpty ? nil : .socd(.init(partnerKeyID: partner, resolution: resolution))
+        case .macro:
+            return savedMacro == macro ? .macro(id: macro.id, name: macro.name) : nil
+        }
+    }
+
+    var body: some View {
+        ThemedCollapsibleSection("高级键", icon: "keyboard", status: match.advancedTrigger, active: match.hasAdvancedTrigger) {
+            InspectorFormGrid {
+                FormRow("触发方式") {
+                    ThemedSelectMenu("触发方式", options: capability.supportedModes, selection: $mode, title: modeTitle)
+                        .disabled(pair != nil)
+                }
+                switch mode {
+                case .modTap:
+                    usageRow("点按", $stages.down1)
+                    usageRow("长按", $stages.down2)
+                    FormRow("长按阈值") {
+                        HStack { TextField("毫秒", value: $term, format: .number); Text("毫秒") }
+                    }
+                case .toggle:
+                    usageRow("切换按键", $stages.down1)
+                case .dks:
+                    usageRow("按下 1", $stages.down1)
+                    usageRow("按下 2", $stages.down2)
+                    usageRow("松开 1", $stages.up1)
+                    usageRow("松开 2", $stages.up2)
+                case .rapidSelect, .socd:
+                    partnerFields
+                case .macro:
+                    macroFields
+                }
+            }
+            if mode == .macro { macroActions }
+            if let warning = match.advancedConflict {
+                Text(warning).font(.caption).foregroundStyle(.orange)
+            }
+            HStack {
+                ThemedPrimaryButton("应用高级键", icon: "checkmark", fullWidth: true, action: apply)
+                    .disabled(action == nil || !studio.canWriteHardware)
+                if let pair {
+                    ThemedSecondaryButton("移除键对") { studio.removeSOCDPair(pair.id) }
+                        .disabled(!studio.canWriteHardware)
+                } else if binding != nil && match.hasAdvancedTrigger {
+                    ThemedSecondaryButton("解除绑定") {
+                        studio.setMapping(key: key, layer: layer, action: .restoreDefault)
+                    }
+                    .disabled(!studio.canWriteHardware)
+                }
+            }
+        }
+        .onChange(of: match.firmwareAction, initial: true) { loadBinding() }
+        .onChange(of: studio.boardMacros) { previous, _ in
+            if let savedMacro { macro = savedMacro }
+            else if previous.contains(where: { $0.id == macro.id }) { selectMacro(nil) }
+        }
+    }
+
+    private func usageRow(_ title: String, _ selection: Binding<UInt16>) -> some View {
+        let usages = layout.keys.compactMap(\.hidUsage)
+        var seen: Set<UInt16> = []
+        let choices = ([0] + usages).filter { seen.insert($0).inserted }
+        return FormRow(title) {
+            ThemedSelectMenu(title, options: choices, selection: selection, title: usageTitle)
+        }
+    }
+
+    private func usageTitle(_ usage: UInt16) -> String {
+        guard usage != 0 else { return "未设置" }
+        return layout.keys.first { $0.hidUsage == usage }?.label ?? "其他按键"
+    }
+
+    @ViewBuilder private var partnerFields: some View {
+        FormRow("配对按键") {
+            let keys = layout.keys.filter { $0.id != key.id && !$0.fnReserved && ($0.fwCode != nil || $0.matrix != nil) }
+            ThemedSelectMenu("配对按键", options: keys.map(\.id), selection: $partner) { id in
+                keys.first { $0.id == id }?.label ?? "选择按键"
+            }
+        }
+        if mode == .socd {
+            FormRow("同时按下") {
+                let choices: [SOCDResolution] = [.neutral, .firstInputPriority, .lastInputPriority]
+                ThemedSelectMenu("同时按下", options: choices, selection: $resolution) {
+                    switch $0 {
+                    case .neutral: "两键都不触发"
+                    case .firstInputPriority: "先按优先"
+                    case .lastInputPriority: "后按优先"
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var macroFields: some View {
+        FormRow("选择宏") {
+            let ids = studio.boardMacros.map { Optional($0.id) } + [nil]
+            ThemedSelectMenu("选择宏", options: ids, selection: Binding(get: { savedMacro?.id }, set: selectMacro)) { id in
+                studio.boardMacros.first { $0.id == id }?.name ?? "新建宏"
+            }
+        }
+        FormRow("名称") { TextField("宏名称", text: $macro.name) }
+        usageRow("步骤按键", $step.usage)
+        FormRow("按键动作") {
+            SegmentedControlRow(options: [true, false], selection: $step.isDown) { $0 ? "按下" : "松开" }
+        }
+        FormRow("延迟") {
+            HStack { TextField("毫秒", value: $step.delayMs, format: .number); Text("毫秒") }
+        }
+    }
+
+    @ViewBuilder private var macroActions: some View {
+        ForEach(Array(macro.steps.enumerated()), id: \.offset) { index, value in
+            HStack {
+                Text("\(index + 1) · \(usageTitle(value.usage)) \(value.isDown ? "按下" : "松开") · \(value.delayMs) 毫秒")
+                    .font(.caption)
+                Spacer()
+                ThemedSecondaryButton("移除步骤", icon: "minus") {
+                    if macro.steps.indices.contains(index) { macro.steps.remove(at: index) }
+                }
+                .labelStyle(.iconOnly)
+            }
+        }
+        HStack {
+            ThemedSecondaryButton("添加步骤", icon: "plus") {
+                macro.steps.append(step)
+                step.isDown.toggle()
+            }
+            .disabled(step.usage == 0 || macro.steps.count >= (capability.maxMacroSteps ?? .max))
+            ThemedSecondaryButton("保存宏") { studio.saveMacro(macro) }
+                .disabled(!studio.canWriteHardware || savedMacro == macro || macro.steps.isEmpty ||
+                          macro.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                          (savedMacro == nil && studio.boardMacros.count >= (capability.maxMacros ?? .max)))
+            if savedMacro != nil {
+                ThemedSecondaryButton("删除宏", icon: "trash") { studio.removeMacro(macro.id) }
+                    .disabled(!studio.canWriteHardware)
+            }
+        }
+        if savedMacro != macro { Text("先保存宏，再绑定到当前按键。").font(.caption) }
+    }
+
+    private func selectMacro(_ id: String?) {
+        macro = studio.boardMacros.first { $0.id == id } ?? .init(id: UUID().uuidString, name: "", steps: [])
+    }
+
+    private func apply() {
+        guard let action else { return }
+        if mode != .socd {
+            studio.setMapping(key: key, layer: layer, action: action)
+            return
+        }
+        if case .socd = binding {
+            studio.setMapping(key: key, layer: layer, action: action)
+            return
+        }
+        guard binding == nil, !studio.boardMappings.contains(where: { $0.keyID == partner && $0.layer == layer }) else {
+            studio.reportMapping(.failed("请先解除这两个按键在当前层的绑定"))
+            return
+        }
+        studio.saveSOCDPair(.init(id: pair?.id ?? UUID().uuidString, keyA: key.id, keyB: partner,
+                                  resolution: resolution, layer: layer))
+    }
+
+    private func loadBinding() {
+        mode = capability.supportedModes.first ?? .modTap
+        stages = .init(down1: key.hidUsage ?? 0, down2: 0, up1: 0, up2: 0)
+        partner = ""
+        switch match.firmwareAction {
+        case let .modTap(tap, hold, milliseconds):
+            mode = .modTap
+            stages.down1 = tap
+            stages.down2 = hold
+            term = milliseconds
+        case let .dks(config): mode = .dks; stages = config
+        case let .toggle(usage): mode = .toggle; stages.down1 = usage
+        case let .rapidSelect(id): mode = .rapidSelect; partner = id
+        case let .socd(config): mode = .socd; partner = config.partnerKeyID; resolution = config.resolution
+        case let .macro(id, _): mode = .macro; selectMacro(id)
+        default: break
+        }
+    }
+
+    private func modeTitle(_ mode: AdvancedKeyMode) -> String {
+        switch mode {
+        case .modTap: "点按与长按 · MT"
+        case .rapidSelect: "快速选择 · RS"
+        case .dks: "分段触发 · DKS"
+        case .toggle: "切换按键 · TGL"
+        case .socd: "冲突键对 · SOCD"
+        case .macro: "宏"
+        }
+    }
 }

@@ -20,7 +20,7 @@ enum RogWirePolicy {
           0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x61] as [UInt8]).map { ([0x51, $0], "magnetic switch configuration") }
 
     static func make(template: KeyboardTemplate) -> FramePolicy {
-        let leds = Set(template.layout.keys.compactMap(\.ledId))
+        let leds = Set(template.layout.keys.flatMap(\.resolvedLedIds))
         return FramePolicy(denyReason: { _, frame in
             if let blocked = blocked.first(where: { frame.starts(with: $0.prefix) }) {
                 return blocked.reason
@@ -30,6 +30,7 @@ enum RogWirePolicy {
             }
             return nil
         }, allowRejection: { endpoint, frame in
+            guard endpoint.reportType == .output else { return "ROG writes require output reports" }
             guard frame.count >= 2, frame.count <= endpoint.payloadSize else { return "invalid payload size" }
             if endpoint.role == .receiver {
                 return (frame[0] == 0xa0 || frame[0] == 0xa1) &&
@@ -63,7 +64,7 @@ enum RogWirePolicy {
                     return "invalid direct-lighting length"
                 }
                 let ids = (0..<Int(frame[2])).map { frame[4 + $0 * 4] }
-                allowed = Set(ids).count == ids.count && ids.allSatisfy { leds.contains($0) }
+                allowed = Set(ids).count == ids.count && ids.allSatisfy { leds.contains(UInt16($0)) }
             case 0x50: allowed = sub == 0x55 && frame.dropFirst(2).allSatisfy { $0 == 0 }
             case 0x51:
                 switch sub {
@@ -162,9 +163,9 @@ enum RogWirePolicy {
     }
 
     static func supports(_ rule: DeviceMatchRule) -> Bool {
-        guard rule.vid == 0x0b05 else { return false }
+        guard rule.vid == 0x0b05, rule.resolvedReceiverTopology != .dedicatedSingleDevice else { return false }
         return rule.endpoints.allSatisfy { endpoint in
-            guard endpoint.usage == 1 else { return false }
+            guard endpoint.usage == 1, endpoint.reportType == .output || (endpoint.role == .events && endpoint.reportType == .input) else { return false }
             switch endpoint.role {
             case .command:
                 return endpoint.reportSize == 64 && (rule.link == .receiver

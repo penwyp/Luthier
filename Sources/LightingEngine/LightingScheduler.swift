@@ -33,6 +33,7 @@ public actor LightingScheduler {
     private var clipStart = 0.0
     private var events: [KeyRipple] = []
     private var lease: DirectLightingLease?
+    private var restoreDelay: Duration = .zero
     private var pump: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
     private var status: (@Sendable (Status) -> Void)?
@@ -62,7 +63,7 @@ public actor LightingScheduler {
         settings?.brightness = brightness
     }
 
-    public static func frameRate(for link: DeviceLink) -> Int { link == .wired ? 60 : 15 }
+    public static func frameRate(for link: DeviceLink) -> Int { DirectLightingProfile().maxFPS(for: link) }
 
     public func ripple(keyID: String) {
         guard let key = activeLayout?.keys.first(where: { $0.id == keyID }) else { return }
@@ -102,6 +103,8 @@ public actor LightingScheduler {
         try Task.checkCancellation()
         let acquired = try await Task { try await lighting.acquireDirectLighting() }.value
         lease = acquired
+        let profile = lighting.directLightingProfile
+        restoreDelay = profile.restoreDelay
         update(settings)
         status = onStatus
         if Task.isCancelled {
@@ -110,8 +113,8 @@ public actor LightingScheduler {
         }
         let layout = device.template.layout
         activeLayout = layout
-        let ledIDs = Set(layout.keys.filter { $0.ledId != nil }.map(\.id))
-        let limit = Self.frameRate(for: device.identity.link)
+        let ledIDs = Set(layout.keys.filter { !$0.resolvedLedIds.isEmpty }.map(\.id))
+        let limit = profile.maxFPS(for: device.identity.link)
         let rate = min(limit, max(1, fps ?? limit))
         let interval = Duration.seconds(1.0 / Double(rate))
         let id = UUID()
@@ -179,14 +182,14 @@ public actor LightingScheduler {
         eventTask?.cancel()
         let eventTask = self.eventTask
         self.eventTask = nil
-        let restoreBy = ContinuousClock.now + .seconds(4)
+        let restoreBy = restoreDelay > .zero ? ContinuousClock.now + restoreDelay : nil
         status?(.restoring)
         await pump?.value
         await eventTask?.value
         pump = nil
         do {
             try await lease.release()
-            try await Task.sleep(until: restoreBy, clock: .continuous)
+            if let restoreBy { try await Task.sleep(until: restoreBy, clock: .continuous) }
             self.lease = nil
             activeLayout = nil
             settings = nil

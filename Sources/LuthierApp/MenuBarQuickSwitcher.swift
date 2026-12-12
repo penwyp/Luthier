@@ -17,12 +17,12 @@ struct MenuBarQuickSwitcher: View {
                 BatteryLabel(battery: studio.status.battery)
             }
             ProfilePills(studio: studio)
-            if !studio.effectDescriptors.isEmpty { effectMenu }
-            if studio.isDirect || !studio.effectDescriptors.isEmpty { backlight }
+            if !studio.dynamicEffectDescriptors.isEmpty { effectMenu }
+            if studio.isDirect || !studio.dynamicEffectDescriptors.isEmpty { backlight }
             if let oled = studio.template?.oled, studio.capability((any OledSlots).self) != nil {
                 Divider()
                 HStack {
-                    Text("OLED").font(.caption.weight(.semibold))
+                    Text(studio.displayTitle).font(.caption.weight(.semibold))
                     ForEach(oled.slots, id: \.id) { slot in
                         StudioChip(title: "槽位 \(slot.id)", selected: studio.activeOledSlot == slot.id) {
                             studio.showSlot(slot.id)
@@ -72,16 +72,17 @@ struct MenuBarQuickSwitcher: View {
     }
 
     @ViewBuilder private var effectMenu: some View {
+        let catalog = studio.dynamicEffectDescriptors
         HStack(spacing: 10) {
             Text("键盘灯效").font(.caption.weight(.semibold))
             Spacer(minLength: 0)
-            ThemedSelectMenu("键盘灯效", options: studio.effectDescriptors.map { Optional($0.kind) },
-                             selection: Binding(get: { studio.reportedEffect }, set: { kind in
-                guard let kind else { return }
-                studio.setEffect(studio.quickEffect(kind))
-            }), icon: "lightbulb", compact: true) { kind in
-                guard let descriptor = kind?.descriptor else { return "选择灯效" }
-                return "\(descriptor.chineseName) · \(descriptor.englishName)"
+            ThemedSelectMenu("键盘灯效", options: catalog.map { Optional($0.id) },
+                             selection: Binding(get: { studio.reportedDynamicEffect?.id }, set: { id in
+                guard let descriptor = catalog.first(where: { $0.id == id }) else { return }
+                studio.setDynamicEffect(studio.quickDynamicEffect(descriptor))
+            }), icon: "lightbulb", compact: true) { id in
+                guard let descriptor = catalog.first(where: { $0.id == id }) else { return "选择灯效" }
+                return "\(descriptor.title) · \(descriptor.englishName)"
             }
             .disabled(!studio.canWriteHardware)
         }
@@ -102,7 +103,7 @@ struct MenuBarQuickSwitcher: View {
             }
             .disabled(studio.directState != .running)
         } else if !studio.canAdjustBacklight {
-            Text("切换灯效后可调节亮度和颜色").font(.caption).foregroundStyle(studio.theme.muted)
+            Text(studio.unrecognizedEffectNotice ?? "切换灯效后可调节亮度和颜色").font(.caption).foregroundStyle(studio.theme.muted)
         } else {
             onboardBacklight
         }
@@ -110,7 +111,7 @@ struct MenuBarQuickSwitcher: View {
 
     private var onboardBacklight: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Toggle("RGB 背光", isOn: Binding(get: { studio.boardEffect?.brightness != 0 }, set: {
+            Toggle("RGB 背光", isOn: Binding(get: { studio.boardDynamicEffect?.brightness != 0 }, set: {
                 studio.setBacklight(enabled: $0, brightness: UInt8(max(1, brightness)))
             }))
             HStack(spacing: 7) {
@@ -121,20 +122,22 @@ struct MenuBarQuickSwitcher: View {
                 }
                 Text("\(Int(brightness))%").font(.caption.monospacedDigit())
             }
-            HStack(spacing: 9) {
-                ForEach(Array([RGB(255, 232, 208), RGB(68, 206, 224), RGB(120, 112, 255), RGB(255, 80, 117)].enumerated()),
-                        id: \.offset) { swatch in
-                    Button { studio.setBacklight(enabled: true, brightness: UInt8(brightness), color: swatch.element) } label: {
-                        Circle().fill(Color(rgb: swatch.element)).frame(width: 17, height: 17)
-                            .overlay { Circle().strokeBorder(.primary.opacity(0.17)) }
+            if studio.staticEffectDescriptor != nil {
+                HStack(spacing: 9) {
+                    ForEach(Array([RGB(255, 232, 208), RGB(68, 206, 224), RGB(120, 112, 255), RGB(255, 80, 117)].enumerated()),
+                            id: \.offset) { swatch in
+                        Button { studio.setBacklight(enabled: true, brightness: UInt8(brightness), color: swatch.element) } label: {
+                            Circle().fill(Color(rgb: swatch.element)).frame(width: 17, height: 17)
+                                .overlay { Circle().strokeBorder(.primary.opacity(0.17)) }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("RGB \(swatch.element.red), \(swatch.element.green), \(swatch.element.blue)")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("RGB \(swatch.element.red), \(swatch.element.green), \(swatch.element.blue)")
                 }
             }
         }
-        .onChange(of: studio.boardEffect, initial: true) {
-            guard let value = studio.boardEffect?.brightness else { return }
+        .onChange(of: studio.boardDynamicEffect, initial: true) {
+            guard let value = studio.boardDynamicEffect?.brightness else { return }
             brightness = Double(value > 0 ? value : studio.restoreBrightness)
         }
     }

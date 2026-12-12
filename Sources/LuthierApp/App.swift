@@ -41,7 +41,8 @@ struct LuthierApplication: App {
 
 @MainActor
 final class StudioLifecycle: NSObject, NSApplicationDelegate {
-    let studio = StudioModel()
+    let studio = StudioModel(demoKeymapDirectory: TemplateRegistry.applicationSupport
+        .appendingPathComponent("DemoKeymaps", isDirectory: true))
     private var signals: [any DispatchSourceSignal] = []
     private var terminating = false
 
@@ -113,6 +114,7 @@ private struct StudioWindow: View {
     @Bindable var studio: StudioModel
     @State private var page: StudioPage = .lighting
     @State private var settings = false
+    @State private var pickingDevice = false
     @State private var importing = false
     @State private var exporting = false
     @State private var exportDocument: LocalStudioDocument?
@@ -198,10 +200,7 @@ private struct StudioWindow: View {
     private func headerRow(showConnection: Bool) -> some View {
         HStack(spacing: 12) {
             HStack(spacing: 6) {
-                Circle().fill(studio.device == nil ? .secondary : Color.green).frame(width: 6, height: 6)
-                deviceMenu
-                if showConnection { Text(studio.connectionTitle).foregroundStyle(studio.theme.muted).lineLimit(1).fixedSize() }
-                BatteryLabel(battery: studio.status.battery)
+                devicePicker(showConnection: showConnection)
                 StudioChip(title: "", icon: "gearshape") { settings.toggle() }
                     .accessibilityLabel("设备设置")
                     .popover(isPresented: $settings, arrowEdge: .bottom) { DeviceSettingsPopover(studio: studio) }
@@ -234,32 +233,24 @@ private struct StudioWindow: View {
         .overlay(alignment: .bottom) { studio.theme.line.frame(height: 1) }
     }
 
-    private var deviceMenu: some View {
-        Menu {
-            if studio.demo || studio.choices.count > 1 {
-                ForEach(studio.choices) { choice in
-                    Button {
-                        studio.selectDevice(choice.id)
-                    } label: {
-                        if studio.selection == choice.id { Label(choice.device.template.model, systemImage: "checkmark") }
-                        else { Text(choice.device.template.model) }
-                    }
-                }
-                Divider()
-            }
-            Button(studio.demo ? "使用真实键盘" : "打开演示模式") { studio.setDemo(!studio.demo) }
-        } label: {
-            HStack(spacing: 5) {
+    private func devicePicker(showConnection: Bool) -> some View {
+        Button { pickingDevice.toggle() } label: {
+            HStack(spacing: 6) {
+                Circle().fill(studio.device == nil ? studio.theme.muted : studio.demo ? studio.theme.accent : Color.green)
+                    .frame(width: 6, height: 6)
                 Text(studio.template?.model ?? "选择键盘")
                     .font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    .frame(minWidth: 70, idealWidth: 133, maxWidth: 158, alignment: .leading)
+                if showConnection { Text(studio.connectionTitle).foregroundStyle(studio.theme.muted).lineLimit(1).fixedSize() }
+                BatteryLabel(battery: studio.status.battery)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9, weight: .semibold)).foregroundStyle(studio.theme.muted)
             }
             .foregroundStyle(studio.theme.text)
             .contentShape(Rectangle())
         }
-        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
-        .frame(minWidth: 70, idealWidth: 133, maxWidth: 158)
+        .buttonStyle(.plain)
+        .popover(isPresented: $pickingDevice, arrowEdge: .bottom) { DevicePickerPopover(studio: studio) }
         .accessibilityLabel(studio.demo ? "演示键盘模板" : "键盘设备")
     }
 

@@ -7,6 +7,10 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
                         OledSlots, OledSpectrum, OledOverlays, KnobControl, FlashCommit, KeyEventSource,
                         ProfileSwitching, DirectLightingRecovery, DeviceSettings {
     public static let driverID = RogWirePolicy.driverID
+    public static let lightingProfile = DirectLightingProfile(
+        wiredMaxFPS: 60, wirelessMaxFPS: 15, restoreDelay: .seconds(4)
+    )
+    public nonisolated var directLightingProfile: DirectLightingProfile { Self.lightingProfile }
     public nonisolated let template: KeyboardTemplate
     public nonisolated let identity: DeviceIdentity
     private nonisolated let hasEvents: Bool
@@ -14,6 +18,7 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
     private let transport: any HIDTransport
     private let store: StateStore
     private let payloadSize: Int
+    private let ledIDs: [String: [UInt8]]
     private let gate = AsyncGate()
     private let eventParser: RogEventParser
     private var firmware: String
@@ -25,7 +30,7 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
     public static func connect(template: KeyboardTemplate, rule: DeviceMatchRule, transport: any HIDTransport,
                                store: StateStore = StateStore(), usbSerial: String? = nil,
                                hasEvents: Bool? = nil, locationID: UInt32? = nil) async throws -> RogDevice {
-        try TemplateValidator.validate(template)
+        try RogFramePolicy.validate(template: template)
         guard template.driver == driverID, template.matches.contains(rule),
               let command = rule.endpoints.first(where: { $0.role == .command }) else {
             throw TransportError.invalidTemplate
@@ -55,7 +60,8 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
         let identity = DeviceIdentity(link: rule.link, vid: rule.vid, pid: rule.pairedPid ?? rule.pid,
                                       serial: serial ?? (rule.link == .receiver ? nil : usbSerial),
                                       transportSerial: transportSerial ?? (rule.link == .receiver ? usbSerial : nil),
-                                      transportProductID: rule.pid, locationID: locationID)
+                                      transportProductID: rule.pid, locationID: locationID,
+                                      receiverTopology: rule.resolvedReceiverTopology)
         let device = RogDevice(template: template, identity: identity, firmware: firmware, payloadSize: command.payloadSize,
                                hasEvents: hasEvents ?? rule.endpoints.contains { $0.role == .events },
                                transport: transport, store: store)
@@ -70,6 +76,8 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
         self.identity = identity
         self.firmware = firmware
         self.payloadSize = payloadSize
+        // RogFramePolicy.validate has checked that every address fits the ROG wire format.
+        ledIDs = Dictionary(uniqueKeysWithValues: template.layout.keys.map { ($0.id, $0.resolvedLedIds.map(UInt8.init)) })
         self.hasEvents = hasEvents
         self.transport = transport
         self.store = store
@@ -230,6 +238,7 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
         case .disabled:
             guard mapping.layer == .base else { throw DeviceError.unsupported("Fn disable") }
             action = 0
+        default: throw DeviceError.unsupported("ROG firmware action")
         }
         let frame = try RogFrame.keymap(code: code, layer: mapping.layer, action: action)
         try await mutate("firmwareKeymap", profileChange: {
@@ -298,11 +307,12 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
 
     private func sendDirect(_ colors: [String: RGB], leaseID: UUID) async throws {
         guard activeLease?.id == leaseID else { throw DeviceError.leaseEnded }
-        let byKey = Dictionary(uniqueKeysWithValues: template.layout.keys.compactMap { key in key.ledId.map { (key.id, $0) } })
-        let entries = try colors.map { key, color in
-            guard let id = byKey[key] else { throw DeviceError.invalidArgument("unknown LED key \(key)") }
-            return (id, color)
-        }.sorted { $0.0 < $1.0 }
+        var entries: [(UInt8, RGB)] = []
+        for (key, color) in colors {
+            guard let ids = ledIDs[key], !ids.isEmpty else { throw DeviceError.invalidArgument("unknown LED key \(key)") }
+            for id in ids { entries.append((id, color)) }
+        }
+        entries.sort { $0.0 < $1.0 }
         for frame in try RogFrame.directColors(entries) {
             _ = try await transport.request(role: .command, payload: frame,
                                             expectPrefix: [0xc0, 0x82, frame[2]], timeout: .milliseconds(750))
@@ -336,8 +346,7 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
     public func upload(_ animation: OledAnimation, to slotID: String,
                        onProgress: (@Sendable (OledUploadProgress) -> Void)?) async throws {
         let (spec, slot) = try oledSlot(slotID)
-        let blob = try OledEncoder.encode(animation, w: spec.width, h: spec.height,
-                                         maxFrames: spec.maxFrames, minDelayMs: spec.minFrameMs)
+        let blob = try RogDisplayEncoder.encode(animation, spec: spec)
         let packets = try RogFrame.oledPackets(opcode: slot.opcode, blob: blob, payloadSize: payloadSize)
         try await mutate("oledUpload", change: {
             $0.oledReceipts[slotID] = animation.receipt

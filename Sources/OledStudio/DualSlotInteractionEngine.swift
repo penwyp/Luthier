@@ -20,7 +20,7 @@ public actor DualSlotInteractionEngine {
     private var activeUntil: ContinuousClock.Instant?
     private var active = false
     private var pressed = Set<String>()
-    private var levels = [Double](repeating: 0, count: 32)
+    private var levels: [Double] = []
     private var keyColumns: [String: Int] = [:]
     private var enterKeys = Set<String>()
     private var restorePage: UInt8?
@@ -55,9 +55,15 @@ public actor DualSlotInteractionEngine {
             try await slots.showSlot(idle)
         case let .spectrum(style):
             // The firmware enters stream mode from the current screen. Remember it for exit.
-            guard let spectrum, (1...3).contains(style) else { throw DeviceError.invalidArgument("spectrum style") }
+            let spec = device.template.oled?.spectrum
+            let barCount = spec?.barCount ?? 32
+            guard let spectrum, barCount > 0, (spec?.styles ?? [1, 2, 3]).contains(style),
+                  let layout = (spec?.layouts ?? [1]).first else {
+                throw DeviceError.invalidArgument("spectrum configuration")
+            }
             restorePage = try await device.readStatus().oledPage
-            try await spectrum.configureSpectrum(layout: 1, style: style)
+            try await spectrum.configureSpectrum(layout: layout, style: style)
+            levels = Array(repeating: 0, count: barCount)
         }
         self.mode = mode
         let id = UUID()
@@ -67,9 +73,13 @@ public actor DualSlotInteractionEngine {
         reportError = onError
         reportLevels = onLevels
         let layout = device.template.layout
-        keyColumns = Dictionary(uniqueKeysWithValues: layout.keys.map { key in
-            (key.id, min(31, max(0, Int((key.x + key.w / 2) / layout.width * 32))))
-        })
+        let count = levels.count
+        if count > 0 {
+            keyColumns = Dictionary(uniqueKeysWithValues: layout.keys.map { key in
+                let position = (key.x + key.w / 2) / layout.width
+                return (key.id, min(count - 1, max(0, Int(position * Double(count)))))
+            })
+        }
         enterKeys = Set(layout.keys.filter { $0.hidUsage == 0x28 || $0.hidUsage == 0x58 }.map(\.id))
         let events = await source.events()
         listener = Task { [weak self] in
@@ -106,7 +116,7 @@ public actor DualSlotInteractionEngine {
             }
             for key in down {
                 guard let column = keyColumns[key] else { continue }
-                for index in max(0, column - 3)...min(31, column + 3) {
+                for index in max(0, column - 3)...min(levels.count - 1, column + 3) {
                     levels[index] = max(levels[index], 95 - Double(abs(column - index)) * 23)
                 }
             }
@@ -171,7 +181,8 @@ public actor DualSlotInteractionEngine {
             activeUntil = nil
             active = false
             pressed.removeAll()
-            levels = Array(repeating: 0, count: 32)
+            levels.removeAll()
+            keyColumns.removeAll()
             restorePage = nil
             reportError = nil
             reportLevels = nil
@@ -180,7 +191,7 @@ public actor DualSlotInteractionEngine {
         case let .dualSlot(_, idle, _, _, _) where active:
             try await slots?.showSlot(idle)
         case .spectrum:
-            try await spectrum?.sendSpectrum(Array(repeating: 0, count: 32))
+            try await spectrum?.sendSpectrum(Array(repeating: 0, count: levels.count))
             if let restorePage { try await slots?.showOledPage(restorePage) }
         default:
             break

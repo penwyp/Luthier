@@ -68,19 +68,26 @@ struct StudioModelTests {
         let first = LightingEffect(kind: .static, color: RGB(10, 0, 0))
         let latest = LightingEffect(kind: .static, color: RGB(20, 30, 40))
         studio.previewEffect(first)
+        let preview = try #require(studio.effectPreviewTask)
         studio.previewEffect(latest)
+        #expect(studio.effectPreviewTask == preview)
+        #expect(studio.pendingEffect == latest)
         #expect(await simulator.snapshot().effect != first)
-        let timeout = ContinuousClock.now + .seconds(2)
-        while studio.mirror?.lighting != latest, ContinuousClock.now < timeout {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(await simulator.snapshot().effect == latest)
+        // The preview joins the hardware operation, including its mirror refresh.
+        await preview.value
+        let applied = await simulator.snapshot()
+        #expect(applied.effect == latest)
+        #expect(applied.dirtyRAM)
+        #expect(studio.mirror?.lighting == latest)
         #expect(studio.isDirty)
 
         studio.previewEffect(first)
+        let cancelled = try #require(studio.effectPreviewTask)
         studio.cancelEffectPreview()
-        try await Task.sleep(for: .milliseconds(100))
+        await cancelled.value
+        #expect(cancelled.isCancelled)
         #expect(await simulator.snapshot().effect == latest)
+        #expect(studio.mirror?.lighting == latest && studio.isDirty)
     }
 
     @Test func sleepRestoresDirectLightingAndWakeUnblocksControls() async throws {
@@ -254,6 +261,38 @@ struct StudioModelTests {
         #expect(selection.selected == ["C"])
     }
 
+    @Test func cancelledUploadKeepsOwnershipUntilRetryAndReplacesPolling() async throws {
+        let (studio, _) = try demoStudio()
+        let slot = try #require(studio.template?.oled?.slots.first?.id)
+        let asset = try #require(OledLibraryStore.builtIns.first)
+        studio.startStatusPolling(choice: studio.selection)
+        let initialPoll = try #require(studio.statusTask)
+        studio.syncOledSlots([(slot, asset)], showAfterSync: false)
+        let cancelled = try #require(studio.uploadTask)
+        let job = try #require(studio.syncJob)
+        #expect(initialPoll.isCancelled && studio.statusTask == nil)
+        studio.cancelUpload()
+        studio.syncOledSlots([(slot, asset)], showAfterSync: false)
+        #expect(studio.message == "正在同步，请先取消")
+        #expect(studio.uploadTask == cancelled && studio.syncJob == job)
+        await cancelled.value
+        #expect(studio.syncJob?.items.first?.state == .cancelled)
+        let resumedPoll = try #require(studio.statusTask)
+
+        studio.syncOledSlots([(slot, asset)], showAfterSync: false)
+        let retry = try #require(studio.uploadTask)
+        #expect(resumedPoll.isCancelled && studio.statusTask == nil)
+        #expect(studio.syncJob?.id != job.id && studio.uploadProgress == nil)
+        await retry.value
+        let progress = try #require(studio.uploadProgress)
+        #expect(progress.completedPackets > 0)
+        #expect(studio.uploadTask == nil && studio.syncJob?.items.first?.state == .succeeded)
+        #expect(studio.mirror?.oledReceipts[slot] == asset.receipt)
+        let poll = try #require(studio.statusTask)
+        studio.startStatusPolling(choice: studio.selection)
+        #expect(poll.isCancelled && studio.statusTask?.isCancelled == false)
+    }
+
     @Test func oledSyncKeepsFirstSlotWhenSecondIsCancelledAndRetried() async throws {
         let suite = "LuthierTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -283,8 +322,12 @@ struct StudioModelTests {
         #expect(!studio.actionableOledSlots.contains(second))
         let finished = try #require(studio.syncJob?.items.first { $0.slotID == first })
         #expect(finished.state == .succeeded)
+        let progress = try #require(studio.uploadProgress)
         studio.cancelUpload()
-        try await wait { !studio.isUploading }
+        studio.syncOledSlots([(second, assets[1])])
+        #expect(studio.uploadProgress == progress)
+        await studio.uploadTask?.value
+        #expect(!studio.isUploading)
         #expect(studio.syncJob?.items.first { $0.slotID == first } == finished)
         #expect(studio.syncJob?.items.first { $0.slotID == second }?.state == .cancelled)
         #expect(studio.interruptedSlots == [second])
@@ -293,7 +336,8 @@ struct StudioModelTests {
         #expect(studio.canWriteHardware)
 
         studio.syncOledSlots([(second, assets[1])])
-        try await wait { !studio.isUploading }
+        await studio.uploadTask?.value
+        #expect(!studio.isUploading)
         #expect(studio.syncJob?.items.first { $0.slotID == first } == finished)
         #expect(studio.syncJob?.items.first { $0.slotID == second }?.state == .succeeded)
         #expect(studio.interruptedSlots.isEmpty)

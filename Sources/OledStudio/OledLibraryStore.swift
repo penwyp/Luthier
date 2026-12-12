@@ -4,11 +4,18 @@ import ImageIO
 import UniformTypeIdentifiers
 import KeyboardKit
 
+public enum DisplayAssetKind: String, Codable, Sendable {
+    case rasterMedia, pixelMatrix
+}
+
 public struct OledAssetSummary: Identifiable, Equatable, Sendable {
     public let id: String
     public var name: String
     public let frameCount: Int
     public let durationMs: Int
+    public let width: Int
+    public let height: Int
+    public let assetKind: DisplayAssetKind
     public let contentRevision: UInt64
     public var recipeRevision: UInt64
     public var recipe: OledRecipe
@@ -17,11 +24,16 @@ public struct OledAssetSummary: Identifiable, Equatable, Sendable {
     }
 
     public init(id: String, name: String, frameCount: Int, durationMs: Int, contentRevision: UInt64,
-                recipeRevision: UInt64 = 0, recipe: OledRecipe = .init()) {
+                recipeRevision: UInt64 = 0, recipe: OledRecipe = .init(),
+                width: Int = OledEncoder.width, height: Int = OledEncoder.height,
+                assetKind: DisplayAssetKind = .rasterMedia) {
         self.id = id
         self.name = name
         self.frameCount = frameCount
         self.durationMs = durationMs
+        self.width = width
+        self.height = height
+        self.assetKind = assetKind
         self.contentRevision = contentRevision
         self.recipeRevision = recipeRevision
         self.recipe = recipe
@@ -36,13 +48,43 @@ public actor OledAssetRepository {
         let name: String
         let revision: UInt64
         let delays: [Int]
+        let width: Int
+        let height: Int
+        let assetKind: DisplayAssetKind
+
+        init(id: String, name: String, revision: UInt64, delays: [Int],
+             width: Int, height: Int, assetKind: DisplayAssetKind) {
+            self.id = id
+            self.name = name
+            self.revision = revision
+            self.delays = delays
+            self.width = width
+            self.height = height
+            self.assetKind = assetKind
+        }
+
+        init(from decoder: any Decoder) throws {
+            let data = try decoder.container(keyedBy: CodingKeys.self)
+            try self.init(id: data.decode(String.self, forKey: .id), name: data.decode(String.self, forKey: .name),
+                          revision: data.decode(UInt64.self, forKey: .revision), delays: data.decode([Int].self, forKey: .delays),
+                          width: data.decodeIfPresent(Int.self, forKey: .width) ?? OledEncoder.width,
+                          height: data.decodeIfPresent(Int.self, forKey: .height) ?? OledEncoder.height,
+                          assetKind: data.decodeIfPresent(DisplayAssetKind.self, forKey: .assetKind) ?? .rasterMedia)
+        }
+
+        var strideBytes: Int { width * height * 4 }
+
+        var valid: Bool {
+            !name.isEmpty && (1...600).contains(delays.count) &&
+                delays.allSatisfy { (10...Int(UInt16.max)).contains($0) } &&
+                width > 0 && height > 0 && width <= Int.max / 4 / height / delays.count
+        }
     }
     private struct RecipeRecord: Codable {
         let recipe: OledRecipe
         let revision: UInt64
     }
     private let fileManager = FileManager.default
-    private let strideBytes = OledEncoder.width * OledEncoder.height * 4
     private var manifests: [String: Manifest] = [:]
 
     private struct StoredAsset: Codable {
@@ -71,7 +113,7 @@ public actor OledAssetRepository {
     }
 
     private func folder(_ id: String) throws -> URL {
-        guard UUID(uuidString: id) != nil || Self.builtIns.contains(where: { $0.id == id }) else {
+        guard UUID(uuidString: id) != nil || Self.allBuiltIns.contains(where: { $0.id == id }) else {
             throw OledMediaError.invalidAsset
         }
         let url = directory.appendingPathComponent(id, isDirectory: true)
@@ -83,13 +125,18 @@ public actor OledAssetRepository {
 
     public func summaries() throws -> [OledAssetSummary] { try load().assets }
 
+    public func summaries(for kind: DisplayKind) throws -> [OledAssetSummary] {
+        let assetKind: DisplayAssetKind = kind == .dotMatrix ? .pixelMatrix : .rasterMedia
+        return try summaries().filter { $0.assetKind == assetKind }
+    }
+
     public func load() throws -> Snapshot {
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         manifests.removeAll()
         var issues: [String] = []
         let files = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey],
                                                        options: .skipsHiddenFiles)
-        var ids = Set(Self.builtIns.map(\.id))
+        var ids = Set(Self.allBuiltIns.map(\.id))
         for file in files {
             let name = file.lastPathComponent
             if UUID(uuidString: name) != nil { ids.insert(name) }
@@ -109,7 +156,7 @@ public actor OledAssetRepository {
                 try fileManager.moveItem(at: file, to: file.appendingPathExtension("legacy"))
             } catch { issues.append("\(name) · \(error.localizedDescription)") }
         }
-        let builtInIDs = Self.builtIns.map(\.id)
+        let builtInIDs = Self.allBuiltIns.map(\.id)
         var assets: [OledAssetSummary] = []
         for id in builtInIDs + ids.subtracting(builtInIDs).sorted() {
             if fileManager.fileExists(atPath: directory.appendingPathComponent(id + ".deleted").path) { continue }
@@ -123,23 +170,21 @@ public actor OledAssetRepository {
         if let existing = manifests[id] { return existing }
         let root = try folder(id)
         let url = root.appendingPathComponent("manifest.json")
-        if !fileManager.fileExists(atPath: url.path), let item = Self.builtIns.first(where: { $0.id == id }) {
-            return Manifest(id: id, name: item.name, revision: item.contentRevision,
-                            delays: Array(repeating: 85, count: item.frameCount))
+        if !fileManager.fileExists(atPath: url.path), let item = Self.allBuiltIns.first(where: { $0.id == id }) {
+            let delays = Self.dotMatrixFrames[id]?.map(\.delayMs) ?? Array(repeating: 85, count: item.frameCount)
+            let value = Manifest(id: id, name: item.name, revision: item.contentRevision, delays: delays,
+                                 width: item.width, height: item.height, assetKind: item.assetKind)
+            manifests[id] = value
+            return value
         }
         let value = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: url))
         let bin = root.appendingPathComponent("frames.bin")
-        guard value.id == id, value.revision > 1, !value.name.isEmpty, validDelays(value.delays),
-              try bin.resourceValues(forKeys: [.fileSizeKey]).fileSize == strideBytes * value.delays.count else {
+        guard value.id == id, value.revision > 1, value.valid,
+              try bin.resourceValues(forKeys: [.fileSizeKey]).fileSize == value.strideBytes * value.delays.count else {
             throw OledMediaError.invalidAsset
         }
         manifests[id] = value
         return value
-    }
-
-    private func validDelays(_ delays: [Int]) -> Bool {
-        (1...OledEncoder.maxFrames).contains(delays.count) &&
-            delays.allSatisfy { (OledEncoder.minDelayMs...Int(UInt16.max)).contains($0) }
     }
 
     private func summary(_ id: String) throws -> OledAssetSummary {
@@ -152,32 +197,60 @@ public actor OledAssetRepository {
         let name = fileManager.fileExists(atPath: nameURL.path)
             ? try JSONDecoder().decode(String.self, from: Data(contentsOf: nameURL)) : info.name
         return .init(id: id, name: name, frameCount: info.delays.count, durationMs: info.delays.reduce(0, +),
-                     contentRevision: info.revision, recipeRevision: record.revision, recipe: record.recipe)
+                     contentRevision: info.revision, recipeRevision: record.revision, recipe: record.recipe,
+                     width: info.width, height: info.height, assetKind: info.assetKind)
+    }
+
+    @discardableResult
+    public func savePixelFrames(id: String, name: String, width: Int, height: Int,
+                                frames: [OledFrame], recipe: OledRecipe? = nil) throws -> OledAssetSummary {
+        try save(.init(id: id, name: name, frames: frames, recipe: recipe,
+                       width: width, height: height, assetKind: .pixelMatrix))
     }
 
     @discardableResult
     public func save(_ asset: OledAsset) throws -> OledAssetSummary {
         let destination = try folder(asset.id)
-        let delays = asset.frames.map(\.delayMs)
-        guard let first = asset.frames.first, !asset.name.isEmpty, validDelays(delays),
-              asset.frames.allSatisfy({ $0.rgba.count == strideBytes }) else { throw OledMediaError.invalidAsset }
+        let exists = fileManager.fileExists(atPath: destination.appendingPathComponent("manifest.json").path)
+            || Self.allBuiltIns.contains { $0.id == asset.id }
+        let previous = exists ? try summary(asset.id) : nil
+        let recipe = asset.recipe ?? previous?.recipe ?? .init()
+        var recipeRevision = previous?.recipeRevision ?? 0
+        if let previous, previous.recipe != recipe {
+            guard recipeRevision < .max else { throw OledMediaError.invalidAsset }
+            recipeRevision += 1
+        }
+        // Revision 1 is reserved for generated originals. Randomize the first saved
+        // revision so deleting and recreating a UUID cannot revive an old receipt.
+        let prior = previous?.contentRevision ?? UInt64.random(in: 1...UInt64.max / 2)
+        guard prior < .max else { throw OledMediaError.invalidAsset }
+        let info = Manifest(id: asset.id, name: asset.name, revision: prior + 1,
+                            delays: asset.frames.map(\.delayMs), width: asset.width,
+                            height: asset.height, assetKind: asset.assetKind)
+        guard info.valid, let first = asset.frames.first,
+              asset.frames.allSatisfy({ $0.rgba.count == info.strideBytes }) else { throw OledMediaError.invalidAsset }
         let staging = directory.appendingPathComponent("." + UUID().uuidString)
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: staging) }
-        let info = Manifest(id: asset.id, name: asset.name, revision: .random(in: 2...UInt64.max), delays: delays)
         try JSONEncoder().encode(info).write(to: staging.appendingPathComponent("manifest.json"))
-        let record = RecipeRecord(recipe: asset.recipe ?? .init(), revision: 0)
+        let record = RecipeRecord(recipe: recipe, revision: recipeRevision)
         try JSONEncoder().encode(record).write(to: staging.appendingPathComponent("recipe.json"))
         let bin = staging.appendingPathComponent("frames.bin")
         try Data().write(to: bin)
-        let handle = try FileHandle(forWritingTo: bin)
-        defer { try? handle.close() }
-        for frame in asset.frames {
-            try Task.checkCancellation()
-            try handle.write(contentsOf: frame.rgba)
+        do {
+            let handle = try FileHandle(forWritingTo: bin)
+            defer { try? handle.close() }
+            for frame in asset.frames {
+                try Task.checkCancellation()
+                try handle.write(contentsOf: frame.rgba)
+            }
+            guard try handle.offset() == UInt64(info.strideBytes * info.delays.count) else {
+                throw OledMediaError.invalidAsset
+            }
         }
-        guard try handle.offset() == UInt64(strideBytes * delays.count) else { throw OledMediaError.invalidAsset }
-        try writePoster(OledAsset.previewImage(first), at: staging.appendingPathComponent("poster.png"))
+        let image = try OledAsset.previewImage(first, width: info.width, height: info.height)
+        try writePoster(image, at: staging.appendingPathComponent("poster.png"))
+        try Task.checkCancellation()
         if fileManager.fileExists(atPath: destination.path) {
             _ = try fileManager.replaceItemAt(destination, withItemAt: staging)
         } else {
@@ -220,6 +293,7 @@ public actor OledAssetRepository {
         if info.revision == 1 { return Self.builtInFrame(id, index) }
         let handle = try FileHandle(forReadingFrom: folder(id).appendingPathComponent("frames.bin"))
         defer { try? handle.close() }
+        let strideBytes = info.strideBytes
         try handle.seek(toOffset: UInt64(index * strideBytes))
         guard let bytes = try handle.read(upToCount: strideBytes), bytes.count == strideBytes else {
             throw OledMediaError.invalidAsset
@@ -227,13 +301,16 @@ public actor OledAssetRepository {
         return OledFrame(rgba: Array(bytes), delayMs: info.delays[index])
     }
 
-    // Assets retain their source raster when switching keyboards. Preview and upload
-    // use the same resampling before RGB565 quantization.
+    // Preview and upload share the same source. Native pixels never pass through a resampler.
     public func frame(assetID id: String, index: Int, revision: UInt64, spec: OledSpec) throws -> OledFrame {
+        let info = try manifest(id)
         let source = try frame(assetID: id, index: index, revision: revision)
-        if spec.width == OledEncoder.width && spec.height == OledEncoder.height { return source }
-        return try OledMediaDecoder().frame(OledAsset.previewImage(source), crop: .contain,
-                                            delay: source.delayMs, width: spec.width, height: spec.height)
+        if spec.width == info.width && spec.height == info.height { return source }
+        let image = try OledAsset.previewImage(source, width: info.width, height: info.height)
+        let sampling: PixelSamplingMode = info.assetKind == .pixelMatrix ? .nearest
+            : (spec.kind == .dotMatrix ? .areaAverage : .auto)
+        return try OledMediaDecoder().frame(image, crop: .contain, delay: source.delayMs,
+                                            width: spec.width, height: spec.height, sampling: sampling)
     }
 
     public func frames(assetID id: String, revision: UInt64? = nil, spec: OledSpec? = nil) throws -> [OledFrame] {
@@ -255,8 +332,9 @@ public actor OledAssetRepository {
     public func poster(assetID id: String, spec: OledSpec) throws -> CGImage {
         let root = try folder(id)
         let url = root.appendingPathComponent("poster.png")
-        if spec.width != OledEncoder.width || spec.height != OledEncoder.height {
-            let resized = try frame(assetID: id, index: 0, revision: manifest(id).revision, spec: spec)
+        let info = try manifest(id)
+        if spec.width != info.width || spec.height != info.height {
+            let resized = try frame(assetID: id, index: 0, revision: info.revision, spec: spec)
             return try OledAsset.previewImage(resized, spec: spec)
         }
         if fileManager.fileExists(atPath: url.path), let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -270,7 +348,7 @@ public actor OledAssetRepository {
 
     public func delete(id: String) throws {
         let root = try folder(id)
-        if Self.builtIns.contains(where: { $0.id == id }) {
+        if Self.allBuiltIns.contains(where: { $0.id == id }) {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             try Data().write(to: directory.appendingPathComponent(id + ".deleted"), options: .atomic)
         }
@@ -285,7 +363,10 @@ public actor OledAssetRepository {
         ("companion-wave", "Pixel Companion Wave", 12), ("equalizer", "Neon Equalizer", 12)
     ].map { .init(id: $0.0, name: $0.1, frameCount: $0.2, durationMs: $0.2 * 85, contentRevision: 1) }
 
+    private static let allBuiltIns = builtIns + dotMatrixBuiltIns
+
     private static func builtInFrame(_ id: String, _ frame: Int) -> OledFrame {
+        if let frames = dotMatrixFrames[id] { return frames[frame] }
         if id == "companion-idle" { return companion(phase: nil) }
         if id == "companion-wave" { return companion(phase: frame) }
         if id == "badge" {

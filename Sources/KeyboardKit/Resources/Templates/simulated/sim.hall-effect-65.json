@@ -1,0 +1,177 @@
+{
+  "schema": 2,
+  "id": "sim.hall-effect-65",
+  "vendor": "Luthier",
+  "model": "磁轴 65%",
+  "formFactor": "65% 67-key ANSI",
+  "driver": "sim.v1",
+  "matches": [],
+  "layout": {
+    "unit": "u",
+    "width": 16,
+    "height": 5,
+    "knobs": [],
+    "keys": [
+      {"id": "Escape", "label": "Esc", "x": 0, "y": 0, "w": 1, "h": 1, "ledId": 0, "fwCode": 41, "hidUsage": 41, "macKeyCode": 53, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 0}},
+      {"id": "Digit1", "label": "1", "x": 1, "y": 0, "w": 1, "h": 1, "ledId": 1, "fwCode": 30, "hidUsage": 30, "macKeyCode": 18, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 1}},
+      {"id": "Digit2", "label": "2", "x": 2, "y": 0, "w": 1, "h": 1, "ledId": 2, "fwCode": 31, "hidUsage": 31, "macKeyCode": 19, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 2}},
+      {"id": "Digit3", "label": "3", "x": 3, "y": 0, "w": 1, "h": 1, "ledId": 3, "fwCode": 32, "hidUsage": 32, "macKeyCode": 20, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 3}},
+      {"id": "Digit4", "label": "4", "x": 4, "y": 0, "w": 1, "h": 1, "ledId": 4, "fwCode": 33, "hidUsage": 33, "macKeyCode": 21, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 4}},
+      {"id": "Digit5", "label": "5", "x": 5, "y": 0, "w": 1, "h": 1, "ledId": 5, "fwCode": 34, "hidUsage": 34, "macKeyCode": 23, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 5}},
+      {"id": "Digit6", "label": "6", "x": 6, "y": 0, "w": 1, "h": 1, "ledId": 6, "fwCode": 35, "hidUsage": 35, "macKeyCode": 22, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 6}},
+      {"id": "Digit7", "label": "7", "x": 7, "y": 0, "w": 1, "h": 1, "ledId": 7, "fwCode": 36, "hidUsage": 36, "macKeyCode": 26, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 7}},
+      {"id": "Digit8", "label": "8", "x": 8, "y": 0, "w": 1, "h": 1, "ledId": 8, "fwCode": 37, "hidUsage": 37, "macKeyCode": 28, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 8}},
+      {"id": "Digit9", "label": "9", "x": 9, "y": 0, "w": 1, "h": 1, "ledId": 9, "fwCode": 38, "hidUsage": 38, "macKeyCode": 25, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 9}},
+      {"id": "Digit0", "label": "0", "x": 10, "y": 0, "w": 1, "h": 1, "ledId": 10, "fwCode": 39, "hidUsage": 39, "macKeyCode": 29, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 10}},
+      {"id": "Minus", "label": "-", "x": 11, "y": 0, "w": 1, "h": 1, "ledId": 11, "fwCode": 45, "hidUsage": 45, "macKeyCode": 27, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 11}},
+      {"id": "Equal", "label": "=", "x": 12, "y": 0, "w": 1, "h": 1, "ledId": 12, "fwCode": 46, "hidUsage": 46, "macKeyCode": 24, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 12}},
+      {"id": "Backspace", "label": "Backspace", "x": 13, "y": 0, "w": 2, "h": 1, "ledId": 13, "fwCode": 42, "hidUsage": 42, "macKeyCode": 51, "fnReserved": false, "group": "number", "matrix": {"row": 0, "col": 13}},
+      {"id": "Delete", "label": "Del", "x": 15, "y": 0, "w": 1, "h": 1, "ledId": 14, "fwCode": 76, "hidUsage": 76, "macKeyCode": 117, "fnReserved": false, "group": "navigation", "matrix": {"row": 0, "col": 15}},
+      {"id": "Tab", "label": "Tab", "x": 0, "y": 1, "w": 1.5, "h": 1, "ledId": 15, "fwCode": 43, "hidUsage": 43, "macKeyCode": 48, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 0}},
+      {"id": "KeyQ", "label": "Q", "x": 1.5, "y": 1, "w": 1, "h": 1, "ledId": 16, "fwCode": 20, "hidUsage": 20, "macKeyCode": 12, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 1}},
+      {"id": "KeyW", "label": "W", "x": 2.5, "y": 1, "w": 1, "h": 1, "ledId": 17, "fwCode": 26, "hidUsage": 26, "macKeyCode": 13, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 2}},
+      {"id": "KeyE", "label": "E", "x": 3.5, "y": 1, "w": 1, "h": 1, "ledId": 18, "fwCode": 8, "hidUsage": 8, "macKeyCode": 14, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 3}},
+      {"id": "KeyR", "label": "R", "x": 4.5, "y": 1, "w": 1, "h": 1, "ledId": 19, "fwCode": 21, "hidUsage": 21, "macKeyCode": 15, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 4}},
+      {"id": "KeyT", "label": "T", "x": 5.5, "y": 1, "w": 1, "h": 1, "ledId": 20, "fwCode": 23, "hidUsage": 23, "macKeyCode": 17, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 5}},
+      {"id": "KeyY", "label": "Y", "x": 6.5, "y": 1, "w": 1, "h": 1, "ledId": 21, "fwCode": 28, "hidUsage": 28, "macKeyCode": 16, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 6}},
+      {"id": "KeyU", "label": "U", "x": 7.5, "y": 1, "w": 1, "h": 1, "ledId": 22, "fwCode": 24, "hidUsage": 24, "macKeyCode": 32, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 7}},
+      {"id": "KeyI", "label": "I", "x": 8.5, "y": 1, "w": 1, "h": 1, "ledId": 23, "fwCode": 12, "hidUsage": 12, "macKeyCode": 34, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 8}},
+      {"id": "KeyO", "label": "O", "x": 9.5, "y": 1, "w": 1, "h": 1, "ledId": 24, "fwCode": 18, "hidUsage": 18, "macKeyCode": 31, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 9}},
+      {"id": "KeyP", "label": "P", "x": 10.5, "y": 1, "w": 1, "h": 1, "ledId": 25, "fwCode": 19, "hidUsage": 19, "macKeyCode": 35, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 10}},
+      {"id": "BracketLeft", "label": "[", "x": 11.5, "y": 1, "w": 1, "h": 1, "ledId": 26, "fwCode": 47, "hidUsage": 47, "macKeyCode": 33, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 11}},
+      {"id": "BracketRight", "label": "]", "x": 12.5, "y": 1, "w": 1, "h": 1, "ledId": 27, "fwCode": 48, "hidUsage": 48, "macKeyCode": 30, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 12}},
+      {"id": "Backslash", "label": "\\", "x": 13.5, "y": 1, "w": 1.5, "h": 1, "ledId": 28, "fwCode": 49, "hidUsage": 49, "macKeyCode": 42, "fnReserved": false, "group": "upper", "matrix": {"row": 1, "col": 13}},
+      {"id": "PageUp", "label": "PgUp", "x": 15, "y": 1, "w": 1, "h": 1, "ledId": 29, "fwCode": 75, "hidUsage": 75, "macKeyCode": 116, "fnReserved": false, "group": "navigation", "matrix": {"row": 1, "col": 15}},
+      {"id": "CapsLock", "label": "Caps", "x": 0, "y": 2, "w": 1.75, "h": 1, "ledId": 30, "fwCode": 57, "hidUsage": 57, "macKeyCode": 57, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 0}},
+      {"id": "KeyA", "label": "A", "x": 1.75, "y": 2, "w": 1, "h": 1, "ledId": 31, "fwCode": 4, "hidUsage": 4, "macKeyCode": 0, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 1}},
+      {"id": "KeyS", "label": "S", "x": 2.75, "y": 2, "w": 1, "h": 1, "ledId": 32, "fwCode": 22, "hidUsage": 22, "macKeyCode": 1, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 2}},
+      {"id": "KeyD", "label": "D", "x": 3.75, "y": 2, "w": 1, "h": 1, "ledId": 33, "fwCode": 7, "hidUsage": 7, "macKeyCode": 2, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 3}},
+      {"id": "KeyF", "label": "F", "x": 4.75, "y": 2, "w": 1, "h": 1, "ledId": 34, "fwCode": 9, "hidUsage": 9, "macKeyCode": 3, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 4}},
+      {"id": "KeyG", "label": "G", "x": 5.75, "y": 2, "w": 1, "h": 1, "ledId": 35, "fwCode": 10, "hidUsage": 10, "macKeyCode": 5, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 5}},
+      {"id": "KeyH", "label": "H", "x": 6.75, "y": 2, "w": 1, "h": 1, "ledId": 36, "fwCode": 11, "hidUsage": 11, "macKeyCode": 4, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 6}},
+      {"id": "KeyJ", "label": "J", "x": 7.75, "y": 2, "w": 1, "h": 1, "ledId": 37, "fwCode": 13, "hidUsage": 13, "macKeyCode": 38, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 7}},
+      {"id": "KeyK", "label": "K", "x": 8.75, "y": 2, "w": 1, "h": 1, "ledId": 38, "fwCode": 14, "hidUsage": 14, "macKeyCode": 40, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 8}},
+      {"id": "KeyL", "label": "L", "x": 9.75, "y": 2, "w": 1, "h": 1, "ledId": 39, "fwCode": 15, "hidUsage": 15, "macKeyCode": 37, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 9}},
+      {"id": "Semicolon", "label": ";", "x": 10.75, "y": 2, "w": 1, "h": 1, "ledId": 40, "fwCode": 51, "hidUsage": 51, "macKeyCode": 41, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 10}},
+      {"id": "Quote", "label": "'", "x": 11.75, "y": 2, "w": 1, "h": 1, "ledId": 41, "fwCode": 52, "hidUsage": 52, "macKeyCode": 39, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 11}},
+      {"id": "Enter", "label": "Enter", "x": 12.75, "y": 2, "w": 2.25, "h": 1, "ledId": 42, "fwCode": 40, "hidUsage": 40, "macKeyCode": 36, "fnReserved": false, "group": "home", "matrix": {"row": 2, "col": 12}},
+      {"id": "PageDown", "label": "PgDn", "x": 15, "y": 2, "w": 1, "h": 1, "ledId": 43, "fwCode": 78, "hidUsage": 78, "macKeyCode": 121, "fnReserved": false, "group": "navigation", "matrix": {"row": 2, "col": 15}},
+      {"id": "ShiftLeft", "label": "Shift", "x": 0, "y": 3, "w": 2.25, "h": 1, "ledId": 44, "fwCode": 225, "hidUsage": 225, "macKeyCode": 56, "fnReserved": false, "group": "lower", "matrix": {"row": 3, "col": 0}},
+      {"id": "KeyZ", "label": "Z", "x": 2.25, "y": 3, "w": 1, "h": 1, "ledId": 45, "fwCode": 29, "hidUsage": 29, "macKeyCode": 6, "fnReserved": false, "group": "lower", "matrix": {"row": 3, "col": 1}},
+      {"id": "KeyX", "label": "X", "x": 3.25, "y": 3, "w": 1, "h": 1, "ledId": 46, "fwCode": 27, "hidUsage": 27, "macKeyCode": 7, "fnReserved": false, "group": "lower", "matrix": {"row": 3, "col": 2}},
+      {"id": "KeyC", "label": "C", "x": 4.25, "y": 3, "w": 1, "h": 1, "ledId": 47, "fwCode": 6, "hidUsage": 6, "macKeyCode": 8, "fnReserved": false, "group": "lower", "matrix": {"row": 3, "col": 3}},
+      {"id": "KeyV", "label": "V", "x": 5.25, "y": 3, "w": 1, "h": 1, "ledId": 48, "fwCode": 25, "hidUsage": 25, "macKeyCode": 9, "fnReserved": false, "group": "lower", "matrix": {"row": 3, "col": 4}},
+      {"id": "KeyB", "label": "B", "x": 6.25, "y": 3, "w": 1, "h": 1, "ledId": 49, "fwCode": 5, "hidUsage": 5, "macKeyCode": 11, "fnReserved": false, "group": "lower", "matrix": {"row": 3, "col": 5}},
+      {"id": "KeyN", "label": "N", "x": 7.25, "y": 3, "w": 1, "h": 1, "ledId": 50, "fwCode": 17, "hidUsage": 17, "macKeyCode": 45, "fnReserved": false, "group": "lower", "matrix": {"row": 3, "col": 6}},
+      {"id": "KeyM", "label": "M", "x": 8.25, "y": 3, "w": 1, "h": 1, "ledId": 51, "fwCode": 16, "hidUsage": 16, "macKeyCode": 46, "fnReserved": false, "group": "lower", "matrix": {"row": 3, "col": 7}},
+      {"id": "Comma", "label": ",", "x": 9.25, "y": 3, "w": 1, "h": 1, "ledId": 52, "fwCode": 54, "hidUsage": 54, "macKeyCode": 43, "fnReserved": false, "group": "lower", "matrix": {"row": 3, "col": 8}},
+      {"id": "Period", "label": ".", "x": 10.25, "y": 3, "w": 1, "h": 1, "ledId": 53, "fwCode": 55, "hidUsage": 55, "macKeyCode": 47, "fnReserved": false, "group": "lower", "matrix": {"row": 3, "col": 9}},
+      {"id": "Slash", "label": "/", "x": 11.25, "y": 3, "w": 1, "h": 1, "ledId": 54, "fwCode": 56, "hidUsage": 56, "macKeyCode": 44, "fnReserved": false, "group": "lower", "matrix": {"row": 3, "col": 10}},
+      {"id": "ShiftRight", "label": "Shift", "x": 12.25, "y": 3, "w": 1.75, "h": 1, "ledId": 55, "fwCode": 229, "hidUsage": 229, "macKeyCode": 60, "fnReserved": false, "group": "lower", "matrix": {"row": 3, "col": 11}},
+      {"id": "ArrowUp", "label": "↑", "x": 14, "y": 3, "w": 1, "h": 1, "ledId": 56, "fwCode": 82, "hidUsage": 82, "macKeyCode": 126, "fnReserved": false, "group": "arrows", "matrix": {"row": 3, "col": 14}},
+      {"id": "ControlLeft", "label": "Ctrl", "x": 0, "y": 4, "w": 1.25, "h": 1, "ledId": 57, "fwCode": 224, "hidUsage": 224, "macKeyCode": 59, "macLegend": "⌃", "fnReserved": false, "group": "bottom", "matrix": {"row": 4, "col": 0}},
+      {"id": "MetaLeft", "label": "Win", "x": 1.25, "y": 4, "w": 1.25, "h": 1, "ledId": 58, "fwCode": 227, "hidUsage": 227, "macKeyCode": 55, "macLegend": "⌘", "fnReserved": false, "group": "bottom", "matrix": {"row": 4, "col": 1}},
+      {"id": "AltLeft", "label": "Alt", "x": 2.5, "y": 4, "w": 1.25, "h": 1, "ledId": 59, "fwCode": 226, "hidUsage": 226, "macKeyCode": 58, "macLegend": "⌥", "fnReserved": false, "group": "bottom", "matrix": {"row": 4, "col": 2}},
+      {"id": "Space", "label": "Space", "x": 3.75, "y": 4, "w": 6.25, "h": 1, "ledId": 60, "fwCode": 44, "hidUsage": 44, "macKeyCode": 49, "fnReserved": false, "group": "bottom", "matrix": {"row": 4, "col": 3}, "shape": "spacebar"},
+      {"id": "AltRight", "label": "Alt", "x": 10.0, "y": 4, "w": 1, "h": 1, "ledId": 61, "fwCode": 230, "hidUsage": 230, "macKeyCode": 61, "macLegend": "⌥", "fnReserved": false, "group": "bottom", "matrix": {"row": 4, "col": 4}},
+      {"id": "Fn", "label": "Fn", "x": 11.0, "y": 4, "w": 1, "h": 1, "ledId": 62, "fwCode": 256, "hidUsage": null, "macKeyCode": 63, "fnReserved": true, "group": "bottom", "matrix": {"row": 4, "col": 5}},
+      {"id": "ControlRight", "label": "Ctrl", "x": 12.0, "y": 4, "w": 1, "h": 1, "ledId": 63, "fwCode": 228, "hidUsage": 228, "macKeyCode": 62, "macLegend": "⌃", "fnReserved": false, "group": "bottom", "matrix": {"row": 4, "col": 6}},
+      {"id": "ArrowLeft", "label": "←", "x": 13, "y": 4, "w": 1, "h": 1, "ledId": 64, "fwCode": 80, "hidUsage": 80, "macKeyCode": 123, "fnReserved": false, "group": "arrows", "matrix": {"row": 4, "col": 13}},
+      {"id": "ArrowDown", "label": "↓", "x": 14, "y": 4, "w": 1, "h": 1, "ledId": 65, "fwCode": 81, "hidUsage": 81, "macKeyCode": 125, "fnReserved": false, "group": "arrows", "matrix": {"row": 4, "col": 14}},
+      {"id": "ArrowRight", "label": "→", "x": 15, "y": 4, "w": 1, "h": 1, "ledId": 66, "fwCode": 79, "hidUsage": 79, "macKeyCode": 124, "fnReserved": false, "group": "arrows", "matrix": {"row": 4, "col": 15}}
+    ]
+  },
+  "capabilities": {
+    "battery": false,
+    "onboardEffects": true,
+    "perKeyDirect": true,
+    "firmwareKeymap": true,
+    "oledSlots": false,
+    "oledSpectrum": false,
+    "oledOverlays": false,
+    "knob": false,
+    "saveToFlash": true,
+    "profileCount": 4,
+    "deviceSettings": true,
+    "pollingRates": [
+      {"code": 0, "hz": 125, "links": ["wired"]},
+      {"code": 1, "hz": 250, "links": ["wired"]},
+      {"code": 2, "hz": 500, "links": ["wired"]},
+      {"code": 3, "hz": 1000, "links": ["wired"]},
+      {"code": 4, "hz": 2000, "links": ["wired"]},
+      {"code": 5, "hz": 4000, "links": ["wired"]},
+      {"code": 6, "hz": 8000, "links": ["wired"]}
+    ]
+  },
+  "firmwareLayers": [
+    {"id": "base", "index": 0, "name": "基础层", "isFnSemantic": false},
+    {"id": "fn", "index": 1, "name": "Fn层", "isFnSemantic": true},
+    {"id": "layer2", "index": 2, "name": "游戏层", "isFnSemantic": false},
+    {"id": "layer3", "index": 3, "name": "自定义层", "isFnSemantic": false}
+  ],
+  "advancedKeys": {
+    "supportedModes": ["modTap", "rapidSelect", "dks", "toggle", "socd", "macro"],
+    "maxMacros": 16,
+    "maxMacroSteps": 128,
+    "maxSOCDPairs": 8
+  },
+  "dynamicSettings": [
+    {
+      "id": "pollingCode",
+      "group": "性能",
+      "title": "回报率",
+      "control": {
+        "picker": {
+          "_0": [
+            {"value": "0", "label": "125 Hz", "code": 0},
+            {"value": "1", "label": "250 Hz", "code": 1},
+            {"value": "2", "label": "500 Hz", "code": 2},
+            {"value": "3", "label": "1000 Hz", "code": 3},
+            {"value": "4", "label": "2000 Hz", "code": 4},
+            {"value": "5", "label": "4000 Hz", "code": 5},
+            {"value": "6", "label": "8000 Hz", "code": 6}
+          ]
+        }
+      },
+      "defaultValue": 3,
+      "requiresWired": false
+    },
+    {
+      "id": "actuationPoint",
+      "group": "磁轴",
+      "title": "触发行程",
+      "control": {
+        "slider": {"_0": {"id": "actuationPoint", "title": "触发行程", "unit": "mm", "min": 0.1, "max": 4.0, "step": 0.1}}
+      },
+      "defaultValue": {"double": 1.5},
+      "requiresWired": false
+    },
+    {
+      "id": "rapidTrigger",
+      "group": "磁轴",
+      "title": "Rapid Trigger",
+      "control": {
+        "slider": {"_0": {"id": "rapidTrigger", "title": "Rapid Trigger", "unit": "mm", "min": 0.1, "max": 4.0, "step": 0.1}}
+      },
+      "defaultValue": {"double": 0.2},
+      "requiresWired": false
+    },
+    {
+      "id": "socdMode",
+      "group": "按键",
+      "title": "SOCD 全局模式",
+      "control": {
+        "picker": {
+          "_0": [
+            {"value": "off", "label": "关闭"},
+            {"value": "lastInputPriority", "label": "后输入优先"},
+            {"value": "neutral", "label": "中和"},
+            {"value": "firstInputPriority", "label": "先输入优先"}
+          ]
+        }
+      },
+      "defaultValue": "off",
+      "requiresWired": false
+    }
+  ]
+}

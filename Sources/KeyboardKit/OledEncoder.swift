@@ -31,6 +31,7 @@ public struct OledAnimation: Sendable, Equatable {
     }
 }
 
+/// Legacy RGB565 utility. Its column order and timing defaults apply only to that wire format.
 public enum OledEncoder {
     public static let width = 184
     public static let height = 97
@@ -65,7 +66,7 @@ public enum OledEncoder {
     }
 
     public static func encodeFrame(rgba: [UInt8], w: Int, h: Int) throws -> [UInt8] {
-        try validate(rgba, w: w, h: h)
+        try DisplayQuantizer.validate(rgba, width: w, height: h)
         var output: [UInt8] = []
         output.reserveCapacity(rgba.count / 2)
         for x in 0..<w {
@@ -78,7 +79,7 @@ public enum OledEncoder {
 
     /// Returns row-major opaque RGBA, with each component expanded from RGB565.
     public static func quantizePreview(rgba: [UInt8], w: Int, h: Int) throws -> [UInt8] {
-        try validate(rgba, w: w, h: h)
+        try DisplayQuantizer.validate(rgba, width: w, height: h)
         var output: [UInt8] = []
         output.reserveCapacity(rgba.count)
         for i in stride(from: 0, to: rgba.count, by: 4) {
@@ -89,12 +90,6 @@ public enum OledEncoder {
             output += [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 255]
         }
         return output
-    }
-
-    fileprivate static func validate(_ rgba: [UInt8], w: Int, h: Int) throws {
-        guard w > 0, h > 0, w <= Int.max / 4 / h, rgba.count == w * h * 4 else {
-            throw DeviceError.invalidArgument("OLED RGBA dimensions")
-        }
     }
 
     private static func pixel(_ rgba: [UInt8], at i: Int) -> UInt16 {
@@ -139,11 +134,12 @@ public struct OledRecipe: Codable, Sendable, Hashable {
 public enum OledFrameProcessor {
     public static func process(_ frames: [OledFrame], recipe: OledRecipe = OledRecipe(),
                                width: Int = OledEncoder.width, height: Int = OledEncoder.height,
-                               minFrameMs: Int = OledEncoder.minDelayMs) throws -> OledAnimation {
+                               minFrameMs: Int = OledEncoder.minDelayMs, format: DisplayPixelFormat = .rgb565,
+                               monoThreshold: UInt8 = 128) throws -> OledAnimation {
         guard let range = recipe.frameRange(count: frames.count) else {
             throw DeviceError.invalidArgument("OLED frame count")
         }
-        let minimum = min(Int(UInt16.max), max(OledEncoder.minDelayMs, minFrameMs))
+        let minimum = min(Int(UInt16.max), max(10, minFrameMs))
         return try OledAnimation(frames: range.map { index in
             try Task.checkCancellation()
             let frame = frames[index]
@@ -155,56 +151,15 @@ public enum OledFrameProcessor {
             } else {
                 delay = max(minimum, frame.delayMs)
             }
-            return OledFrame(rgba: try pixels(frame.rgba, width: width, height: height, recipe: recipe), delayMs: delay)
+            let rgba = try pixels(frame.rgba, width: width, height: height, recipe: recipe,
+                                  format: format, monoThreshold: monoThreshold)
+            return OledFrame(rgba: rgba, delayMs: delay)
         })
     }
 
-    /// The expanded 5/6/5 components round-trip through the wire encoder without quantizing twice.
-    public static func pixels(_ rgba: [UInt8], width: Int, height: Int, recipe: OledRecipe) throws -> [UInt8] {
-        try OledEncoder.validate(rgba, w: width, h: height)
-        let brightness = recipe.brightness.isFinite ? min(1.5, max(0.5, recipe.brightness)) : 1
-        let contrast = recipe.contrast.isFinite ? min(1.6, max(0.6, recipe.contrast)) : 1
-        let lut = (0..<256).map { min(255, max(0, ((Double($0) - 127.5) * contrast + 127.5) * brightness)) }
-        var result = [UInt8](repeating: 255, count: rgba.count)
-        if !recipe.dither {
-            for i in stride(from: 0, to: rgba.count, by: 4) {
-                if i.isMultiple(of: 4096) { try Task.checkCancellation() }
-                let alpha = Double(rgba[i + 3]) / 255
-                let r = UInt8(lut[Int(rgba[i])] * alpha) >> 3
-                let g = UInt8(lut[Int(rgba[i + 1])] * alpha) >> 2
-                let b = UInt8(lut[Int(rgba[i + 2])] * alpha) >> 3
-                result[i] = (r << 3) | (r >> 2)
-                result[i + 1] = (g << 2) | (g >> 4)
-                result[i + 2] = (b << 3) | (b >> 2)
-            }
-            return result
-        }
-        var current = [Double](repeating: 0, count: (width + 2) * 3)
-        var next = [Double](repeating: 0, count: current.count)
-        for y in 0..<height {
-            try Task.checkCancellation()
-            for x in 0..<width {
-                let pixel = (y * width + x) * 4
-                let alpha = Double(rgba[pixel + 3]) / 255
-                for channel in 0..<3 {
-                    let errorIndex = (x + 1) * 3 + channel
-                    let adjusted = lut[Int(rgba[pixel + channel])] * alpha
-                    let value = min(255, max(0, adjusted + current[errorIndex]))
-                    let bits = channel == 1 ? 6 : 5
-                    let maximum = (1 << bits) - 1
-                    let bin = Int((value * Double(maximum) / 255).rounded())
-                    let expanded = (bin << (8 - bits)) | (bin >> (2 * bits - 8))
-                    result[pixel + channel] = UInt8(expanded)
-                    let error = (value - Double(expanded)) / 16
-                    current[errorIndex + 3] += 7 * error
-                    next[errorIndex - 3] += 3 * error
-                    next[errorIndex] += 5 * error
-                    next[errorIndex + 3] += error
-                }
-            }
-            swap(&current, &next)
-            next.withUnsafeMutableBufferPointer { $0.update(repeating: 0) }
-        }
-        return result
+    public static func pixels(_ rgba: [UInt8], width: Int, height: Int, recipe: OledRecipe = .init(),
+                              format: DisplayPixelFormat = .rgb565, monoThreshold: UInt8 = 128) throws -> [UInt8] {
+        try DisplayQuantizer.pixels(rgba, width: width, height: height, recipe: recipe,
+                                    format: format, monoThreshold: monoThreshold)
     }
 }

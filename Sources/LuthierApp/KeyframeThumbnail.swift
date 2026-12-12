@@ -64,13 +64,25 @@ struct KeyframeThumbnail: View, Equatable {
 
     var body: some View {
         Canvas { context, size in
-            let scale = min(size.width / layout.width, size.height / layout.height)
-            context.translateBy(x: (size.width - layout.width * scale) / 2, y: (size.height - layout.height * scale) / 2)
+            let projection = KeyboardProjection(bounds: layout.boundingBox, fitting: size)
+            let gap = min(0.4, projection.unit * 0.08)
             for key in layout.keys {
-                let rect = CGRect(x: key.x * scale, y: key.y * scale, width: key.w * scale, height: key.h * scale)
+                let placement = projection.place(key)
+                var cap = context
+                cap.concatenate(placement.transform)
+                let rect = placement.rect.insetBy(dx: gap, dy: gap)
                 let rgb = colors[key.id] ?? RGB(0, 0, 0)
-                let color = rgb == RGB(0, 0, 0) ? Color(white: 0.19) : Color(rgb: rgb)
-                context.fill(Path(roundedRect: rect.insetBy(dx: 0.4, dy: 0.4), cornerRadius: 0.8), with: .color(color))
+                let color = rgb == RGB(0, 0, 0) ? theme.keyFace(special: false)[0] : Color(rgb: rgb)
+                cap.fill(Path(roundedRect: rect, cornerRadius: gap * 2), with: .color(color))
+            }
+            if let screen = layout.oledRect {
+                context.fill(Path(roundedRect: projection.rect(screen).insetBy(dx: gap, dy: gap), cornerRadius: gap),
+                             with: .color(.black))
+            }
+            for knob in layout.resolvedKnobs {
+                if let rect = knob.rect {
+                    context.fill(Path(ellipseIn: projection.rect(rect).insetBy(dx: gap, dy: gap)), with: .color(theme.muted))
+                }
             }
         }
         .frame(width: 104, height: 40)
@@ -81,7 +93,7 @@ struct KeyframeThumbnail: View, Equatable {
 struct FrameDurationButton: View {
     @Environment(\.studioTheme) private var theme
     let frame: Keyframe
-    let link: DeviceLink?
+    let maxFPS: Int?
     let apply: (Int, Bool) -> Void
     @State private var presented = false
     @State private var input = ""
@@ -106,8 +118,8 @@ struct FrameDurationButton: View {
                     TextField("10–10000", text: $input).textFieldStyle(ThemedTextFieldStyle())
                     Text("ms").foregroundStyle(theme.muted)
                 }
-                if let link, let ms = Int(input) {
-                    let interval = Int(ceil(1000 / Double(LightingScheduler.frameRate(for: link))))
+                if let maxFPS, let ms = Int(input) {
+                    let interval = Int(ceil(1000 / Double(maxFPS)))
                     if ms < interval {
                         Text("当前连接约每 \(interval) ms 刷新一次，部分帧可能跳过。").font(.caption).foregroundStyle(theme.muted)
                     }

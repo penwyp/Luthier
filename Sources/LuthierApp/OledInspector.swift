@@ -5,10 +5,11 @@ import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class OledPreviewPlayer {
+    var matrixFrame: OledFrame?
     private(set) var image: CGImage?
     private(set) var index = 0
     private(set) var isLoading = false
-    private(set) var error: String?
+    var error: String?
     private(set) var seekID = UUID()
     private(set) var adjustment: OledRecipe?
     private var generation = UUID()
@@ -99,7 +100,11 @@ struct OledPreviewBinding: ViewModifier {
         let player = studio.oledPreview
         let key = PreviewKey(asset: studio.selectedOledAsset, spec: spec, adjustment: player.adjustment,
                              playing: player.playing, seek: player.seekID)
-        content.task(id: key) { await player.play(asset: key.asset, spec: spec, renderer: studio.renderer) }
+        if spec.kind == .dotMatrix {
+            content.task(id: key) { await studio.playPixelFrames() }
+        } else {
+            content.task(id: key) { await player.play(asset: key.asset, spec: spec, renderer: studio.renderer) }
+        }
     }
 }
 
@@ -342,8 +347,20 @@ struct OledInspector: View {
 
     var body: some View {
         VStack(spacing: 9) {
-            OledPreviewSurface(studio: studio, spec: spec)
-                .transaction { $0.animation = nil }
+            if spec.kind == .dotMatrix {
+                if let preset = studio.previewNativePreset {
+                    Text("键盘正在显示「\(preset.title)」").font(.caption).foregroundStyle(theme.muted)
+                    StudioChip(title: "打开本地画板", icon: "pencil") {
+                        if let first = studio.displayAssets.first { studio.previewOledAsset(first.id) }
+                        else { studio.createPixelAsset() }
+                    }
+                } else {
+                    PixelEditorView(studio: studio, spec: spec).disabled(studio.isUploading)
+                }
+            } else {
+                OledPreviewSurface(studio: studio, spec: spec)
+                    .transaction { $0.animation = nil }
+            }
             previewActions
         }
         if supportsSlots && spec.nativePresets > 0 {
@@ -413,7 +430,7 @@ struct OledInspector: View {
 
     private var interaction: some View {
         let mode = spec.dualSlotMode(duration: duration, trigger: trigger, synced: studio.isOledSynced)
-        let triggers: [DualSlotInteractionEngine.Trigger] = studio.template?.layout.knob == nil
+        let triggers: [DualSlotInteractionEngine.Trigger] = studio.template?.layout.resolvedKnobs.isEmpty != false
             ? [.screen, .enter] : [.screen, .enter, .knob]
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
@@ -757,7 +774,7 @@ private struct OledAssetGrid: View {
                 .help("导入时的缩放方式")
                 StudioChip(title: "导入", icon: "plus") { importing = true }
             }
-            if studio.assets.isEmpty {
+            if studio.displayAssets.isEmpty {
                 Button { importing = true } label: {
                     VStack(spacing: 8) {
                         Image(systemName: "photo.badge.plus").font(.title2).foregroundStyle(theme.accent)
@@ -773,7 +790,7 @@ private struct OledAssetGrid: View {
                 .buttonStyle(.plain)
             }
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 10) {
-                ForEach(studio.assets) { asset in
+                ForEach(studio.displayAssets) { asset in
                     OledAssetCard(studio: studio, spec: spec, asset: asset) {
                         title = asset.name
                         renameID = asset.id

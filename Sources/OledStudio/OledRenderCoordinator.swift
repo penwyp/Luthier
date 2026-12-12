@@ -3,23 +3,30 @@ import KeyboardKit
 
 private struct FrameKey: Hashable {
     let assetID: String
+    let assetKind: DisplayAssetKind
+    let displayKind: DisplayKind
+    let pixelFormat: DisplayPixelFormat
     let revision: UInt64
     let index: Int
     let width: Int
     let height: Int
-    let brightness: Double
-    let contrast: Double
-    let dither: Bool
+    let recipe: OledRecipe
 
     init(_ asset: OledAssetSummary, index: Int, spec: OledSpec, recipe: OledRecipe) {
         assetID = asset.id
+        assetKind = asset.assetKind
+        displayKind = spec.kind
+        pixelFormat = spec.pixelFormat
         revision = asset.contentRevision
         self.index = index
         width = spec.width
         height = spec.height
-        brightness = recipe.brightness
-        contrast = recipe.contrast
-        dither = recipe.dither
+        // Exclude only playback settings so new pixel adjustments participate by default.
+        var pixelRecipe = recipe
+        pixelRecipe.trimStart = 0
+        pixelRecipe.trimEnd = .max
+        pixelRecipe.fpsOverride = nil
+        self.recipe = pixelRecipe
     }
 }
 
@@ -73,7 +80,8 @@ public actor OledRenderCoordinator {
         let raw = try await repository.frame(assetID: asset.id, index: index, revision: asset.contentRevision, spec: spec)
         try Task.checkCancellation()
         if let hit = cache.lookup(key) { return hit }
-        let pixels = try OledFrameProcessor.pixels(raw.rgba, width: spec.width, height: spec.height, recipe: asset.recipe)
+        let pixels = try OledFrameProcessor.pixels(raw.rgba, width: spec.width, height: spec.height,
+                                                   recipe: asset.recipe, format: spec.pixelFormat)
         let image = try OledAsset.previewImage(.init(rgba: pixels), spec: spec)
         let rendered = RenderedFrame(image: image, delayMs: raw.delayMs)
         renderCount += 1

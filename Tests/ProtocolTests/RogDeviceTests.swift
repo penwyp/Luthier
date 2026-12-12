@@ -197,7 +197,8 @@ struct RogDeviceTests {
             fixture.pairedReply = [0xa0, 0, 1, 0, UInt8(truncatingIfNeeded: pid), UInt8(pid >> 8), command, events]
         }
         let probe = OSAllocatedUnfairLock(initialState: fixture)
-        let transport = SimTransport(endpoints: match.endpoints, policy: RogFramePolicy.make(template: template)) { _, frame in
+        let transport = SimTransport(endpoints: match.endpoints, policy: RogFramePolicy.make(template: template),
+                                     classifier: RogResponseClassifier()) { _, frame in
             probe.withLock { $0.reply(to: frame) }
         }
         let device = try await RogDevice.connect(template: template, rule: match, transport: transport, store: store)

@@ -7,9 +7,11 @@ public struct DeviceIdentity: Sendable, Equatable {
     public let transportProductID: UInt16?
     public let locationID: UInt32?
     public let isBuiltIn: Bool
+    public let receiverTopology: ReceiverTopology?
 
     public init(link: DeviceLink, vid: UInt16, pid: UInt16, serial: String?, transportSerial: String? = nil,
-                transportProductID: UInt16? = nil, locationID: UInt32? = nil, isBuiltIn: Bool = false) {
+                transportProductID: UInt16? = nil, locationID: UInt32? = nil, isBuiltIn: Bool = false,
+                receiverTopology: ReceiverTopology? = nil) {
         self.link = link
         self.vid = vid
         self.pid = pid
@@ -18,10 +20,11 @@ public struct DeviceIdentity: Sendable, Equatable {
         self.transportProductID = transportProductID
         self.locationID = locationID
         self.isBuiltIn = isBuiltIn
+        self.receiverTopology = receiverTopology
     }
 }
 
-public struct BatteryInfo: Sendable, Equatable {
+public struct BatteryInfo: Codable, Sendable, Equatable {
     public var percent: UInt8
     public var idle: UInt8
     public var powerSaving: Bool
@@ -45,7 +48,7 @@ public struct BatteryInfo: Sendable, Equatable {
     }
 }
 
-public struct DeviceStatus: Sendable, Equatable {
+public struct DeviceStatus: Codable, Sendable, Equatable {
     public var firmware: String?
     public var receiverFirmware: String?
     public var oledFirmware: String?
@@ -218,16 +221,6 @@ public struct LightingEffect: Codable, Sendable, Equatable {
     }
 }
 
-public enum KeyLayer: String, Codable, Sendable {
-    case base, fn
-}
-
-public enum FirmwareAction: Codable, Sendable, Equatable {
-    case key(UInt16)
-    case restoreDefault
-    case disabled
-}
-
 public struct FirmwareMapping: Codable, Sendable, Equatable {
     public let keyID: String
     public let layer: KeyLayer
@@ -315,12 +308,86 @@ public struct DeviceSettingOptions: Sendable {
     public init() {}
 }
 
+extension KeyboardTemplate {
+    package func settingDescriptors(for link: DeviceLink, options: DeviceSettingOptions = .init()) -> [DeviceSettingDescriptor] {
+        if let dynamicSettings { return dynamicSettings }
+        var descriptors: [DeviceSettingDescriptor] = []
+        let rates = capabilities.pollingRates?.filter { $0.supports(link) } ?? []
+        if let first = rates.first {
+            let options = rates.map { rate in
+                OptionItem(code: rate.code, label: "\(rate.hz) Hz" + (rate.requiresAccessory == true ? "（需加速配件）" : ""))
+            }
+            descriptors.append(.init(id: "pollingCode", group: "性能", title: "回报率",
+                                     control: .picker(options), defaultValue: .uint8(first.code)))
+        }
+        if capabilities.deviceSettings == true {
+            descriptors += [
+                .init(id: "idleSleep", group: "电源", title: "自动休眠",
+                      control: .picker(options.idle.map { .init(code: $0.code, label: $0.title) }),
+                      defaultValue: .uint8(0)),
+                .init(id: "powerSaving", group: "电源", title: "节电模式",
+                      control: .segmented(options.power.map { .init(code: $0.code, label: $0.title) }),
+                      defaultValue: .uint8(0)),
+                .init(id: "lowBatteryThreshold", group: "电源", title: "低电量阈值",
+                      control: .picker(options.thresholds.map { .init(code: $0, label: $0 == 0 ? "关闭" : "\($0)%") }),
+                      defaultValue: .uint8(0)),
+            ]
+        }
+        return descriptors
+    }
+}
+
+extension DeviceStatus {
+    package var legacySettings: [String: SettingValue] {
+        var values: [String: SettingValue] = [:]
+        values["pollingCode"] = self.pollingCode.map(SettingValue.uint8)
+        if let battery = self.battery {
+            values["idleSleep"] = .uint8(battery.idle)
+            values["powerSaving"] = .uint8(battery.powerSavingCode ?? (battery.powerSaving ? 1 : 0))
+            values["lowBatteryThreshold"] = battery.lowBatteryThreshold.map(SettingValue.uint8)
+        }
+        return values
+    }
+}
+
 public extension DeviceSettings {
     var settingOptions: DeviceSettingOptions { .init() }
+
+    var settingDescriptors: [DeviceSettingDescriptor] {
+        guard let device = self as? any KeyboardDevice else { return [] }
+        return device.template.settingDescriptors(for: device.identity.link, options: settingOptions)
+    }
+
+    func readSettings() async throws -> [String: SettingValue] {
+        guard let device = self as? any KeyboardDevice else { return [:] }
+        let status = try await device.readStatus()
+        return status.legacySettings
+    }
+
+    func setSetting(_ id: String, value: SettingValue) async throws {
+        let code: UInt8?
+        switch value {
+        case let .uint8(byte): code = byte
+        case let .int(integer): code = UInt8(exactly: integer)
+        case let .option(option): code = UInt8(option)
+        default: code = nil
+        }
+        guard let code else { throw DeviceError.invalidArgument(id) }
+        switch id {
+        case "pollingCode": try await setPollingRate(code)
+        case "idleSleep": try await setIdleSleep(code)
+        case "powerSaving": try await setPowerSaving(code)
+        case "lowBatteryThreshold": try await setLowBatteryThreshold(code)
+        default: throw DeviceError.unsupported(id)
+        }
+    }
 }
 
 public protocol DeviceSettings: Sendable {
     var settingOptions: DeviceSettingOptions { get }
+    var settingDescriptors: [DeviceSettingDescriptor] { get }
+    func readSettings() async throws -> [String: SettingValue]
+    func setSetting(_ id: String, value: SettingValue) async throws
     func setPollingRate(_ code: UInt8) async throws
     func setIdleSleep(_ code: UInt8) async throws
     func setPowerSaving(_ code: UInt8) async throws
@@ -332,14 +399,47 @@ public protocol BatteryReporting: Sendable {
 }
 public extension OnboardEffects {
     var descriptors: [EffectDescriptor] { EffectKind.allCases.map(\.descriptor) }
+    var dynamicDescriptors: [DynamicEffectDescriptor] { descriptors.map(\.asDynamic) }
+    func readDynamicEffect() async throws -> DynamicEffectValue? { nil }
+    func setEffect(_ effect: DynamicEffectValue) async throws {
+        guard let legacy = effect.legacyEffect, effect.customValues.isEmpty,
+              descriptors.contains(where: { $0.kind == legacy.kind }) else {
+            throw DeviceError.unsupported(effect.effectID)
+        }
+        try await setEffect(legacy)
+    }
 }
 
 public protocol OnboardEffects: Sendable {
     var descriptors: [EffectDescriptor] { get }
+    var dynamicDescriptors: [DynamicEffectDescriptor] { get }
     func setEffect(_ effect: LightingEffect) async throws
+    func setEffect(_ effect: DynamicEffectValue) async throws
+    func readDynamicEffect() async throws -> DynamicEffectValue?
 }
+
+public struct DirectLightingProfile: Sendable, Equatable {
+    public var wiredMaxFPS: Int
+    public var wirelessMaxFPS: Int
+    public var restoreDelay: Duration
+
+    public init(wiredMaxFPS: Int = 60, wirelessMaxFPS: Int = 15, restoreDelay: Duration = .zero) {
+        self.wiredMaxFPS = wiredMaxFPS
+        self.wirelessMaxFPS = wirelessMaxFPS
+        self.restoreDelay = restoreDelay
+    }
+
+    public func maxFPS(for link: DeviceLink) -> Int {
+        max(1, link == .wired ? wiredMaxFPS : wirelessMaxFPS)
+    }
+}
+
 public protocol PerKeyLighting: Sendable {
+    var directLightingProfile: DirectLightingProfile { get }
     func acquireDirectLighting() async throws -> DirectLightingLease
+}
+public extension PerKeyLighting {
+    var directLightingProfile: DirectLightingProfile { .init() }
 }
 public protocol FirmwareKeymap: Sendable {
     func setMapping(_ mapping: FirmwareMapping) async throws
@@ -395,23 +495,37 @@ public protocol OledOverlays: Sendable {
 }
 public struct KnobOptions: Sendable {
     public init() {}
-    public let knobPresets: [(code: UInt16, title: String)] = [
+    public var knobPresets: [(code: UInt16, title: String)] = [
         (0x00BB, "音量加"), (0x00BC, "音量减"), (0x00B8, "静音"), (0x00B7, "播放暂停"),
         (0x00B4, "下一曲"), (0x00B5, "上一曲"), (0x01E8, "滚轮上"), (0x01E9, "滚轮下"),
         (0x01F2, "鼠标中键"), (0x00BD, "OLED 亮度+"), (0x00BE, "OLED 亮度−"),
         (0x00C7, "放大"), (0x00C8, "缩小"), (0x0000, "禁用"),
     ]
-    public let knobModes = ["音量", "媒体控制", "背光亮度", "OLED 亮度", "灯效切换", "灯光速度", "预留模式", "自定义模式"]
+    public var knobModes = ["音量", "媒体控制", "背光亮度", "OLED 亮度", "灯效切换", "灯光速度", "预留模式", "自定义模式"]
 
-    public let directions = ["向上", "按下", "向下"]
+    public var directions = ["向上", "按下", "向下"]
 }
 
 public extension KnobControl {
     var options: KnobOptions { .init() }
+    func options(for knobID: String) -> KnobOptions { options }
+    func setKnobAction(knobID: String, position: UInt8, action: UInt16) async throws {
+        try await setKnobAction(position: position, action: action)
+    }
+    func setKnobMode(knobID: String, mode: UInt8) async throws {
+        try await setKnobMode(mode)
+    }
+    func setKnobMode(knobID: String, mode: UInt8, enabled: Bool) async throws {
+        try await setKnobMode(mode, enabled: enabled)
+    }
 }
 
 public protocol KnobControl: Sendable {
     var options: KnobOptions { get }
+    func options(for knobID: String) -> KnobOptions
+    func setKnobAction(knobID: String, position: UInt8, action: UInt16) async throws
+    func setKnobMode(knobID: String, mode: UInt8) async throws
+    func setKnobMode(knobID: String, mode: UInt8, enabled: Bool) async throws
     func setKnobAction(position: UInt8, action: UInt16) async throws
     func setKnobMode(_ mode: UInt8) async throws
     func setKnobMode(_ mode: UInt8, enabled: Bool) async throws
@@ -481,7 +595,7 @@ extension CapabilitySet {
         case is (any OnboardEffects).Type: onboardEffects
         case is (any PerKeyLighting).Type, is (any DirectLightingRecovery).Type: perKeyDirect
         case is (any ProfileSwitching).Type: profileCount > 0
-        case is (any FirmwareKeymap).Type: firmwareKeymap
+        case is (any FirmwareKeymap).Type, is (any AdvancedKeyControl).Type: firmwareKeymap
         case is (any OledSlots).Type: oledSlots
         case is (any OledSpectrum).Type: oledSpectrum
         case is (any OledOverlays).Type: oledOverlays

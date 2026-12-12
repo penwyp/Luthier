@@ -5,13 +5,15 @@ import Testing
 struct TemplateTests {
     @Test func bundledLayoutsAndMatches() throws {
         let templates = try isolatedRegistry().load().templates
-        #expect(templates.map(\.id) == [
-            "asus.rog.azoth-extreme-se.ansi", "asus.rog.azoth-extreme.ansi", "generic.mac.ansi", "sim.generic-60",
-        ])
-        #expect(templates.map { $0.layout.keys.count } == [81, 81, 73, 61])
+        let ids = templates.map(\.id)
+        #expect(ids == Set(ids).sorted())
         for template in templates { try TemplateValidator.validate(template) }
 
-        let se = templates[0]
+        let se = try #require(templates.first { $0.id == "asus.rog.azoth-extreme-se.ansi" })
+        let extreme = try #require(templates.first { $0.id == "asus.rog.azoth-extreme.ansi" })
+        let generic = try #require(templates.first { $0.id == "generic.mac.ansi" })
+        let compact = try #require(templates.first { $0.id == "sim.generic-60" })
+        #expect([se, extreme, generic, compact].map { $0.layout.keys.count } == [81, 81, 73, 61])
         #expect(se.layout.keys.filter { $0.y == 0 }.map(\.ledId) == [0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96])
         #expect(se.layout.keys.filter { $0.y == 5 }.map(\.ledId) == [5, 13, 21, 53, 85, 93, 101, 109, 117, 125])
         #expect(se.layout.keys.first(where: { $0.id == "KeyA" })?.fwCode == 31)
@@ -21,11 +23,11 @@ struct TemplateTests {
         #expect(se.matches[1].pairedPid == 0x1cf1)
         #expect(se.matches[0].endpoints.map(\.reportId) == [nil, 3])
         #expect(se.matches[1].endpoints.map(\.reportId) == [1, 2, 4])
-        #expect(templates[1].layout == se.layout)
-        #expect(templates[1].matches[0].pid == 0x1b3f)
-        #expect(templates[1].matches[1].pairedPid == 0x1b42)
-        #expect(templates[3].oled == nil)
-        #expect(templates[3].layout.knob == nil)
+        #expect(extreme.layout == se.layout)
+        #expect(extreme.matches[0].pid == 0x1b3f)
+        #expect(extreme.matches[1].pairedPid == 0x1b42)
+        #expect(compact.oled == nil)
+        #expect(compact.layout.knob == nil)
     }
 
     @Test func bundledOledPresets() throws {
@@ -60,7 +62,7 @@ struct TemplateTests {
     }
 
     @Test func rejectsInvalidKeysAndMatches() throws {
-        let original = try #require(try isolatedRegistry().load().templates.first)
+        let original = try #require(try isolatedRegistry().load().templates.first { $0.id == "asus.rog.azoth-extreme-se.ansi" })
         var template = original
         template.layout.keys[1].id = template.layout.keys[0].id
         #expect(throws: TemplateError.self) { try TemplateValidator.validate(template) }

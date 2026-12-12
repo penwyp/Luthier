@@ -6,6 +6,7 @@ public enum RuleConflict: Sendable, Equatable {
     case overridesGlobal(HostRemapRule)
     case overridesMacFunctionRow(UInt16)
     case systemShortcutWarning(String)
+    case advancedTriggerWarning(String)
     case mergedInputs([String])
 }
 

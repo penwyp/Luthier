@@ -6,6 +6,8 @@ struct DeviceSettingsPopover: View {
     let studio: StudioModel
     @State private var diagnostics = false
     @State private var showEvents = false
+    @State private var endpoints = ""
+    @State private var copyStatus: String?
 
     var body: some View {
         ScrollView {
@@ -23,9 +25,8 @@ struct DeviceSettingsPopover: View {
                             FormRow("电量") { Text("\(battery.percent)%" + (battery.millivolts.map { " · \($0) mV" } ?? "")) }
                         }
                     }
-                    if studio.capability((any DeviceSettings).self) != nil {
-                        Divider()
-                        InspectorFormGrid { hardwareSettings(template) }
+                    if !studio.settingDescriptors.isEmpty, let link = studio.device?.identity.link {
+                        hardwareSettings(link)
                     }
                 }
                 Divider()
@@ -46,60 +47,58 @@ struct DeviceSettingsPopover: View {
             .padding(16)
             .foregroundStyle(theme.text)
         }
-        .frame(width: 354)
+        .frame(width: 376)
         .frame(maxHeight: 560)
         .fixedSize(horizontal: false, vertical: true)
         .background(theme.surface)
     }
 
     @ViewBuilder
-    private func hardwareSettings(_ template: KeyboardTemplate) -> some View {
-        let options = template.capabilities.pollingRates?.filter { option in
-            studio.device.map { option.supports($0.identity.link) } ?? false
-        } ?? []
-        if !options.isEmpty {
-            let choices = options.map { option in
-                (option.code, "\(option.hz) Hz" + (option.requiresAccessory == true ? "（需加速配件）" : ""))
+    private func hardwareSettings(_ link: DeviceLink) -> some View {
+        let state = studio.settings
+        DescriptorForm(descriptors: studio.settingDescriptors, link: link, confirmed: state.confirmed,
+                       drafts: state.drafts, failures: state.failures, edit: studio.editSetting)
+            .disabled(!studio.canWriteHardware)
+        if let error = state.readError {
+            HStack {
+                Text(error).font(.caption).foregroundStyle(theme.emphasisText)
+                Spacer()
+                StudioChip(title: "重新读取", icon: "arrow.clockwise") {
+                    studio.perform { await studio.refreshStatus() }
+                }.disabled(!studio.canWriteHardware)
             }
-            setting("回报率", current: studio.status.pollingCode, choices: choices) {
-                try await $0.setPollingRate($1)
-            }
+        } else if let notice = state.notice {
+            Text(notice).font(.caption).foregroundStyle(theme.accentText)
         }
-        if template.capabilities.deviceSettings == true,
-           let choices = studio.capability((any DeviceSettings).self)?.settingOptions {
-            let battery = studio.status.battery
-            setting("闲置休眠", current: battery?.idle, choices: choices.idle) {
-                try await $0.setIdleSleep($1)
+        if !state.drafts.isEmpty {
+            HStack {
+                ThemedSecondaryButton("放弃草稿", action: studio.discardSettingDrafts)
+                ThemedPrimaryButton(state.failures.isEmpty ? "应用更改" : "重试未完成的更改", fullWidth: true,
+                                    action: studio.applySettings)
             }
-            setting("省电", current: battery?.powerSavingCode, choices: choices.power) {
-                try await $0.setPowerSaving($1)
-            }
-            let thresholds = choices.thresholds.map { ($0, $0 == 0 ? "关闭" : "\($0)%") }
-            setting("低电量提醒", current: battery?.lowBatteryThreshold, choices: thresholds, unknown: { "\($0)%" }) {
-                try await $0.setLowBatteryThreshold($1)
-            }
-        }
-    }
-
-    private func setting(_ label: String, current: UInt8?, choices: [(code: UInt8, title: String)],
-                         unknown: @escaping (UInt8) -> String = { _ in "未识别" },
-                         write: @escaping @Sendable (any DeviceSettings, UInt8) async throws -> Void) -> some View {
-        let values = choices.map { Optional($0.code) }
-        let options = values.contains(current) ? values : [current] + values
-        let selection = Binding(get: { current }, set: { code in
-            guard let code, values.contains(code) else { return }
-            studio.changeDeviceSettings { try await write($0, code) }
-        })
-        return FormRow(label) {
-            ThemedSelectMenu(label, options: options, selection: selection) { code in
-                guard let code else { return "未读取" }
-                return choices.first { $0.code == code }?.title ?? unknown(code)
-            }
+            .disabled(!studio.canWriteHardware)
         }
     }
 
     private var diagnosticControls: some View {
         VStack(alignment: .leading, spacing: 8) {
+            InspectorFormGrid {
+                FormRow("记忆方式") { Text(studio.storageDescription) }
+                FormRow("HID 报告") { Text(endpoints) }
+            }
+            .task(id: studio.selection) {
+                copyStatus = nil
+                if studio.demo { endpoints = studio.demoEndpointSummary }
+                else if studio.device == nil { endpoints = "未连接" }
+                else { endpoints = await studio.probeEndpoints(copy: false) }
+            }
+            ThemedSecondaryButton("复制诊断摘要", icon: "doc.on.doc", fullWidth: true) {
+                Task { copyStatus = await studio.probeEndpoints(copy: true) }
+            }
+            Text(copyStatus ?? (studio.demo || studio.device == nil
+                 ? "kbctl probe 格式 · 所有 HID 端点，序列号已脱敏"
+                 : "kbctl probe 格式 · 当前键盘，序列号已脱敏"))
+                .font(.caption).foregroundStyle(theme.muted)
             HStack {
                 ThemedSecondaryButton("验证安全策略", icon: "checkmark.shield", fullWidth: true) { studio.verifyPolicy() }
                 ThemedSecondaryButton("恢复键盘灯效", icon: "lightbulb", fullWidth: true) { studio.recoverLighting() }

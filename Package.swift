@@ -8,6 +8,7 @@ let package = Package(
         .library(name: "KeyboardKit", targets: ["KeyboardKit"]),
         .library(name: "HIDTransport", targets: ["HIDTransport"]),
         .library(name: "DriverASUSRog", targets: ["DriverASUSRog"]),
+        .library(name: "DriverVgn", targets: ["DriverVgn"]),
         .library(name: "DriverSimulated", targets: ["DriverSimulated"]),
         .library(name: "DriverGenericMac", targets: ["DriverGenericMac"]),
         .library(name: "DriverRegistry", targets: ["DriverRegistry"]),
@@ -25,10 +26,11 @@ let package = Package(
         ]),
         .target(name: "StateStore", dependencies: ["KeyboardKit"]),
         .target(name: "DriverASUSRog", dependencies: ["KeyboardKit", "HIDTransport", "StateStore"]),
+        .target(name: "DriverVgn", dependencies: ["KeyboardKit", "HIDTransport", "StateStore"]),
         .target(name: "DriverSimulated", dependencies: ["KeyboardKit", "HIDTransport"]),
         .target(name: "DriverGenericMac", dependencies: ["KeyboardKit"], linkerSettings: [.linkedFramework("IOKit")]),
         .target(name: "DriverRegistry", dependencies: [
-            "KeyboardKit", "HIDTransport", "DriverASUSRog", "DriverSimulated", "DriverGenericMac", "StateStore",
+            "KeyboardKit", "HIDTransport", "DriverASUSRog", "DriverVgn", "DriverSimulated", "DriverGenericMac", "StateStore",
         ]),
         .target(name: "LightingEngine", dependencies: ["KeyboardKit"]),
         .target(name: "OledStudio", dependencies: ["KeyboardKit"], linkerSettings: [
@@ -42,13 +44,15 @@ let package = Package(
             "KeyboardKit", "HIDTransport", "DriverRegistry", "DriverSimulated", "StateStore", "LightingEngine", "OledStudio", "MacRemap",
         ]),
         .testTarget(name: "AppTests", dependencies: [
-            "LuthierApp", "KeyboardKit", "DriverASUSRog", "DriverSimulated", "LightingEngine", "MacRemap", "OledStudio",
+            "LuthierApp", "KeyboardKit", "DriverASUSRog", "DriverGenericMac", "DriverSimulated", "LightingEngine", "MacRemap", "OledStudio",
         ]),
         .testTarget(name: "EngineTests", dependencies: ["KeyboardKit", "DriverSimulated", "LightingEngine", "OledStudio", "MacRemap"]),
-        .executableTarget(name: "kbctl", dependencies: ["DriverRegistry", "DriverASUSRog", "DriverSimulated", "KeyboardKit"]),
+        .executableTarget(name: "kbctl", dependencies: ["DriverRegistry", "DriverSimulated", "HIDTransport", "KeyboardKit"]),
         .testTarget(name: "TemplateTests", dependencies: ["KeyboardKit"]),
         .testTarget(name: "PolicyTests", dependencies: ["KeyboardKit", "HIDTransport", "DriverASUSRog"]),
-        .testTarget(name: "ProtocolTests", dependencies: ["KeyboardKit", "LightingEngine", "HIDTransport", "DriverASUSRog", "StateStore"]),
-        .testTarget(name: "SimulatorTests", dependencies: ["KeyboardKit", "DriverRegistry", "DriverSimulated"]),
+        .testTarget(name: "ProtocolTests", dependencies: [
+            "KeyboardKit", "LightingEngine", "HIDTransport", "DriverASUSRog", "DriverVgn", "DriverRegistry", "StateStore",
+        ]),
+        .testTarget(name: "SimulatorTests", dependencies: ["KeyboardKit", "DriverRegistry", "DriverSimulated", "StateStore"]),
     ]
 )

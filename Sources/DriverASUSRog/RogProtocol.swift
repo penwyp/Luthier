@@ -118,7 +118,7 @@ public enum RogReply {
     }
 
     private static func require(_ reply: [UInt8], prefix: [UInt8], size: Int) throws {
-        if reply.starts(with: [0xff, 0xaa]) { throw TransportError.nak }
+        if RogResponseClassifier().classify(payload: reply, expectedPrefix: prefix) == .nak { throw TransportError.nak }
         guard reply.starts(with: prefix) else { throw RogProtocolError.unexpectedReply }
         guard reply.count >= size else { throw RogProtocolError.truncatedReply }
     }
@@ -227,6 +227,7 @@ public enum RogFrame {
 
     public static func keymap(code: UInt16, layer: KeyLayer, action: UInt16) throws -> [UInt8] {
         guard (1...255).contains(code) else { throw DeviceError.invalidArgument("firmware key code") }
+        guard layer == .base || layer == .fn else { throw DeviceError.unsupported("ROG firmware layer") }
         let source = layer == .fn ? 0x9f00 | code : code
         return [0x51, 0x20] + le16(source) + le16(action)
     }

@@ -11,7 +11,7 @@ public struct GenericMacDevice: KeyboardDevice {
     public init(template: KeyboardTemplate, identity: DeviceIdentity) throws {
         try TemplateValidator.validate(template)
         guard template.driver == Self.driverID, template.capabilities.enabledNames.isEmpty,
-              template.capabilities.profileCount == 0, template.oled == nil, template.layout.knob == nil else {
+              template.capabilities.profileCount == 0, template.oled == nil, template.layout.resolvedKnobs.isEmpty else {
             throw TemplateError.invalid("Generic Mac keyboards cannot advertise vendor capabilities")
         }
         self.template = template
@@ -21,7 +21,18 @@ public struct GenericMacDevice: KeyboardDevice {
     public func readStatus() async throws -> DeviceStatus { DeviceStatus() }
     public func capability<C>(_ type: C.Type) -> C? { nil }
 
-    public static func discover(template: KeyboardTemplate, link: DeviceLink?) throws -> [GenericMacDevice] {
+    // A failed vendor handshake must not turn a known shared receiver into an
+    // ordinary wired keyboard eligible for system remapping.
+    package static func connection(transport: String, vid: UInt16, pid: UInt16, rules: [DeviceMatchRule]) -> DeviceLink {
+        if transport.hasPrefix("Bluetooth") { return .bluetooth }
+        let shared = transport == "USB" && rules.contains {
+            $0.vid == vid && $0.pid == pid && $0.resolvedReceiverTopology == .sharedMultiDevice
+        }
+        return shared ? .receiver : .wired
+    }
+
+    public static func discover(template: KeyboardTemplate, link: DeviceLink?,
+                                knownRules: [DeviceMatchRule] = []) throws -> [GenericMacDevice] {
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         let matching = [
             kIOHIDDeviceUsagePageKey as String: 1,
@@ -41,15 +52,18 @@ public struct GenericMacDevice: KeyboardDevice {
             let transport = string(kIOHIDTransportKey) ?? ""
             // Virtual keyboards must never act as a fallback for a physical keyboard.
             guard ["USB", "Bluetooth", "Bluetooth Low Energy", "SPI", "I2C", "FIFO", "Serial"].contains(transport) else { continue }
-            let connection: DeviceLink = transport.hasPrefix("Bluetooth") ? .bluetooth : .wired
-            guard link == nil || link == connection else { continue }
             let vid = number(kIOHIDVendorIDKey)
             let pid = number(kIOHIDProductIDKey)
+            let connection = Self.connection(transport: transport, vid: vid, pid: pid, rules: knownRules)
+            let shared = connection == .receiver
+            guard link == nil || link == connection else { continue }
             let serial = string(kIOHIDSerialNumberKey)
             let location = (IOHIDDeviceGetProperty(device, kIOHIDLocationIDKey as CFString) as? NSNumber)?.uint32Value
             let builtIn = number(kIOHIDBuiltInKey) != 0 || !["USB", "Bluetooth", "Bluetooth Low Energy"].contains(transport)
-            let identity = DeviceIdentity(link: connection, vid: vid, pid: pid, serial: serial,
-                                          locationID: location == 0 ? nil : location, isBuiltIn: builtIn)
+            let identity = DeviceIdentity(link: connection, vid: vid, pid: pid, serial: shared ? nil : serial,
+                                          transportSerial: shared ? serial : nil, transportProductID: shared ? pid : nil,
+                                          locationID: location == 0 ? nil : location, isBuiltIn: builtIn,
+                                          receiverTopology: shared ? .sharedMultiDevice : nil)
             guard !result.contains(where: { $0.identity == identity }) else { continue }
             var resolved = template
             if let name = string(kIOHIDProductKey), !name.isEmpty { resolved.model = name }

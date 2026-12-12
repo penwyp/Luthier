@@ -26,42 +26,98 @@ final class AppIconCache {
     }
 }
 
+private extension EnvironmentValues {
+    @Entry var stageDisplay: DisplaySpec?
+}
+
 struct KeyboardStage: View {
     @Environment(\.studioTheme) private var theme
     let studio: StudioModel
     let template: KeyboardTemplate
     let canvas: KeycapCanvas
+    @State private var zoom: CGFloat = 1
+    @GestureState private var pinch: CGFloat = 1
+
+    private func scale(_ magnification: CGFloat) -> CGFloat {
+        min(5, max(1, zoom * magnification))
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Text(template.model)
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .tracking(1.4).lineLimit(1)
-                Text(template.formFactor).font(.caption2.monospaced())
-                Spacer()
-                if let firmware = studio.status.firmware { Text("FW \(firmware)").font(.caption2.monospaced()) }
-                Capsule().fill(theme.accent).frame(width: 12, height: 3).shadow(color: theme.accent, radius: 5)
+        GeometryReader { proxy in
+            let padding = min(22, max(6, min(proxy.size.width, proxy.size.height) * 0.035))
+            let rim = padding * 0.4
+            let spacing = padding * 0.55
+            let chrome = (padding + rim) * 2
+            let available = CGSize(width: max(0, proxy.size.width - chrome),
+                                   height: max(0, proxy.size.height - chrome - spacing - 20))
+            let fit = KeyboardProjection(bounds: template.layout.boundingBox, fitting: available)
+            let factor = scale(pinch)
+            VStack(spacing: spacing) {
+                header.frame(width: fit.size.width + 2 * rim, height: 20)
+                // Real layout dimensions change with magnification. Native two-finger
+                // scrolling pans without taking over one-finger painting or selection.
+                ScrollView([.horizontal, .vertical]) {
+                    canvas
+                        .environment(\.stageDisplay, template.oled)
+                        .frame(width: fit.size.width * factor, height: fit.size.height * factor)
+                        .padding(rim)
+                }
+                .defaultScrollAnchor(.center)
+                .scrollIndicators(.hidden)
+                .scrollDisabled(factor == 1)
+                .frame(width: fit.size.width + 2 * rim, height: fit.size.height + 2 * rim)
+                .background(theme.plate)
+                .clipShape(.rect(cornerRadius: 13))
+                .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(theme.line).allowsHitTesting(false) }
+                .contentShape(Rectangle())
+                .simultaneousGesture(MagnifyGesture()
+                    .updating($pinch) { value, state, _ in state = value.magnification }
+                    .onEnded { zoom = scale($0.magnification) })
             }
-            .foregroundStyle(theme.muted)
-            .padding(.horizontal, 4)
-            canvas
-                .padding(5)
-                .background(theme.plate, in: RoundedRectangle(cornerRadius: 13))
-                .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(theme.line) }
+            .padding(padding)
+            .background(LinearGradient(colors: theme.chassis, startPoint: .topLeading, endPoint: .bottomTrailing),
+                        in: .rect(cornerRadius: theme.isDark ? 19 : 23))
+            .overlay { RoundedRectangle(cornerRadius: theme.isDark ? 19 : 23).strokeBorder(theme.line).allowsHitTesting(false) }
+            .shadow(color: (theme.isDark ? Color.black : theme.pink).opacity(theme.isDark ? 0.57 : 0.22),
+                    radius: 22, y: 16)
+            .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }
-        .padding(13)
-        .background {
-            RoundedRectangle(cornerRadius: theme.isDark ? 19 : 23)
-                .fill(LinearGradient(colors: theme.chassis, startPoint: .topLeading, endPoint: .bottomTrailing))
+        .onChange(of: template.id) { zoom = 1 }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Text(template.model)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .tracking(1.4)
+            Text(template.formFactor).font(.caption2.monospaced())
+            Spacer(minLength: 0)
+            if let firmware = studio.status.firmware { Text("FW \(firmware)").font(.caption2.monospaced()) }
+            // Some templates describe a real knob without a physical position.
+            ForEach(Array(template.layout.resolvedKnobs.enumerated()), id: \.element.id) { index, knob in
+                if knob.rect == nil {
+                    StageKnob(knob: knob, number: index + 1, diameter: 20,
+                              selected: canvas.selectedKnobID == knob.id, onKnob: canvas.onKnob)
+                }
+            }
+            Button { zoom = 1 } label: {
+                HStack(spacing: 5) {
+                    Text("\(Int((scale(pinch) * 100).rounded()))%").monospacedDigit()
+                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(scale(pinch) > 1 ? theme.accentText : theme.muted)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("复位键盘视图")
+            .help("捏合放大，双指滚动平移，点按复位")
+            .layoutPriority(1)
+            Capsule().fill(theme.accent).frame(width: 12, height: 3).shadow(color: theme.accent, radius: 5)
         }
-        .overlay {
-            RoundedRectangle(cornerRadius: theme.isDark ? 19 : 23).strokeBorder(theme.line)
-        }
-        .shadow(color: (theme.isDark ? Color.black : theme.pink).opacity(theme.isDark ? 0.57 : 0.22),
-                radius: 22, y: 16)
-        .frame(maxWidth: 920)
-        .padding(.horizontal, 9)
+        .lineLimit(1)
+        .foregroundStyle(theme.muted)
+        .padding(.horizontal, 4)
     }
 }
 
@@ -77,6 +133,7 @@ struct KeycapCanvas: View {
     }
 
     @Environment(\.studioTheme) private var theme
+    @Environment(\.stageDisplay) private var display
     let layout: KeyboardLayout
     let mode: Mode
     var colors: [String: RGB] = [:]
@@ -88,55 +145,95 @@ struct KeycapCanvas: View {
     var nativePreset: OledPresetDescriptor?
     var slotLabel: String?
     var oledSelected = false
-    var knobSelected = false
+    var selectedKnobID: String?
     var onOLED: (() -> Void)?
     var onOLEDDoubleTap: (() -> Void)?
-    var onKnob: (() -> Void)?
+    var onKnob: ((String) -> Void)?
     var onPaintFinished: () -> Void = {}
     var onKey: (KeyDescriptor) -> Void = { _ in }
 
     @State private var lastPainted: String?
     @State private var paintLocation: CGPoint?
+    @State private var hoveredKey: String?
 
     var body: some View {
         GeometryReader { geometry in
-            let unit = min(geometry.size.width / layout.width, geometry.size.height / layout.height)
-            let origin = CGPoint(x: (geometry.size.width - layout.width * unit) / 2,
-                                 y: (geometry.size.height - layout.height * unit) / 2)
-
+            let projection = KeyboardProjection(bounds: layout.boundingBox, fitting: geometry.size)
+            let keys = layout.keys.map(projection.place)
+            let board = CGRect(origin: .zero, size: geometry.size)
+            let viewport = geometry.bounds(of: .scrollView) ?? board
+            // Keep the drawing surface near viewport size even on large Retina
+            // displays at full zoom. Allow for a shadow just outside each cap.
+            let surface = viewport.insetBy(dx: -16, dy: -16).intersection(board)
             ZStack(alignment: .topLeading) {
-                Canvas { context, _ in
-                    for key in layout.keys {
-                        let rect = pixelRect(key.rect, unit: unit, origin: origin).insetBy(dx: 1.8, dy: 1.8)
-                        draw(key, in: rect, unit: unit, context: context)
+                if !surface.isEmpty {
+                    Canvas { context, _ in
+                        let offset = CGAffineTransform(translationX: -surface.minX, y: -surface.minY)
+                        for placement in keys where surface.intersects(placement.rect.applying(placement.transform)) {
+                            var cap = context
+                            cap.concatenate(placement.transform.concatenating(offset))
+                            draw(placement.key, in: placement.rect, context: cap)
+                        }
                     }
+                    .frame(width: surface.width, height: surface.height)
+                    .offset(x: surface.minX, y: surface.minY)
+                    .accessibilityHidden(true)
                 }
-                .accessibilityHidden(true)
                 if mode == .paint {
                     Color.clear.contentShape(Rectangle())
-                        .gesture(paintGesture(unit: unit, origin: origin))
+                        .gesture(paintGesture(keys: keys, unit: projection.unit, viewport: viewport))
+                        .onDisappear(perform: finishPainting)
                 }
-                if mode == .keymapSelect {
-                    ForEach(layout.keys, id: \.id) { key in
-                        let rect = pixelRect(key.rect, unit: unit, origin: origin)
-                        Button { onKey(key) } label: { Color.clear.contentShape(Rectangle()) }
-                            .buttonStyle(.plain)
-                            .frame(width: rect.width, height: rect.height)
-                            .position(x: rect.midX, y: rect.midY)
-                            .accessibilityLabel(key.macLegend ?? key.label)
-                            .accessibilityValue(mappings[key.id]?.accessibilityText ?? "")
-                            .help(mappings[key.id]?.accessibilityText ?? "")
+                if mode == .keymapSelect { keySelection(keys) }
+                if let screenRect = layout.oledRect { screen(in: projection.rect(screenRect)) }
+                ForEach(Array(layout.resolvedKnobs.enumerated()), id: \.element.id) { index, knob in
+                    if let source = knob.rect {
+                        let bounds = projection.rect(source)
+                        StageKnob(knob: knob, number: index + 1, diameter: min(bounds.width, bounds.height) * 0.9,
+                                  selected: selectedKnobID == knob.id, onKnob: onKnob)
+                            .position(x: bounds.midX, y: bounds.midY)
                     }
                 }
-                if let oled = layout.oledRect { screen(in: pixelRect(oled, unit: unit, origin: origin)) }
-                if let knob = layout.knob?.rect { dial(in: pixelRect(knob, unit: unit, origin: origin)) }
             }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
         }
-        .aspectRatio(layout.width / layout.height, contentMode: .fit)
     }
 
-    private func draw(_ key: KeyDescriptor, in rect: CGRect, unit: CGFloat, context: GraphicsContext) {
-        let radius = min(theme.isDark ? 7.0 : 9.0, unit * 0.17)
+    private func keySelection(_ keys: [KeyPlacement]) -> some View {
+        Color.clear.contentShape(Rectangle())
+            .onTapGesture { location in
+                if let hit = keys.first(where: { $0.contains(location) }) { onKey(hit.key) }
+            }
+            .onContinuousHover { phase in
+                switch phase {
+                case let .active(point): hoveredKey = keys.first(where: { $0.contains(point) })?.key.id
+                case .ended: hoveredKey = nil
+                }
+            }
+            .help(hoveredKey.flatMap { mappings[$0]?.accessibilityText } ?? "")
+            .accessibilityChildren {
+                ZStack(alignment: .topLeading) {
+                    ForEach(keys, id: \.key.id) { placement in
+                        let key = placement.key
+                        let bounds = placement.rect.applying(placement.transform)
+                        Button { onKey(key) } label: { Color.clear }
+                            .buttonStyle(.plain)
+                            .frame(width: bounds.width, height: bounds.height)
+                            .position(x: bounds.midX, y: bounds.midY)
+                            .accessibilityLabel(key.macLegend ?? key.label)
+                            .accessibilityValue(mappings[key.id]?.accessibilityText ?? "")
+                            .accessibilityAddTraits(selectedKey == key.id ? .isSelected : [])
+                    }
+                }
+            }
+    }
+
+    private func draw(_ key: KeyDescriptor, in bounds: CGRect, context: GraphicsContext) {
+        let side = min(bounds.width, bounds.height)
+        let gap = min(3, side * 0.042)
+        let rect = bounds.insetBy(dx: gap, dy: gap)
+        let depth = min(1.5, side / 40)
+        let radius = min(theme.isDark ? 10 : 12, side * 0.17)
         let pressed = pressedKeys.contains(key.id)
         let active = selectedKey == key.id
         let combo = comboKeys.contains(key.id)
@@ -144,34 +241,56 @@ struct KeycapCanvas: View {
         let rgb = colors[key.id]
         let light = pressed ? theme.accent : rgb.flatMap { $0 == RGB(0, 0, 0) ? nil : Color(rgb: $0) }
         let shell = Path(roundedRect: rect, cornerRadius: radius)
-        let face = CGRect(x: rect.minX + 2, y: rect.minY + (pressed ? 3 : 1.4),
-                          width: max(0, rect.width - 4), height: max(0, rect.height - (pressed ? 4.5 : 6)))
-        let top = Path(roundedRect: face, cornerRadius: max(2, radius - 1.5))
+        let face = CGRect(x: rect.minX + 2 * depth, y: rect.minY + (pressed ? 3 : 1.4) * depth,
+                          width: rect.width - 4 * depth, height: rect.height - (pressed ? 4.5 : 6) * depth)
+        let top = Path(roundedRect: face, cornerRadius: radius - depth)
         context.fill(shell, with: .color(theme.skirt))
         if let light {
             context.drawLayer { layer in
-                layer.addFilter(.shadow(color: light.opacity(pressed ? 0.85 : 0.46), radius: 5))
-                layer.stroke(shell, with: .color(light.opacity(pressed ? 0.95 : 0.57)), lineWidth: 1.4)
+                layer.addFilter(.shadow(color: light.opacity(pressed ? 0.85 : 0.46), radius: 5 * depth))
+                layer.stroke(shell, with: .color(light.opacity(pressed ? 0.95 : 0.57)), lineWidth: 1.4 * depth)
             }
         }
         context.fill(top, with: .linearGradient(Gradient(colors: theme.keyFace(special: special)),
                                                 startPoint: CGPoint(x: face.midX, y: face.minY),
                                                 endPoint: CGPoint(x: face.midX, y: face.maxY)))
         if let light { context.fill(top, with: .color(light.opacity(pressed ? 0.40 : (theme.isDark ? 0.34 : 0.24)))) }
-        context.stroke(top, with: .color(.white.opacity(theme.isDark ? 0.16 : 0.91)), lineWidth: 0.8)
-        if active || combo { context.stroke(shell, with: .color(combo ? theme.accent : theme.pink), lineWidth: 2) }
+        context.stroke(top, with: .color(.white.opacity(theme.isDark ? 0.16 : 0.91)), lineWidth: 0.8 * depth)
+        if active || combo { context.stroke(shell, with: .color(combo ? theme.accent : theme.pink), lineWidth: 2 * depth) }
 
+        var lettering = context
+        lettering.clip(to: top)
+        legends(key, in: face, context: lettering)
+    }
+
+    private func legends(_ key: KeyDescriptor, in face: CGRect, context: GraphicsContext) {
+        let area = face.insetBy(dx: min(3, face.width * 0.07), dy: min(2, face.height * 0.04))
+        guard min(area.width, area.height) >= 5 else { return }
         let mapping = mappings[key.id]
-        let label = mode == .keymapSelect ? (key.macLegend ?? key.label) : key.label
-        let size = min(12, unit * 0.25)
-        context.draw(Text(label).font(.system(size: size, weight: .semibold)).foregroundStyle(theme.text),
-                     at: CGPoint(x: face.midX, y: face.midY - (mapping == nil ? 0 : unit * 0.12)))
+        let hasRoomForMapping = mapping != nil && area.height >= 18 && area.width >= 14
+        let legend = hasRoomForMapping ? area.divided(atDistance: area.height * 0.53, from: .minYEdge).slice : area
+        let mac = key.macLegend.flatMap { $0.isEmpty ? nil : $0 }
+        if let mac, mac != key.label, legend.width >= 38, legend.height >= 24 {
+            let rows = legend.divided(atDistance: legend.height * 0.52, from: .minYEdge)
+            caption(key.label, in: rows.slice, size: 15, color: theme.text, context: context)
+            caption(mac, in: rows.remainder, size: 13, color: theme.muted, context: context)
+        } else if legend.width >= 19, legend.height >= 10 {
+            let text = mode == .keymapSelect ? mac ?? key.label : key.label
+            caption(text, in: legend, size: min(15, 0.4 * min(face.width, face.height)), color: theme.text, context: context)
+        } else {
+            let text = mac ?? key.label
+            caption(String(text.prefix(1)), in: legend, size: 9, color: theme.text, context: context)
+        }
+
         guard let mapping else { return }
-        let dot = Path(ellipseIn: CGRect(x: face.maxX - 7.5, y: face.minY + 3, width: 4.5, height: 4.5))
+        let diameter = min(4.5, min(area.width, area.height) * 0.15)
+        let dot = Path(ellipseIn: CGRect(x: area.maxX - diameter, y: area.minY, width: diameter, height: diameter))
         if mapping.origin == .keyboard { context.fill(dot, with: .color(theme.accent)) }
-        else { context.stroke(dot, with: .color(theme.accent), lineWidth: 1) }
-        let center = CGPoint(x: face.midX, y: face.midY + face.height * 0.23)
-        let iconSize = min(face.height * 0.42, 16)
+        else { context.stroke(dot, with: .color(theme.accent), lineWidth: min(1, diameter / 3)) }
+        guard hasRoomForMapping else { return }
+        let detail = CGRect(x: area.minX, y: legend.maxY, width: area.width, height: area.maxY - legend.maxY)
+        let center = CGPoint(x: detail.midX, y: detail.midY)
+        let iconSize = min(detail.height, detail.width * 0.8, 20)
         func symbol(_ name: String, color: Color) {
             let image = Text(Image(systemName: name)).font(.system(size: iconSize * 0.8, weight: .semibold))
             context.draw(image.foregroundStyle(color), at: center)
@@ -182,7 +301,7 @@ struct KeycapCanvas: View {
                 symbol("app.dashed", color: theme.muted)
                 return
             }
-            let wide = face.width >= iconSize + 28
+            let wide = detail.width >= iconSize + 28 && detail.height >= 11
             let rect = CGRect(x: center.x - iconSize / 2 + (wide ? 11 : 0), y: center.y - iconSize / 2,
                               width: iconSize, height: iconSize)
             if wide {
@@ -195,60 +314,54 @@ struct KeycapCanvas: View {
         case let .symbol(name):
             symbol(name, color: theme.accentText)
         case let .text(title):
-            let limit = max(3, Int(face.width / max(4, unit * 0.13)))
-            let caption = title.count > limit ? String(title.prefix(limit - 1)) + "…" : title
-            context.draw(Text(caption).font(.system(size: min(9, unit * 0.19), weight: .semibold)).foregroundStyle(theme.accentText),
-                         at: center)
+            caption(title, in: detail, size: 11, color: theme.accentText, context: context)
         }
+    }
+
+    // Measure the actual glyphs, including multi-byte legends and wide CJK mappings.
+    private func caption(_ text: String, in area: CGRect, size: CGFloat, color: Color, context: GraphicsContext) {
+        guard !text.isEmpty else { return }
+        let font = Font.system(size: min(size, area.height * 0.77), weight: .semibold)
+        func resolve(_ string: String) -> GraphicsContext.ResolvedText {
+            context.resolve(Text(verbatim: string).font(font).foregroundStyle(color))
+        }
+        let unlimited = CGSize(width: CGFloat.infinity, height: CGFloat.infinity)
+        var line = resolve(text)
+        var measured = line.measure(in: unlimited)
+        if measured.width * 0.75 > area.width, text.count > 1 {
+            let count = max(1, Int(CGFloat(text.count) * area.width / measured.width) - 1)
+            line = resolve(String(text.prefix(count)) + (count == 1 ? "" : "…"))
+            measured = line.measure(in: unlimited)
+        }
+        let factor = min(1, area.width / max(1, measured.width), area.height / max(1, measured.height))
+        var ink = context
+        ink.translateBy(x: area.midX, y: area.midY)
+        ink.scaleBy(x: factor, y: factor)
+        ink.draw(line, at: .zero)
     }
 
     private func screen(in bounds: CGRect) -> some View {
-        let rect = bounds.insetBy(dx: 2, dy: 3)
-        return ZStack(alignment: .bottomTrailing) {
-            RoundedRectangle(cornerRadius: 7).fill(Color.black)
-            if let nativePreset { NativePresetArtwork(preset: nativePreset) }
-            else { OledScreenSurface(player: oledPreview) }
-            if let slotLabel {
-                Text(slotLabel).font(.system(size: 7, weight: .bold, design: .monospaced)).foregroundStyle(.white)
-                    .padding(3).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 3)).padding(4)
-            }
-        }
-        .frame(width: rect.width, height: rect.height)
-        .clipShape(RoundedRectangle(cornerRadius: 7))
-        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(oledSelected ? theme.pink : theme.line, lineWidth: 1.5) }
-        .contentShape(Rectangle())
-        .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded {
-            switch $0 {
-            case .first: onOLEDDoubleTap?()
-            case .second: onOLED?()
-            }
-        })
-        .accessibilityLabel("OLED 小屏")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { onOLED?() }
-        .accessibilityAction(named: Text("切换 OLED 槽位")) { onOLEDDoubleTap?() }
-        .position(x: rect.midX, y: rect.midY)
-    }
-
-    private func dial(in bounds: CGRect) -> some View {
-        let diameter = min(bounds.width, bounds.height) * 0.84
-        return Button { onKnob?() } label: {
-            Circle()
-                .fill(RadialGradient(colors: theme.chassis, center: .topLeading, startRadius: 0, endRadius: diameter))
-                .overlay { Circle().strokeBorder(knobSelected ? theme.pink : .white.opacity(0.29), lineWidth: 1.5) }
-                .overlay(alignment: .top) {
-                    Capsule().fill(theme.pink).frame(width: 3, height: diameter * 0.18).padding(.top, diameter * 0.17)
+        let gap = min(3, min(bounds.width, bounds.height) * 0.05)
+        let rect = bounds.insetBy(dx: gap, dy: gap)
+        return StageDisplay(spec: display, player: oledPreview, preset: nativePreset,
+                            slotLabel: slotLabel, selected: oledSelected)
+            .frame(width: rect.width, height: rect.height)
+            .contentShape(Rectangle())
+            .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded {
+                switch $0 {
+                case .first: onOLEDDoubleTap?()
+                case .second: onOLED?()
                 }
-                .frame(width: diameter, height: diameter)
-                .shadow(color: .black.opacity(0.35), radius: 3, y: 3)
-        }
-        .buttonStyle(.plain)
-        .disabled(onKnob == nil)
-        .accessibilityLabel("三向旋钮")
-        .position(x: bounds.midX, y: bounds.midY)
+            })
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(display?.kind == .dotMatrix ? "点阵屏" : "显示屏")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onOLED?() }
+            .accessibilityAction(named: Text("切换屏幕槽位")) { onOLEDDoubleTap?() }
+            .position(x: rect.midX, y: rect.midY)
     }
 
-    private func paintGesture(unit: CGFloat, origin: CGPoint) -> some Gesture {
+    private func paintGesture(keys: [KeyPlacement], unit: CGFloat, viewport: CGRect) -> some Gesture {
         DragGesture(minimumDistance: 0).onChanged { value in
             let start = paintLocation ?? value.location
             let distance = hypot(value.location.x - start.x, value.location.y - start.y)
@@ -257,22 +370,21 @@ struct KeycapCanvas: View {
                 let fraction = Double(step) / Double(steps)
                 let point = CGPoint(x: start.x + (value.location.x - start.x) * fraction,
                                     y: start.y + (value.location.y - start.y) * fraction)
-                if let key = layout.keys.first(where: { pixelRect($0.rect, unit: unit, origin: origin).contains(point) }),
+                if viewport.contains(point), let key = keys.first(where: { $0.contains(point) })?.key,
                    key.id != lastPainted {
                     lastPainted = key.id
                     onKey(key)
                 }
             }
-            paintLocation = value.location
-        }.onEnded { _ in
-            lastPainted = nil
-            paintLocation = nil
-            onPaintFinished()
-        }
+            paintLocation = viewport.contains(value.location) ? value.location : nil
+        }.onEnded { _ in finishPainting() }
     }
 
-    private func pixelRect(_ rect: RectU, unit: Double, origin: CGPoint) -> CGRect {
-        CGRect(x: origin.x + rect.x * unit, y: origin.y + rect.y * unit, width: rect.w * unit, height: rect.h * unit)
+    private func finishPainting() {
+        guard lastPainted != nil || paintLocation != nil else { return }
+        lastPainted = nil
+        paintLocation = nil
+        onPaintFinished()
     }
 }
 
@@ -285,19 +397,5 @@ extension Color {
         let color = NSColor(self).usingColorSpace(.sRGB) ?? .black
         func byte(_ value: CGFloat) -> UInt8 { UInt8(clamping: Int((value * 255).rounded())) }
         return RGB(byte(color.redComponent), byte(color.greenComponent), byte(color.blueComponent))
-    }
-}
-
-private struct OledScreenSurface: View {
-    let player: OledPreviewPlayer?
-
-    var body: some View {
-            if let oledPreview = player?.image {
-                Image(decorative: oledPreview, scale: 1).resizable().interpolation(.none).scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).padding(2)
-            } else {
-                Text("OLED").font(.system(size: 9, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55)).frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
     }
 }

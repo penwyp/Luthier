@@ -24,12 +24,13 @@ struct EffectStatusSyncTests {
         let effect = LightingEffect(kind: .rainbow, speedLevel: .fast)
         try await device.setEffect(effect)
         try await device.emit(.lightingChanged)
-        try await wait { studio.editingEffect == effect }
+        // Effect readback can update the editor before the same read refreshes the mirror.
+        try await wait { studio.editingEffect == effect && !studio.effectReadPending }
         #expect(studio.lastAppliedEffect == effect)
         let draft = LightingEffect(kind: .current, brightness: 31)
         studio.draftEffect = draft
         try await device.setEffect(.init(kind: .breathing))
-        try await wait { studio.reportedEffect == .breathing }
+        try await wait { studio.reportedEffect == .breathing && !studio.effectReadPending }
         #expect(studio.editingEffect == draft)
         studio.switchProfile(2, saving: false)
         try await wait { studio.activeProfile == 2 && !studio.busy }
@@ -38,7 +39,7 @@ struct EffectStatusSyncTests {
         #expect(studio.draftEffect == nil)
         studio.draftEffect = draft
         try await device.selectProfile(1)
-        try await wait { studio.activeProfile == 1 && studio.boardEffect?.kind == .breathing }
+        try await wait { studio.activeProfile == 1 && studio.boardEffect?.kind == .breathing && !studio.effectReadPending }
         #expect(studio.draftEffect == nil)
         try await wait { studio.activeProfile == 1 && !studio.busy }
         #expect(studio.boardEffect?.kind == .breathing)
