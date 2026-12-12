@@ -31,12 +31,15 @@ struct EffectStatusSyncTests {
         try await device.setEffect(.init(kind: .breathing))
         try await wait { studio.reportedEffect == .breathing }
         #expect(studio.editingEffect == draft)
-        studio.draftEffect = nil
         studio.switchProfile(2, saving: false)
         try await wait { studio.activeProfile == 2 && !studio.busy }
         #expect(studio.reportedEffect == .static)
         #expect(studio.boardEffect == nil)
-        studio.switchProfile(1, saving: false)
+        #expect(studio.draftEffect == nil)
+        studio.draftEffect = draft
+        try await device.selectProfile(1)
+        try await wait { studio.activeProfile == 1 && studio.boardEffect?.kind == .breathing }
+        #expect(studio.draftEffect == nil)
         try await wait { studio.activeProfile == 1 && !studio.busy }
         #expect(studio.boardEffect?.kind == .breathing)
         studio.status.effect = 255

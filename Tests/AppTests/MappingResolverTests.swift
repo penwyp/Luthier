@@ -33,6 +33,10 @@ struct MappingResolverTests {
         resolver.frontmostBundleID = "editor"
         #expect(resolver.resolve(del).matchedRuleID == scoped.id)
         #expect(resolver.resolve(del).finalAction == .missionControl)
+        resolver.postingDenied = true
+        #expect(resolver.resolve(del).finalAction == nil)
+        resolver.config.customRules[1].action = .disabled
+        #expect(resolver.resolve(del).finalAction == .disabled)
         resolver.running = false
         #expect(resolver.resolve(del).finalAction == nil)
     }

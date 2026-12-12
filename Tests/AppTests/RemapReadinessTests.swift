@@ -47,7 +47,10 @@ struct RemapReadinessTests {
         let data = Data("0x123 ( { HIDKeyboardModifierMappingSrc = 30064771114; HIDKeyboardModifierMappingDst = 30064771113; } )".utf8)
         #expect(HidutilRemapper.matchesReadback(data, mappings: [.init(sourceUsage: 42, destinationUsage: 41)]))
         #expect(!HidutilRemapper.matchesReadback(data, mappings: [.init(sourceUsage: 41, destinationUsage: 42)]))
-        #expect(!HidutilRemapper.matchesReadback(Data(), mappings: []))
+        for empty in ["", "(null)", "()", "{}", "[]"] {
+            #expect(HidutilRemapper.matchesReadback(Data(empty.utf8), mappings: []))
+            #expect(!HidutilRemapper.matchesReadback(Data(empty.utf8), mappings: [.init(sourceUsage: 42, destinationUsage: 41)]))
+        }
         #expect(HidutilRemapper.matchesReadback(Data("0x123 (null)".utf8), mappings: []))
     }
 }

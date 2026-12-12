@@ -53,6 +53,12 @@ enum FramePattern {
 }
 
 struct KeyframeThumbnail: View, Equatable {
+    @Environment(\.studioTheme) private var theme
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.layout == rhs.layout && lhs.colors == rhs.colors
+    }
+
     let layout: KeyboardLayout
     let colors: [String: RGB]
 
@@ -68,11 +74,12 @@ struct KeyframeThumbnail: View, Equatable {
             }
         }
         .frame(width: 104, height: 40)
-        .background(Color(white: 0.055), in: .rect(cornerRadius: 5))
+        .background(theme.plate, in: .rect(cornerRadius: 5))
     }
 }
 
 struct FrameDurationButton: View {
+    @Environment(\.studioTheme) private var theme
     let frame: Keyframe
     let link: DeviceLink?
     let apply: (Int, Bool) -> Void
@@ -81,12 +88,12 @@ struct FrameDurationButton: View {
     @State private var all = false
 
     var body: some View {
-        Button("\(frame.holdMs) ms") {
+        StudioChip(title: "\(frame.holdMs) ms", compact: true) {
             input = String(frame.holdMs)
             all = false
             presented = true
         }
-        .buttonStyle(.link)
+        .accessibilityLabel("帧停留时长 \(frame.holdMs) 毫秒")
         .popover(isPresented: $presented) {
             VStack(alignment: .leading, spacing: 12) {
                 StudioSectionTitle(title: "帧停留时长", icon: "timer")
@@ -96,26 +103,30 @@ struct FrameDurationButton: View {
                     }
                 }
                 HStack {
-                    TextField("10–10000", text: $input).textFieldStyle(.roundedBorder)
-                    Text("ms")
+                    TextField("10–10000", text: $input).textFieldStyle(ThemedTextFieldStyle())
+                    Text("ms").foregroundStyle(theme.muted)
                 }
                 if let link, let ms = Int(input) {
                     let interval = Int(ceil(1000 / Double(LightingScheduler.frameRate(for: link))))
                     if ms < interval {
-                        Text("当前连接约每 \(interval) ms 刷新一次，部分帧可能跳过。").font(.caption).foregroundStyle(.secondary)
+                        Text("当前连接约每 \(interval) ms 刷新一次，部分帧可能跳过。").font(.caption).foregroundStyle(theme.muted)
                     }
                 }
                 Toggle("应用到全部帧", isOn: $all)
+                    .toggleStyle(.switch).controlSize(.small).tint(theme.accent)
                 HStack {
                     Spacer()
-                    Button("应用") {
+                    ThemedPrimaryButton("应用", icon: "checkmark") {
                         if let ms = Int(input) { apply(ms, all) }
                         presented = false
                     }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!(10...10_000).contains(Int(input) ?? 0))
                 }
-            }.frame(width: 260).padding()
+            }
+            .frame(width: 260).padding()
+            .foregroundStyle(theme.text)
+            .background(theme.surface)
         }
     }
 }
@@ -133,7 +144,7 @@ struct WindowKeyMonitor: NSViewRepresentable {
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let window = self.window, window.isKeyWindow, event.window === window,
-                      !(window.firstResponder is NSText), self.handle?(event) == true else { return event }
+                      !KeyEventPolicy.isEditingText(window.firstResponder), self.handle?(event) == true else { return event }
                 return nil
             }
         }

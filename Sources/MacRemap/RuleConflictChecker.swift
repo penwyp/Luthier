@@ -2,6 +2,7 @@ import Carbon
 
 public enum RuleConflict: Sendable, Equatable {
     case replacesExisting(HostRemapRule)
+    case shadowedByScoped(HostRemapRule)
     case overridesGlobal(HostRemapRule)
     case overridesMacFunctionRow(UInt16)
     case systemShortcutWarning(String)
@@ -18,6 +19,8 @@ public enum RuleConflictChecker {
                 conflicts.append(.replacesExisting(rule))
             case let (candidateApps?, ruleApps?) where !Set(candidateApps).isDisjoint(with: ruleApps):
                 conflicts.append(.replacesExisting(rule))
+            case (nil, _?) where rule.enabled:
+                conflicts.append(.shadowedByScoped(rule))
             case (_?, nil) where rule.enabled:
                 conflicts.append(.overridesGlobal(rule))
             default:

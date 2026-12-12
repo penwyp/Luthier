@@ -68,8 +68,17 @@ install -m 644 "$root/Assets/AppIcon.icns" "$contents/Resources/AppIcon.icns"
 install -m 644 "$root/LICENSE" "$contents/Resources/LICENSE"
 plutil -lint "$contents/Info.plist"
 # Sign each executable so even SwiftPM's unsigned auxiliary executable is sealed.
-codesign --force -s - "$contents/MacOS/kbctl"
-codesign --force --deep -s - "$app"
+identity="${LUTHIER_SIGN_IDENTITY:-}"
+if [[ -z "$identity" ]]; then
+    if security find-identity -v -p codesigning | grep -F '"Luthier Local Dev"' >/dev/null; then
+        identity="Luthier Local Dev"
+    else
+        identity="-"
+    fi
+fi
+printf 'Signing identity: %s\n' "$identity"
+codesign --force -s "$identity" "$contents/MacOS/kbctl"
+codesign --force --deep -s "$identity" "$app"
 codesign --verify --deep --strict "$app"
 
 destination="$root/dist/Luthier.app"

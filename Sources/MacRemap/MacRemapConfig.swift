@@ -103,6 +103,7 @@ public struct HostRemapRule: Sendable, Codable, Equatable, Identifiable {
 
 public struct MacRemapConfig: Codable, Sendable, Equatable {
     public var macFunctionRowEnabled = false
+    // Kept for round trips with older config files. The hardware Fn report drives the current layer.
     public var fnToggleModifier: MacModifiers = .control
     public var customRules: [HostRemapRule] = []
     public var l2Enabled = false

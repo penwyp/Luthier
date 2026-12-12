@@ -95,13 +95,33 @@ public struct OledSlotDescriptor: Codable, Sendable, Equatable {
     public var page: UInt8
 }
 
+public struct OledPresetDescriptor: Codable, Sendable, Equatable {
+    public var id: Int
+    public var title: String
+    public var subtitle: String?
+    public var symbol: String
+
+    public init(id: Int, title: String, subtitle: String? = nil, symbol: String) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.symbol = symbol
+    }
+}
+
 public struct OledSpec: Codable, Sendable, Equatable {
     public var width: Int
     public var height: Int
     public var maxFrames: Int
     public var minFrameMs: Int
     public var nativePresets: Int
+    public var nativePresetInfo: [OledPresetDescriptor]?
     public var slots: [OledSlotDescriptor]
+
+    public func presetDescriptor(at index: Int) -> OledPresetDescriptor {
+        nativePresetInfo?.first { $0.id == index }
+            ?? OledPresetDescriptor(id: index, title: "内置 #\(index)", symbol: "display")
+    }
 }
 
 public struct PollingOption: Codable, Sendable, Equatable {

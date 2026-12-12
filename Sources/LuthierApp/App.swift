@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import Carbon
 import KeyboardKit
 import LightingEngine
 import SwiftUI
@@ -30,8 +31,6 @@ struct LuthierApplication: App {
             HStack(spacing: 4) {
                 Image(systemName: "keyboard")
                 if let battery = studio.status.battery { Text("\(battery.percent)%") }
-                Text(studio.connectionTitle)
-                if studio.isDirty { Text("●").foregroundStyle(.orange) }
             }
             .accessibilityLabel("Luthier · \(studio.connectionTitle)")
         }
@@ -57,7 +56,7 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !terminating else { return .terminateLater }
+        guard !terminating else { return .terminateCancel }
         terminating = true
         Task {
             await studio.prepareToQuit()
@@ -72,6 +71,26 @@ private enum StudioPage: String {
     case keymap = "键位与 Mac 增强"
 }
 
+enum KeyEventPolicy {
+    @MainActor static func isEditingText(_ responder: NSResponder?) -> Bool {
+        responder is NSText || responder is NSTextField || responder is NSSearchField
+    }
+
+    static func shouldSwallowForLivePreview(
+        keyCode: UInt16 = 0,
+        modifiers: NSEvent.ModifierFlags, isEditingText: Bool, recording: Bool,
+        frameEditorActive: Bool, spectrum: Bool, interaction: Bool, testingInput: Bool, preview: Bool
+    ) -> Bool {
+        switch Int(keyCode) {
+        case kVK_Tab, kVK_Escape, kVK_LeftArrow, kVK_RightArrow, kVK_UpArrow, kVK_DownArrow: return false
+        default: break
+        }
+        guard !isEditingText, !recording, !frameEditorActive,
+              modifiers.intersection([.command, .control, .option]).isEmpty else { return false }
+        return spectrum || interaction || testingInput || preview
+    }
+}
+
 private struct StudioWindow: View {
     @Bindable var studio: StudioModel
     @State private var page: StudioPage = .lighting
@@ -83,14 +102,6 @@ private struct StudioWindow: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if case let .playing(source) = studio.playback {
-                HStack(spacing: 8) {
-                    Circle().fill(studio.theme.accent).frame(width: 6, height: 6)
-                    Text("正在播放「\(studio.playbackName(source))」").font(.caption.weight(.medium)).lineLimit(1)
-                    StudioChip(title: "停止播放", icon: "stop.fill", compact: true) { studio.stopLighting() }
-                }
-                .padding(.top, 6)
-            }
             if studio.template != nil {
                 ZStack {
                     if page == .lighting { LightingWorkspace(studio: studio) }
@@ -107,6 +118,8 @@ private struct StudioWindow: View {
                 } description: {
                     Text("连接键盘后会自动发现设备。")
                 } actions: {
+                    StudioChip(title: "重新发现键盘", icon: "arrow.clockwise") { studio.reload() }
+                        .disabled(studio.reconnecting)
                     StudioChip(title: "打开演示模式", icon: "play.circle", selected: true) { studio.setDemo(true) }
                 }
                 .frame(maxHeight: .infinity)
@@ -114,12 +127,24 @@ private struct StudioWindow: View {
         }
         .overlay(alignment: .bottom) { notice }
         .background { studio.theme.background.ignoresSafeArea() }
+        .background {
+            WindowKeyMonitor { event in
+                KeyEventPolicy.shouldSwallowForLivePreview(
+                    keyCode: event.keyCode, modifiers: event.modifierFlags,
+                    isEditingText: KeyEventPolicy.isEditingText(event.window?.firstResponder),
+                    recording: studio.recording, frameEditorActive: studio.isFrameEditorActive,
+                    spectrum: studio.isSpectrumActive, interaction: studio.isInteractionActive,
+                    testingInput: studio.testingInput, preview: studio.shouldSwallowPreviewKeys
+                )
+            }
+        }
         .environment(\.studioTheme, studio.theme)
         .preferredColorScheme(studio.theme.scheme)
         .tint(studio.theme.accent)
         .alert("操作未完成", isPresented: Binding(get: { studio.errorMessage != nil }, set: {
             if !$0 { studio.errorMessage = nil }
         })) {
+            if studio.device == nil { Button("重新发现设备") { studio.reload() } }
             Button("好", role: .cancel) { studio.errorMessage = nil }
         } message: { Text(studio.errorMessage ?? "") }
         .modifier(ProfileSwitchDialog(studio: studio))
@@ -150,11 +175,18 @@ private struct StudioWindow: View {
     }
 
     private var header: some View {
+        ViewThatFits(in: .horizontal) {
+            headerRow(showConnection: true)
+            headerRow(showConnection: false)
+        }
+    }
+
+    private func headerRow(showConnection: Bool) -> some View {
         HStack(spacing: 12) {
             HStack(spacing: 6) {
                 Circle().fill(studio.device == nil ? .secondary : Color.green).frame(width: 6, height: 6)
                 deviceMenu
-                Text(studio.connectionTitle).foregroundStyle(studio.theme.muted).lineLimit(1).fixedSize()
+                if showConnection { Text(studio.connectionTitle).foregroundStyle(studio.theme.muted).lineLimit(1).fixedSize() }
                 BatteryLabel(battery: studio.status.battery)
                 StudioChip(title: "", icon: "gearshape") { settings.toggle() }
                     .accessibilityLabel("设备设置")
@@ -174,10 +206,11 @@ private struct StudioWindow: View {
 
             ProfilePills(studio: studio)
             BoardSaveButton(studio: studio)
-            StudioChip(title: studio.theme.isDark ? "暗黑" : "甜美", icon: studio.theme.isDark ? "moon" : "sun.max") {
+            StudioChip(title: "", icon: studio.theme.isDark ? "moon" : "sun.max") {
                 studio.theme = studio.theme.isDark ? .sakuraCream : .obsidianPro
             }
-            .help(studio.theme.title)
+            .help("切换到\(studio.theme.isDark ? "甜美" : "暗黑")主题")
+            .accessibilityLabel("切换主题")
         }
         .font(.caption)
         .padding(.leading, 78)
@@ -202,10 +235,16 @@ private struct StudioWindow: View {
             }
             Button(studio.demo ? "使用真实键盘" : "打开演示模式") { studio.setDemo(!studio.demo) }
         } label: {
-            Text(studio.template?.model ?? "选择键盘")
-                .font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            HStack(spacing: 5) {
+                Text(studio.template?.model ?? "选择键盘")
+                    .font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(studio.theme.muted)
+            }
+            .foregroundStyle(studio.theme.text)
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
         .frame(minWidth: 70, idealWidth: 133, maxWidth: 158)
         .accessibilityLabel(studio.demo ? "演示键盘模板" : "键盘设备")
     }

@@ -96,6 +96,8 @@ final class StudioModel {
     private var startupTask: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
     private var statusTask: Task<Void, Never>?
+    private var permissionPoll: Task<Void, Never>?
+    private var activationTask: Task<Void, Never>?
     private var workspaceTask: Task<Void, Never>?
     private var sleepTask: Task<Void, Never>?
     private var wakeTask: Task<Void, Never>?
@@ -105,19 +107,67 @@ final class StudioModel {
     private var effectReadPending = false
     private var effectReadTask: Task<Void, Never>?
     private(set) var playback: LightingPlayback = .onboard
+    private var brightnessBeforeOff: [UInt8?: UInt8] = [:]
+    var restoreBrightness: UInt8 { brightnessBeforeOff[activeProfile] ?? 80 }
     var draftEffect: LightingEffect?
     var reportedEffect: EffectKind? { status.effect.flatMap(EffectKind.init(rawValue:)) }
     var lastAppliedEffect: LightingEffect? { mirror?.lighting(for: activeProfile) }
     var effectDescriptors: [EffectDescriptor] { capability((any OnboardEffects).self)?.descriptors ?? [] }
     var editingEffect: LightingEffect? {
-        if let draftEffect { return draftEffect }
+        if let draftEffect { return correctingDirection(draftEffect) }
         guard let reportedEffect else { return nil }
         return boardEffect ?? newEffect(reportedEffect)
     }
 
+    private func correctingDirection(_ effect: LightingEffect) -> LightingEffect {
+        let options = effect.kind.descriptor.directionOptions
+        guard let first = options.first, !options.contains(effect.direction) else { return effect }
+        var corrected = effect
+        corrected.direction = first
+        return corrected
+    }
+
     func newEffect(_ kind: EffectKind) -> LightingEffect {
         LightingEffect(kind: kind, color: lightPrimary, secondaryColor: lightSecondary,
-                       speedLevel: .normal, colorMode: .single)
+                       direction: kind.descriptor.directionOptions.first ?? 0, speedLevel: .normal, colorMode: .single)
+    }
+
+    func editEffect(_ effect: LightingEffect) {
+        if effect.brightness == 0, let previous = editingEffect?.brightness, previous > 0 {
+            brightnessBeforeOff[activeProfile] = previous
+        }
+        draftEffect = effect
+    }
+
+    func toggleEditorBrightness() {
+        guard var effect = editingEffect else { return }
+        if draftEffect == nil, boardEffect != nil {
+            setBacklight(enabled: effect.brightness == 0)
+        } else {
+            // Keep unapplied colors and example parameters local until the user applies them.
+            effect.brightness = effect.brightness == 0 ? restoreBrightness : 0
+            editEffect(effect)
+        }
+    }
+
+    func quickEffect(_ kind: EffectKind) -> LightingEffect {
+        var effect = newEffect(kind)
+        guard let source = boardEffect ?? editingEffect else { return effect }
+        if source.kind == kind { return source }
+        effect.brightness = source.brightness
+        effect.color = source.color
+        effect.secondaryColor = source.secondaryColor
+        effect.background = source.background
+        let descriptor = kind.descriptor
+        if descriptor.supportsColorMode {
+            effect.colorMode = source.resolvedColorMode
+        } else if descriptor.hasGradient || descriptor.hasPalette {
+            effect.colorMode = source.resolvedColorMode == .random ? .random : .single
+        }
+        // Keep custom stops and palette for a round trip through a single-color mode.
+        effect.gradient = source.gradient
+        effect.palette = source.palette
+        return effect
     }
 
     private var effectPreviewTask: Task<Void, Never>?
@@ -143,6 +193,8 @@ final class StudioModel {
     private let trustCheck: (Bool) -> Bool
     private(set) var recordingModifiers = MacModifiers()
     private(set) var mappingResult: MappingApplyResult?
+    var shouldSwallowPreviewKeys = false
+    var isFrameEditorActive = false
     var testingInput = false {
         didSet {
             tap.setDiagnosticsEnabled(testingInput && !demo)
@@ -246,15 +298,32 @@ final class StudioModel {
         didSet { defaults.set(oledAssignments, forKey: "luthier.oledAssignments") }
     }
     var openOledWorkspace = false
-    var activeOledSlot: String?
-    let oledPreview = OledPreviewPlayer()
-    var selectedOledAssetID: String?
-    var oledPreviewSlot: String?
-    var oledSpectrumLevels: [UInt8] = []
-    var selectedOledAsset: OledAssetSummary? {
-        assets.first { $0.id == selectedOledAssetID } ?? assets.first
+    // The first custom slot can share its page with the factory presets.
+    var activeNativePreset: Int? {
+        guard oledMode == nil, let spec = template?.oled, let slots = capability((any OledSlots).self),
+              status.oledPage == slots.nativePage, let index = status.oledSlot,
+              Int(index) < spec.nativePresets else { return nil }
+        return Int(index)
     }
-    var previewSlotLabel: String? { oledPreviewSlot.map { "Slot \($0)" } }
+    var activeOledSlot: String? {
+        guard !isSpectrumActive, activeNativePreset == nil, let page = status.oledPage else { return nil }
+        return template?.oled?.slots.first { $0.page == page }?.id
+    }
+    let oledPreview = OledPreviewPlayer()
+    private(set) var selectedOledAssetID: String?
+    private(set) var oledPreviewSlot: String?
+    var oledSpectrumLevels: [UInt8] = []
+    var previewNativePreset: OledPresetDescriptor? {
+        guard oledPreviewSlot == nil, selectedOledAssetID == nil, let index = activeNativePreset else { return nil }
+        return template?.oled?.presetDescriptor(at: index)
+    }
+    var selectedOledAsset: OledAssetSummary? {
+        guard previewNativePreset == nil else { return nil }
+        return assets.first { $0.id == selectedOledAssetID } ?? assets.first
+    }
+    var previewSlotLabel: String? {
+        previewNativePreset.map { "内置 #\($0.id)" } ?? oledPreviewSlot.map { "槽位 \($0)" }
+    }
     var isSpectrumActive: Bool { if case .spectrum = oledMode { true } else { false } }
     var isInteractionActive: Bool { if case .dualSlot = oledMode { true } else { false } }
     var lightPrimary = RGB(255, 46, 147)
@@ -274,6 +343,9 @@ final class StudioModel {
             if demo { demoRemap = newValue }
             else { hardwareRemap = newValue }
         }
+    }
+    var hasPendingMacRules: Bool {
+        remapConfig.l2Enabled && (remapConfig.macFunctionRowEnabled || remapConfig.customRules.contains(where: \.enabled))
     }
     var axTrusted = false
     var tapRunning = false
@@ -333,6 +405,13 @@ final class StudioModel {
             for await _ in monitor.events() {
                 guard let self, !Task.isCancelled else { return }
                 if !demo { requestRescan() }
+            }
+        }
+        let becameActive = NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification)
+        activationTask = Task { [weak self] in
+            for await _ in becameActive {
+                guard let self, !quitting else { return }
+                refreshPermission()
             }
         }
         let activated = workspaceNotifications.notifications(named: NSWorkspace.didActivateApplicationNotification)
@@ -470,6 +549,7 @@ final class StudioModel {
         mappingResult = nil
         effectReadTask?.cancel()
         effectReadPending = false
+        brightnessBeforeOff.removeAll()
         draftEffect = nil
         playback = .onboard
         cancelEffectPreview()
@@ -484,7 +564,7 @@ final class StudioModel {
         tap.setHardwareFnHeld(false)
         pressedKeys = []
         pressedLayer = .base
-        activeOledSlot = nil
+        selectedOledAssetID = nil
         oledPreviewSlot = nil
         oledSpectrumLevels = []
         syncJob = nil
@@ -519,15 +599,19 @@ final class StudioModel {
         await refreshStatus()
         guard !Task.isCancelled, !quitting else { return }
         startStatusPolling(choice: id)
-        if !demo, let destination = hidutilTarget,
-           let rules = remapConfig.hidutilRules.first(where: { $0.target == destination }) {
-            do {
-                try await hidutil.apply(rules.mappings, to: destination)
-                verifiedSystemMappings = rules.mappings
-            } catch {
-                reportMapping(.failed(error.localizedDescription))
-                present(error)
+        if !demo, let target = hidutilTarget {
+            let rules = storedSystemMappings
+            if rules.isEmpty {
+                // External mappings also affect the inputs available to the Mac rule editor.
+                if let actual = try? await hidutil.readback(target) { verifiedSystemMappings = actual }
+                return
             }
+            do {
+                try await applySystem(rules, to: target, replacing: [])
+                var config = remapConfig
+                replaceRules(&config, target: target, mappings: rules)
+                if config != remapConfig { _ = setRemap(config) }
+            } catch { present(error) }
         }
     }
 
@@ -589,7 +673,7 @@ final class StudioModel {
         perform {
             try await effects.setEffect(effect)
             await self.refreshBasicStatus()
-            if self.draftEffect == effect { self.draftEffect = nil }
+            if let draft = self.draftEffect, self.correctingDirection(draft) == effect { self.draftEffect = nil }
         }
     }
 
@@ -610,6 +694,8 @@ final class StudioModel {
             try await self.stopInteraction()
             if saving { try await self.capability((any FlashCommit).self)?.commitToFlash() }
             try await self.capability((any ProfileSwitching).self)?.selectProfile(index)
+            self.cancelEffectPreview()
+            self.draftEffect = nil
             self.status.activeProfile = index
             self.status.effect = nil
             self.pressedKeys = []
@@ -619,7 +705,8 @@ final class StudioModel {
 
     func resolver(_ layout: KeyboardLayout) -> MappingResolver {
         MappingResolver(layout: layout, firmware: boardMappings, system: hidutilMappings,
-                        config: remapConfig, running: demo || (tapRunning && !postingDenied), frontmostBundleID: frontmostBundleID)
+                        config: remapConfig, running: demo || tapRunning, postingDenied: !demo && postingDenied,
+                        frontmostBundleID: frontmostBundleID)
     }
 
     @discardableResult
@@ -663,27 +750,36 @@ final class StudioModel {
     }
 
     func showingNative(_ index: Int) -> Bool {
-        guard let slots = capability((any OledSlots).self) else { return false }
-        return status.oledPage == slots.nativePage && status.oledSlot == UInt8(exactly: index)
+        activeNativePreset == index
     }
 
     func showNative(_ index: UInt8) {
+        guard let slots = capability((any OledSlots).self) else { return }
         perform(allowed: Self.oledControls) {
             try await self.stopInteraction()
-            try await self.capability((any OledSlots).self)?.showNativePreset(index)
-            self.activeOledSlot = nil
+            try await slots.showNativePreset(index)
+            self.status.oledPage = slots.nativePage
+            self.status.oledSlot = index
+            self.selectedOledAssetID = nil
             self.oledPreviewSlot = nil
             await self.refreshStatus()
         }
     }
 
     func showSlot(_ slot: String) {
+        guard let slots = capability((any OledSlots).self) else { return }
         perform(allowed: Self.oledControls) {
             try await self.stopInteraction()
-            try await self.capability((any OledSlots).self)?.showSlot(slot)
-            self.activeOledSlot = slot
+            try await slots.showSlot(slot)
+            self.didDisplaySlot(slot)
+            if self.isOledSynced(slot) { self.previewOledSlot(slot) }
             await self.refreshStatus()
         }
+    }
+
+    private func didDisplaySlot(_ slot: String) {
+        status.oledPage = template?.oled?.slots.first { $0.id == slot }?.page
+        status.oledSlot = nil
     }
 
     func saveKeyboard() {
@@ -790,6 +886,11 @@ final class StudioModel {
     }
 
     func setInteraction(_ mode: DualSlotInteractionEngine.Mode?) {
+        if case let .dualSlot(active, idle, _, _, _) = mode,
+           active == idle || !isOledSynced(active) || !isOledSynced(idle) {
+            message = "请先为槽位 A 和 B 分配并同步素材"
+            return
+        }
         perform(allowed: Self.oledControls) { [self] in
             try await self.stopInteraction()
             guard !sleeping, !quitting, !isDirect, let mode, let device = self.device else { return }
@@ -807,6 +908,7 @@ final class StudioModel {
                 }
             }
             self.oledMode = mode
+            if case let .dualSlot(_, idle, _, _, _) = mode { didDisplaySlot(idle) }
         }
     }
 
@@ -834,30 +936,44 @@ final class StudioModel {
     }
 
     func importMedia(_ url: URL, crop: OledCropMode) {
+        importMedia([url], crop: crop)
+    }
+
+    func importMedia(_ urls: [URL], crop: OledCropMode, assigning slot: String? = nil) {
         guard importMediaTask == nil else { message = "正在导入 OLED 素材"; return }
         guard let spec = template?.oled else { return }
+        let selected = selection
         importMediaTask = Task { [weak self] in
             guard let self else { return }
             defer { importMediaTask = nil }
-            let accessed = url.startAccessingSecurityScopedResource()
-            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let asset = try await OledMediaDecoder().decode(url, crop: crop, maxFrames: spec.maxFrames,
-                                                                minFrameDelayMs: spec.minFrameMs)
-                let summary = try await library.save(asset)
-                assets.append(summary)
-                selectedOledAssetID = asset.id
-                oledPreviewSlot = nil
-                message = "已导入 \(asset.name)"
-            } catch { present(error) }
+            for url in urls {
+                guard !Task.isCancelled else { return }
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let asset = try await OledMediaDecoder().decode(url, crop: crop, maxFrames: spec.maxFrames,
+                                                                    minFrameDelayMs: spec.minFrameMs)
+                    let summary = try await library.save(asset)
+                    assets.append(summary)
+                    guard selection == selected else { continue }
+                    if let slot {
+                        assignAsset(asset.id, to: slot)
+                        previewOledSlot(slot)
+                    } else { previewOledAsset(asset.id) }
+                    message = "已导入 \(asset.name)"
+                } catch { present(error) }
+            }
         }
     }
 
-    func syncOledSlots(_ items: [(slot: String, asset: OledAssetSummary)]) {
+    func syncOledSlots(_ items: [(slot: String, asset: OledAssetSummary)], showAfterSync: Bool = true) {
         guard !items.isEmpty, admit(Self.switchable),
               let spec = template?.oled, let slots = capability((any OledSlots).self) else { return }
         let requested = spec.slots.compactMap { slot in items.first { $0.slot == slot.id } }
         guard !requested.isEmpty else { return }
+        let previousPreset = activeNativePreset
+        let previousSlot = activeOledSlot
+        let previousPage = status.oledPage
         let selected = selection
         let token = UUID()
         uploadToken = token
@@ -874,6 +990,7 @@ final class StudioModel {
                 try Task.checkCancellation()
                 try await returnLighting()
                 try await stopInteraction()
+                var lastSynced: String?
                 for (slot, asset) in requested {
                     try Task.checkCancellation()
                     updateSyncItem(slot, .uploading(.init(completedPackets: 0, totalPackets: 0, packetsPerSecond: 0), etaSeconds: nil))
@@ -902,13 +1019,29 @@ final class StudioModel {
                                 updateSyncItem(slot, .uploading(progress, etaSeconds: eta))
                             }
                         }
-                        activeOledSlot = slot
+                        lastSynced = slot
+                        didDisplaySlot(slot)
                         updateSyncItem(slot, .succeeded)
                     } catch is CancellationError {
                         updateSyncItem(slot, .cancelled)
                         throw CancellationError()
                     } catch {
                         updateSyncItem(slot, .failed(error.localizedDescription))
+                    }
+                }
+                try Task.checkCancellation()
+                if let lastSynced, selected == selection, !quitting {
+                    // Upload itself can start playback. Restore a known prior display when opted out.
+                    if showAfterSync {
+                        try await slots.showSlot(lastSynced)
+                        didDisplaySlot(lastSynced)
+                        previewOledSlot(lastSynced)
+                    } else if let previousPreset {
+                        try await slots.showNativePreset(UInt8(previousPreset))
+                    } else if let previousSlot, previousSlot != lastSynced {
+                        try await slots.showSlot(previousSlot)
+                    } else if let previousPage, previousSlot == nil {
+                        try await slots.showOledPage(previousPage)
                     }
                 }
             } catch is CancellationError {
@@ -938,7 +1071,10 @@ final class StudioModel {
     func cancelUpload() { uploadTask?.cancel() }
 
     func refreshPermission() {
-        if !demo { updateTap(prompt: false) }
+        guard !demo else { return }
+        let pending = !axTrusted && hasPendingMacRules
+        updateTap(prompt: false)
+        if pending && axTrusted && tapRunning { reportMacStatus() }
     }
 
     func setL2Enabled(_ enabled: Bool) {
@@ -963,7 +1099,7 @@ final class StudioModel {
     }
 
     func readiness(for rule: HostRemapRule) -> MappingApplyResult {
-        if !demo && postingDenied && tapRunning && rule.enabled {
+        if !demo && postingDenied && tapRunning && rule.enabled && rule.action != .disabled {
             return .failed("macOS 拒绝发送替换事件，请检查辅助功能权限")
         }
         return MappingResolver.readiness(for: rule, config: remapConfig, frontmostBundleID: frontmostBundleID,
@@ -1147,6 +1283,20 @@ final class StudioModel {
 
     private func updateTap(prompt: Bool) {
         axTrusted = demo || trustCheck(prompt)
+        if !quitting && !demo && !axTrusted && hasPendingMacRules {
+            if permissionPoll == nil {
+                permissionPoll = Task { [weak self] in
+                    while !Task.isCancelled {
+                        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                        guard let self else { return }
+                        refreshPermission()
+                    }
+                }
+            }
+        } else {
+            permissionPoll?.cancel()
+            permissionPoll = nil
+        }
         if quitting || demo || (!remapConfig.l2Enabled && !recording) || !axTrusted {
             if !axTrusted && recording && !prompt {
                 tapRunning = false
@@ -1187,9 +1337,34 @@ final class StudioModel {
         demo ? storedSystemMappings : verifiedSystemMappings
     }
 
-    private var storedSystemMappings: [HidutilMapping] {
+    var storedSystemMappings: [HidutilMapping] {
         guard let hidutilTarget else { return [] }
-        return remapConfig.hidutilRules.first { $0.target == hidutilTarget }?.mappings ?? []
+        return rules(in: remapConfig, for: hidutilTarget)
+    }
+
+    private func rules(in config: MacRemapConfig, for target: HidutilTarget) -> [HidutilMapping] {
+        let candidates = config.hidutilRules.filter { $0.target.matchesDevice(target) }
+        return (candidates.last { $0.target == target } ?? candidates.last)?.mappings ?? []
+    }
+
+    private func replaceRules(_ config: inout MacRemapConfig, target: HidutilTarget, mappings: [HidutilMapping]) {
+        config.hidutilRules.removeAll { $0.target.matchesDevice(target) }
+        if !mappings.isEmpty { config.hidutilRules.append(.init(target: target, mappings: mappings)) }
+    }
+
+    private func applySystem(_ mappings: [HidutilMapping], to target: HidutilTarget,
+                             replacing old: [HidutilMapping]) async throws {
+        guard !demo else { return }
+        do {
+            verifiedSystemMappings = try await hidutil.apply(mappings, to: target, replacing: old)
+        } catch {
+            let actual = try? await hidutil.readback(target)
+            if let actual { verifiedSystemMappings = actual }
+            let detail = actual == nil ? "回读失败，保留上次确认的状态" : "已重新读取当前系统映射"
+            let failure = HidutilError.commandFailed("\(error.localizedDescription) · \(detail)")
+            reportMapping(.failed(failure.localizedDescription))
+            throw failure
+        }
     }
 
     func setHidutil(source: UInt16, destination: UInt16?) {
@@ -1200,19 +1375,9 @@ final class StudioModel {
         perform {
             var mappings = self.storedSystemMappings.filter { $0.sourceUsage != source }
             if let destination { mappings.append(HidutilMapping(sourceUsage: source, destinationUsage: destination)) }
-            if !self.demo {
-                do {
-                    try await self.hidutil.apply(mappings, to: target)
-                    self.verifiedSystemMappings = mappings
-                } catch {
-                    self.verifiedSystemMappings = []
-                    self.reportMapping(.failed(error.localizedDescription))
-                    throw error
-                }
-            }
+            try await self.applySystem(mappings, to: target, replacing: self.storedSystemMappings)
             var config = self.remapConfig
-            config.hidutilRules.removeAll { $0.target == target }
-            if !mappings.isEmpty { config.hidutilRules.append(DeviceHidutilRules(target: target, mappings: mappings)) }
+            self.replaceRules(&config, target: target, mappings: mappings)
             guard self.setRemap(config) else {
                 self.reportMapping(.failed("系统已应用，但本地配置保存失败"))
                 return
@@ -1229,7 +1394,7 @@ final class StudioModel {
     var boardEffect: LightingEffect? {
         guard statusError == nil, let lastAppliedEffect, lastAppliedEffect.kind == reportedEffect,
               template?.capabilities.profileCount == 0 || status.activeProfile != nil else { return nil }
-        return lastAppliedEffect
+        return correctingDirection(lastAppliedEffect)
     }
     var canAdjustBacklight: Bool { !effectReadPending && boardEffect != nil }
 
@@ -1243,7 +1408,8 @@ final class StudioModel {
             return
         }
         if let color { effect.kind = .static; effect.color = color }
-        effect.brightness = enabled ? brightness ?? max(effect.brightness, 80) : 0
+        if !enabled, effect.brightness > 0 { brightnessBeforeOff[activeProfile] = effect.brightness }
+        effect.brightness = enabled ? brightness ?? (effect.brightness > 0 ? effect.brightness : restoreBrightness) : 0
         setEffect(effect)
     }
 
@@ -1316,6 +1482,12 @@ final class StudioModel {
         }
     }
 
+    func previewOledAsset(_ id: String) {
+        guard assets.contains(where: { $0.id == id }) else { return }
+        selectedOledAssetID = id
+        oledPreviewSlot = nil
+    }
+
     func previewOledSlot(_ slot: String) {
         guard let asset = assignedAsset(slot) else { message = "请先为该槽位分配素材"; return }
         oledPreviewSlot = slot
@@ -1331,10 +1503,34 @@ final class StudioModel {
     }
 
     func assignAsset(_ id: String, to slot: String) {
-        guard let template, template.oled?.slots.contains(where: { $0.id == slot }) == true,
+        guard !isUploading, let template, template.oled?.slots.contains(where: { $0.id == slot }) == true,
               assets.contains(where: { $0.id == id }) else { return }
         oledAssignments[template.id, default: [:]][slot] = id
         if oledPreviewSlot == slot { selectedOledAssetID = id }
+    }
+
+    func unassignOledSlot(_ slot: String) {
+        guard !isUploading, let template, oledAssignments[template.id]?[slot] != nil else { return }
+        var stop = activeOledSlot == slot
+        if case let .dualSlot(active, idle, _, _, _) = oledMode {
+            stop = stop || slot == active || slot == idle
+        }
+        if stop && oledMode != nil {
+            guard !busy else { showBusy(); return }
+            setInteraction(nil)
+        }
+        oledAssignments[template.id]?[slot] = nil
+        if stop || oledPreviewSlot == slot { oledPreviewSlot = nil }
+    }
+
+    var actionableOledSlots: [String] {
+        guard let spec = template?.oled else { return [] }
+        return spec.slots.map(\.id).filter { id in
+            guard assignedAsset(id) != nil else { return false }
+            if case .uploading = syncState(id) { return false }
+            if isUploading, syncState(id) == .succeeded { return false }
+            return !isOledSynced(id)
+        }
     }
 
     func assignedAsset(_ slot: String) -> OledAssetSummary? {
@@ -1420,11 +1616,28 @@ final class StudioModel {
                 if let index = updated.firstIndex(where: { $0.id == clip.id }) { updated[index] = clip }
                 else { updated.append(clip) }
             }
-            guard setRemap(payload.remap) else { return }
-            clips = updated
-            scheduleClipSave()
-            message = "本机配置已导入"
+            var config = payload.remap
+            if let target = hidutilTarget {
+                let old = storedSystemMappings
+                let next = rules(in: config, for: target)
+                replaceRules(&config, target: target, mappings: next)
+                if next != old {
+                    perform {
+                        try await self.applySystem(next, to: target, replacing: old)
+                        self.finishImport(config, clips: updated)
+                    }
+                    return
+                }
+            }
+            finishImport(config, clips: updated)
         } catch { present(error) }
+    }
+
+    private func finishImport(_ config: MacRemapConfig, clips updated: [KeyframeClip]) {
+        guard setRemap(config) else { return }
+        clips = updated
+        scheduleClipSave()
+        message = "本机配置已导入"
     }
 
     func verifyPolicy() {
@@ -1541,7 +1754,6 @@ final class StudioModel {
             let latest = try await device.readStatus()
             guard !Task.isCancelled, id == selection else { return }
             status = latest
-            activeOledSlot = template?.oled?.slots.first { $0.page == latest.oledPage }?.id
             if readGeneration == lightingReadGeneration { effectReadPending = false }
             statusError = nil
         } catch is CancellationError {
@@ -1605,6 +1817,8 @@ final class StudioModel {
             tap.setHardwareFnHeld(layer == .fn && !pressed.isEmpty)
             summary = "按键报告 · \(layer == .fn ? "Fn" : "基础层") · \(pressed.count) 键"
         case let .profile(profile, effect):
+            cancelEffectPreview()
+            draftEffect = nil
             status.activeProfile = profile
             pressedKeys = []
             status.effect = effect
@@ -1623,7 +1837,6 @@ final class StudioModel {
             summary = "电池状态更新"
         case let .oledPage(page):
             status.oledPage = page
-            activeOledSlot = template?.oled?.slots.first { $0.page == page }?.id
             summary = "OLED 页面 \(page)"
         default:
             summary = event.description
@@ -1643,6 +1856,9 @@ final class StudioModel {
 
     func prepareToQuit() async {
         quitting = true
+        activationTask?.cancel()
+        workspaceTask?.cancel()
+        permissionPoll?.cancel()
         cancelRecording()
         scanTask?.cancel()
         monitorTask?.cancel()

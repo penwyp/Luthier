@@ -28,6 +28,37 @@ struct TemplateTests {
         #expect(templates[3].layout.knob == nil)
     }
 
+    @Test func bundledOledPresets() throws {
+        let templates = try isolatedRegistry().load().templates
+        let expected: [OledPresetDescriptor] = [
+            .init(id: 0, title: "ROG 标志", subtitle: "Logo", symbol: "flame.fill"),
+            .init(id: 1, title: "城市", subtitle: "City", symbol: "building.2.fill"),
+            .init(id: 2, title: "建筑", subtitle: "Architecture", symbol: "building.columns.fill"),
+            .init(id: 3, title: "爆炸", subtitle: "Explosion", symbol: "burst.fill"),
+            .init(id: 4, title: "城市烟火", subtitle: "Fireworks", symbol: "fireworks"),
+            .init(id: 5, title: "ROG 闪耀", subtitle: "Shine", symbol: "sparkle"),
+        ]
+        for id in ["asus.rog.azoth-extreme.ansi", "asus.rog.azoth-extreme-se.ansi"] {
+            let oled = try #require(templates.first(where: { $0.id == id })?.oled)
+            #expect(oled.nativePresets == expected.count)
+            #expect((0..<oled.nativePresets).map { oled.presetDescriptor(at: $0) } == expected)
+        }
+    }
+
+    @Test func oledPresetsSupportLegacyAndPartialMetadata() throws {
+        let legacy = """
+        {"width":184,"height":97,"maxFrames":180,"minFrameMs":40,"nativePresets":6,"slots":[]}
+        """
+        var oled = try JSONDecoder().decode(OledSpec.self, from: Data(legacy.utf8))
+        let fallback = OledPresetDescriptor(id: 0, title: "内置 #0", symbol: "display")
+        #expect(oled.presetDescriptor(at: 0) == fallback)
+
+        let preset = OledPresetDescriptor(id: 4, title: "城市烟火", symbol: "fireworks")
+        oled.nativePresetInfo = [preset]
+        #expect(oled.presetDescriptor(at: 4) == preset)
+        #expect(oled.presetDescriptor(at: 0) == fallback)
+    }
+
     @Test func rejectsInvalidKeysAndMatches() throws {
         let original = try #require(try isolatedRegistry().load().templates.first)
         var template = original

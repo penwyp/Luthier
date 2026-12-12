@@ -1294,6 +1294,14 @@
     "maxFrames": 180,
     "minFrameMs": 40,
     "nativePresets": 6,
+    "nativePresetInfo": [
+      { "id": 0, "title": "ROG 标志", "subtitle": "Logo", "symbol": "flame.fill" },
+      { "id": 1, "title": "城市", "subtitle": "City", "symbol": "building.2.fill" },
+      { "id": 2, "title": "建筑", "subtitle": "Architecture", "symbol": "building.columns.fill" },
+      { "id": 3, "title": "爆炸", "subtitle": "Explosion", "symbol": "burst.fill" },
+      { "id": 4, "title": "城市烟火", "subtitle": "Fireworks", "symbol": "fireworks" },
+      { "id": 5, "title": "ROG 闪耀", "subtitle": "Shine", "symbol": "sparkle" }
+    ],
     "slots": [
       {
         "id": "A",

@@ -30,7 +30,7 @@ struct KeymapWorkspaceTests {
     @Test func functionRowUsesLegendsForAllActiveDefaultActions() {
         let codes: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
         let legends = codes.map { RuleEvaluator.functionRow[$0].flatMap(KeymapWorkspace.functionRowLegend) }
-        #expect(legends == ["☀−", "☀+", "⊞", "🔍", nil, nil, "⏮", "⏯", "⏭", "🔇", "🔉", "🔊"])
+        #expect(legends == ["sun.min", "sun.max", "rectangle.3.group", "magnifyingglass", nil, nil, "backward.end.fill", "playpause.fill", "forward.end.fill", "speaker.slash.fill", "speaker.wave.1.fill", "speaker.wave.3.fill"])
     }
 
     @Test func knobPickerKeepsZeroAsAPresetAndParsesCustomHex() {
@@ -162,6 +162,97 @@ struct StudioModelTests {
         try await wait { studio.canWriteHardware }
     }
 
+    @Test func onboardMuteAndMenuSwitchKeepTheAppliedColorsAndRestoreBrightness() async throws {
+        let (studio, simulator) = try demoStudio()
+        var effect = studio.newEffect(.breathing)
+        effect.color = RGB(33, 77, 15)
+        effect.secondaryColor = RGB(1, 103, 211)
+        effect.brightness = 37
+        studio.setEffect(effect)
+        try await wait { !studio.busy }
+        studio.toggleEditorBrightness()
+        try await wait { !studio.busy }
+        #expect(await simulator.snapshot().effect?.brightness == 0)
+        studio.setEffect(studio.quickEffect(.quicksand))
+        try await wait { !studio.busy }
+        studio.toggleEditorBrightness()
+        try await wait { !studio.busy }
+        let applied = try #require(await simulator.snapshot().effect)
+        #expect(applied.kind == .quicksand && applied.brightness == 37)
+        #expect(applied.color == effect.color && applied.secondaryColor == effect.secondaryColor)
+        studio.draftEffect = studio.newEffect(.rainbow)
+        studio.toggleEditorBrightness()
+        #expect(studio.draftEffect?.brightness == 0)
+        #expect(await simulator.snapshot().effect == applied)
+    }
+
+    @Test func oledNativeDisplayAndCustomPreviewsAreIndependent() async throws {
+        let suite = "LuthierTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (studio, simulator) = try demoStudio(StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults))
+        let spec = try #require(studio.template?.oled)
+        let first = try #require(spec.slots.first?.id)
+        let asset = try #require(OledLibraryStore.builtIns.first)
+        studio.assets = [asset]
+        #expect(studio.actionableOledSlots.isEmpty)
+        studio.assignAsset(asset.id, to: first)
+        studio.previewOledSlot(first)
+        studio.showNative(1)
+        try await wait { !studio.busy }
+        #expect(studio.showingNative(1))
+        #expect(studio.activeOledSlot == nil && studio.oledPreviewSlot == nil)
+        #expect(studio.previewNativePreset == spec.presetDescriptor(at: 1))
+        #expect(studio.selectedOledAsset == nil)
+        studio.previewOledAsset(asset.id)
+        #expect(studio.previewNativePreset == nil && studio.selectedOledAsset == asset)
+        #expect(studio.showingNative(1))
+        studio.previewOledSlot(first)
+        #expect(studio.oledPreviewSlot == first && studio.previewNativePreset == nil)
+        studio.unassignOledSlot(first)
+        #expect(studio.oledPreviewSlot == nil && studio.selectedOledAsset == asset)
+        #expect(studio.actionableOledSlots.isEmpty)
+        #expect(await simulator.snapshot().status.oledSlot == 1)
+        let reopened = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults)
+        reopened.choices = studio.choices
+        reopened.selection = studio.selection
+        reopened.assets = [asset]
+        #expect(reopened.assignedAsset(first) == nil)
+        studio.showSlot(first)
+        try await wait { !studio.busy }
+        #expect(studio.activeNativePreset == nil && studio.activeOledSlot == first)
+    }
+
+    @Test func oledInteractionUsesFirstSlotForIdleAndSecondForTrigger() throws {
+        let (studio, _) = try demoStudio()
+        var spec = try #require(studio.template?.oled)
+        #expect(spec.dualSlotMode(duration: 15, trigger: .enter, synced: { _ in true }) ==
+            .dualSlot(active: spec.slots[1].id, idle: spec.slots[0].id, duration: .seconds(15), trigger: .enter))
+        #expect(spec.dualSlotMode(duration: 0, trigger: .screen, synced: { _ in true }) == nil)
+        #expect(spec.dualSlotMode(duration: 16, trigger: .knob, synced: { _ in true }) == nil)
+        #expect(spec.dualSlotMode(duration: 3, trigger: .enter, synced: { $0 == spec.slots[0].id }) == nil)
+        #expect(spec.dualSlotMode(duration: 3, trigger: .enter, synced: { $0 == spec.slots[1].id }) == nil)
+        spec.slots = Array(spec.slots.prefix(1))
+        #expect(spec.dualSlotMode(duration: 1, trigger: .screen, synced: { _ in true }) == nil)
+    }
+
+    @Test func oledSyncSelectionDefaultsToAllAndKeepsOneSlotSelected() {
+        var selection = OledSyncSelection(["A", "B"])
+        #expect(selection.selected == ["A", "B"])
+        #expect(selection.title(interrupted: ["B"]) == "一键同步槽位 A + 槽位 B")
+        selection.toggle("B")
+        #expect(selection.title(interrupted: ["B"]) == "同步槽位 A 到键盘")
+        selection.toggle("A")
+        #expect(selection.selected == ["A"])
+        selection.toggle("B")
+        selection.toggle("A")
+        #expect(selection.title(interrupted: ["B"]) == "重传中断槽位")
+        selection.update(["A", "B", "C"])
+        #expect(selection.selected == ["B", "C"])
+        selection.update(["A", "C"])
+        #expect(selection.selected == ["C"])
+    }
+
     @Test func oledSyncKeepsFirstSlotWhenSecondIsCancelledAndRetried() async throws {
         let suite = "LuthierTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -175,16 +266,20 @@ struct StudioModelTests {
         studio.assignAsset(assets[0].id, to: first)
         studio.assignAsset(assets[1].id, to: second)
         #expect(!studio.isOledSynced(first))
+        #expect(studio.actionableOledSlots == [first, second])
         studio.previewOledSlot(first)
         #expect(studio.selectedOledAssetID == assets[0].id)
         #expect(studio.activeOledSlot == nil)
         #expect(await simulator.snapshot().selectedSlot == nil)
         studio.syncOledSlots([(first, assets[0]), (second, assets[1])])
+        studio.unassignOledSlot(second)
+        #expect(studio.assignedAsset(second) == assets[1])
         try await wait {
             guard let state = studio.syncJob?.items.first(where: { $0.slotID == second })?.state,
                   case let .uploading(progress, _) = state else { return false }
             return progress.completedPackets > 0
         }
+        #expect(!studio.actionableOledSlots.contains(second))
         let finished = try #require(studio.syncJob?.items.first { $0.slotID == first })
         #expect(finished.state == .succeeded)
         studio.cancelUpload()
@@ -192,6 +287,7 @@ struct StudioModelTests {
         #expect(studio.syncJob?.items.first { $0.slotID == first } == finished)
         #expect(studio.syncJob?.items.first { $0.slotID == second }?.state == .cancelled)
         #expect(studio.interruptedSlots == [second])
+        #expect(studio.actionableOledSlots == [second])
         let savedFirst = try #require(await simulator.snapshot().oledSlots[first])
         #expect(studio.canWriteHardware)
 
@@ -200,15 +296,60 @@ struct StudioModelTests {
         #expect(studio.syncJob?.items.first { $0.slotID == first } == finished)
         #expect(studio.syncJob?.items.first { $0.slotID == second }?.state == .succeeded)
         #expect(studio.interruptedSlots.isEmpty)
+        #expect(studio.oledPreviewSlot == second)
         #expect(await simulator.snapshot().oledSlots[first] == savedFirst)
         #expect(await simulator.snapshot().oledSlots[second] != nil)
         #expect(studio.mirror?.oledReceipts[first] == assets[0].receipt)
         #expect(studio.mirror?.oledReceipts[second] == assets[1].receipt)
         #expect(studio.isOledSynced(first) && studio.isOledSynced(second))
+        #expect(studio.actionableOledSlots.isEmpty)
         studio.assets[0].recipeRevision += 1
         #expect(!studio.isOledSynced(first))
+        #expect(studio.actionableOledSlots == [first])
         studio.assignAsset(assets[0].id, to: second)
         #expect(!studio.isOledSynced(second))
+    }
+
+    @Test func dualSlotRequiresSyncedAssetsAndStopsWhenEitherIsUnassigned() async throws {
+        let suite = "LuthierTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (studio, simulator) = try demoStudio(StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults))
+        let spec = try #require(studio.template?.oled)
+        let a = spec.slots[0].id
+        let b = spec.slots[1].id
+        let asset = try #require(OledLibraryStore.builtIns.first)
+        studio.assets = [asset]
+        studio.assignAsset(asset.id, to: a)
+        studio.assignAsset(asset.id, to: b)
+        let mode = try #require(spec.dualSlotMode(duration: 2, trigger: .enter, synced: { _ in true }))
+        studio.setInteraction(mode)
+        #expect(!studio.isInteractionActive && !studio.busy)
+        studio.showNative(1)
+        try await wait { !studio.busy }
+        studio.syncOledSlots([(a, asset), (b, asset)], showAfterSync: false)
+        try await wait { !studio.isUploading }
+        #expect(await simulator.snapshot().status.oledSlot == 1)
+        for slot in [a, b] {
+            studio.previewOledSlot(a)
+            studio.setInteraction(mode)
+            try await wait { studio.isInteractionActive && !studio.busy }
+            studio.unassignOledSlot(slot)
+            try await wait { !studio.busy }
+            #expect(studio.oledMode == nil)
+            #expect(studio.oledPreviewSlot == nil)
+            #expect(studio.assignedAsset(slot) == nil)
+            studio.assignAsset(asset.id, to: slot)
+        }
+    }
+
+    @Test func profileSwitchClearsDraftWithoutEventSourceSubscription() async throws {
+        let (studio, _) = try demoStudio()
+        studio.draftEffect = studio.newEffect(.rainbow)
+        studio.switchProfile(2, saving: false)
+        try await wait { !studio.busy }
+        #expect(studio.activeProfile == 2)
+        #expect(studio.draftEffect == nil)
     }
 
     @Test func oledAssignmentsPersistPerTemplate() throws {

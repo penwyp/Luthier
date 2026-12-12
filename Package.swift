@@ -42,7 +42,7 @@ let package = Package(
             "KeyboardKit", "HIDTransport", "DriverRegistry", "DriverSimulated", "StateStore", "LightingEngine", "OledStudio", "MacRemap",
         ]),
         .testTarget(name: "AppTests", dependencies: [
-            "LuthierApp", "KeyboardKit", "DriverSimulated", "LightingEngine", "MacRemap", "OledStudio",
+            "LuthierApp", "KeyboardKit", "DriverASUSRog", "DriverSimulated", "LightingEngine", "MacRemap", "OledStudio",
         ]),
         .testTarget(name: "EngineTests", dependencies: ["KeyboardKit", "DriverSimulated", "LightingEngine", "OledStudio", "MacRemap"]),
         .executableTarget(name: "kbctl", dependencies: ["DriverRegistry", "DriverASUSRog", "DriverSimulated", "KeyboardKit"]),

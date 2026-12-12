@@ -1,6 +1,7 @@
 import AppKit
 @preconcurrency import ApplicationServices
 import Carbon
+import IOKit.hidsystem
 import Foundation
 
 public func accessibilityTrusted(prompt: Bool = false) -> Bool {
@@ -41,6 +42,92 @@ public enum TapRuntimeEvent: Sendable, Equatable {
     case disabled, restarted, failed(String), postAccessDenied, postAccessRestored
     case diagnostic(KeyCombo, RemapDecision)
     case submitted(MacAction)
+}
+
+struct ModifierTrackingState {
+    private(set) var heldPhysicalModifiers: [UInt16: CGEventFlags] = [:]
+    private(set) var suppressedSourceFlags: [UInt16: CGEventFlags] = [:]
+    private(set) var targetModifierCounts: [UInt64: Int] = [:]
+
+    // flagsChanged carries an aggregate flag even when one of two sides is released.
+    mutating func physicalChange(_ code: UInt16, flags: CGEventFlags) -> Bool {
+        let flag = Self.modifier(for: code)
+        guard !flag.isEmpty else { return false }
+        let up = heldPhysicalModifiers[code] != nil || !flags.contains(flag)
+        if up { release(code) }
+        else { heldPhysicalModifiers[code] = flag }
+        return up
+    }
+
+    mutating func suppress(_ code: UInt16) {
+        suppressedSourceFlags[code] = heldPhysicalModifiers[code]
+    }
+
+    mutating func unsuppress(_ code: UInt16) {
+        suppressedSourceFlags[code] = nil
+    }
+
+    mutating func release(_ code: UInt16) {
+        heldPhysicalModifiers[code] = nil
+        unsuppress(code)
+    }
+
+    mutating func target(_ flag: CGEventFlags, down: Bool) {
+        guard !flag.isEmpty else { return }
+        let count = (targetModifierCounts[flag.rawValue] ?? 0) + (down ? 1 : -1)
+        targetModifierCounts[flag.rawValue] = count > 0 ? count : nil
+    }
+
+    func physicalFlags(_ flags: CGEventFlags) -> CGEventFlags {
+        var result = flags
+        for (code, flag) in suppressedSourceFlags {
+            result.subtract(Self.sideMask(code))
+            if !heldPhysicalModifiers.contains(where: { $0.value == flag && suppressedSourceFlags[$0.key] == nil }) {
+                result.subtract(flag)
+            }
+        }
+        return result
+    }
+
+    var targets: CGEventFlags {
+        targetModifierCounts.keys.reduce(into: CGEventFlags()) { $0.formUnion(CGEventFlags(rawValue: $1)) }
+    }
+
+    func effective(_ flags: CGEventFlags, sessionFlags: CGEventFlags? = nil) -> CGEventFlags {
+        var result = physicalFlags(flags).union(targets)
+        // A Caps Lock transition is a pulse. Never cache its toggle for later keystrokes.
+        if let sessionFlags {
+            result.subtract(.maskAlphaShift)
+            result.formUnion(sessionFlags.intersection(.maskAlphaShift))
+        }
+        return result
+    }
+
+    static func sideMask(_ code: UInt16) -> CGEventFlags {
+        let mask: Int32 = switch Int(code) {
+        case kVK_Control: NX_DEVICELCTLKEYMASK
+        case kVK_RightControl: NX_DEVICERCTLKEYMASK
+        case kVK_Option: NX_DEVICELALTKEYMASK
+        case kVK_RightOption: NX_DEVICERALTKEYMASK
+        case kVK_Shift: NX_DEVICELSHIFTKEYMASK
+        case kVK_RightShift: NX_DEVICERSHIFTKEYMASK
+        case kVK_Command: NX_DEVICELCMDKEYMASK
+        case kVK_RightCommand: NX_DEVICERCMDKEYMASK
+        default: 0
+        }
+        return CGEventFlags(rawValue: UInt64(mask))
+    }
+
+    static func modifier(for keyCode: UInt16) -> CGEventFlags {
+        switch Int(keyCode) {
+        case kVK_Control, kVK_RightControl: .maskControl
+        case kVK_Option, kVK_RightOption: .maskAlternate
+        case kVK_Shift, kVK_RightShift: .maskShift
+        case kVK_Command, kVK_RightCommand: .maskCommand
+        case kVK_Function: .maskSecondaryFn
+        default: []
+        }
+    }
 }
 
 /// Session-wide shortcuts. Only the tap thread handles key state and emits replacement events.
@@ -139,8 +226,8 @@ private final class TapWorker: @unchecked Sendable {
     private var held: [UInt16: HeldAction] = [:]
     private var passed = Set<UInt16>()
     private var recorded = Set<UInt16>()
-    private var activeModifiers: CGEventFlags = []
-    private var suppressedCapsLock = false
+    private var tracking = ModifierTrackingState()
+    private var pendingReleases: [HeldAction] = []
 
     func update(_ change: (inout Input) -> Void) {
         condition.lock()
@@ -240,9 +327,10 @@ private final class TapWorker: @unchecked Sendable {
               let keyCode = UInt16(exactly: event.getIntegerValueField(.keyboardEventKeycode)) else { return false }
 
         let isCapsEvent = type == .flagsChanged && keyCode == UInt16(kVK_CapsLock)
-        let sourceModifier = Self.modifier(for: keyCode)
-        let isUp = type == .keyUp || (type == .flagsChanged && !isCapsEvent &&
-                                      !sourceModifier.isEmpty && !event.flags.contains(sourceModifier))
+        let sourceModifier = ModifierTrackingState.modifier(for: keyCode)
+        if !pendingReleases.isEmpty && canPost() { flushReleases() }
+        let isUp = type == .keyUp || (type == .flagsChanged && tracking.physicalChange(keyCode, flags: event.flags))
+        if type == .keyUp { tracking.release(keyCode) }
         let repeatKey = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         condition.lock()
         let snapshot = input
@@ -258,7 +346,7 @@ private final class TapWorker: @unchecked Sendable {
                 if !repeatKey { recorded.insert(keyCode) }
                 return true
             }
-            if !isUp { return false }
+            if !isUp { forwardFlags(event); return false }
         }
         if isUp {
             if recorded.remove(keyCode) != nil { return true }
@@ -267,9 +355,13 @@ private final class TapWorker: @unchecked Sendable {
                 forwardFlags(event)
                 return false
             }
-            guard canPost() else { return false }
-            let flags = event.flags.subtracting(replacement.consumed.eventFlags)
-            return emit(replacement.action, down: false, flags: flags, repeatKey: false, proxy: proxy)
+            guard replacement.action.needsRelease else { return true }
+            let flags = tracking.physicalFlags(event.flags).subtracting(replacement.consumed.eventFlags)
+            if !canPost() || !emit(replacement.action, down: false, flags: flags, repeatKey: false, proxy: proxy) {
+                pendingReleases.append(replacement)
+                releaseTarget(replacement.action)
+            }
+            return true
         }
 
         if repeatKey {
@@ -278,37 +370,53 @@ private final class TapWorker: @unchecked Sendable {
                 forwardFlags(event)
                 return false
             }
-            guard canPost() else { return false }
-            return emit(replacement.action, down: true,
-                        flags: event.flags.subtracting(replacement.consumed.eventFlags), repeatKey: true, proxy: proxy)
+            guard replacement.action.needsRelease, canPost() else { return true }
+            let flags = tracking.physicalFlags(event.flags).subtracting(replacement.consumed.eventFlags)
+            _ = emit(replacement.action, down: true, flags: flags, repeatKey: true, proxy: proxy)
+            return true
         }
-        guard !passed.contains(keyCode), held[keyCode] == nil else { return false }
-        let modifiers = MacModifiers(event.flags.subtracting(sourceModifier).union(activeModifiers))
-        let decision = snapshot.evaluator.evaluate(keyCode: keyCode, flags: modifiers,
-                                                   hwFnHeld: snapshot.hardwareFnHeld,
-                                                   frontmostBundleID: snapshot.frontmostBundleID)
+        if held[keyCode] != nil { return true }
+        if passed.contains(keyCode) { forwardFlags(event); return false }
+        let physical = tracking.physicalFlags(event.flags).subtracting(sourceModifier)
+        var modifiers = MacModifiers(physical.union(tracking.targets))
+        func evaluate(_ flags: MacModifiers) -> RemapDecision {
+            snapshot.evaluator.evaluate(keyCode: keyCode, flags: flags, hwFnHeld: snapshot.hardwareFnHeld,
+                                        frontmostBundleID: snapshot.frontmostBundleID)
+        }
+        var decision = evaluate(modifiers)
+        // A second binding to an already-held target must still acquire its own hold.
+        if decision == .passThrough, !tracking.targets.isEmpty,
+           case let .perform(.key(combo)) = evaluate(MacModifiers(physical)),
+           !ModifierTrackingState.modifier(for: combo.keyCode).isEmpty {
+            modifiers = MacModifiers(physical)
+            decision = .perform(.key(combo))
+        }
         if snapshot.diagnostics {
             let flags = modifiers.union(snapshot.hardwareFnHeld ? .function : [])
             report(.diagnostic(.init(keyCode: keyCode, modifiers: flags), decision))
         }
-        guard snapshot.evaluator.config.l2Enabled, case let .perform(action) = decision, canPost() else {
-            if isCapsEvent { suppressedCapsLock = false }
-            else { passed.insert(keyCode) }
+        guard snapshot.evaluator.config.l2Enabled, case let .perform(action) = decision,
+              action == .disabled || canPost() else {
+            if !isCapsEvent { passed.insert(keyCode) }
             forwardFlags(event)
             return false
         }
-        var outputFlags = event.flags.subtracting(modifiers.eventFlags).subtracting(sourceModifier)
-        if suppressedCapsLock || isCapsEvent { outputFlags.subtract(.maskAlphaShift) }
+        // Suppress this side before constructing the replacement, leaving a passed peer intact.
+        tracking.suppress(keyCode)
+        let session = isCapsEvent ? CGEventSource.flagsState(.combinedSessionState) : nil
+        let outputFlags = tracking.effective(event.flags, sessionFlags: session)
+            .subtracting(modifiers.eventFlags).subtracting(tracking.targets)
         if isCapsEvent {
             guard emitPulse(action, flags: outputFlags, proxy: proxy) else {
                 report(.failed("无法创建替换事件"))
                 return false
             }
             if snapshot.diagnostics { report(.submitted(action)) }
-            suppressedCapsLock = event.flags.contains(.maskAlphaShift)
             return true
         }
         guard emit(action, down: true, flags: outputFlags, repeatKey: false, proxy: proxy) else {
+            tracking.unsuppress(keyCode)
+            forwardFlags(event)
             report(.failed("无法创建替换事件"))
             return false
         }
@@ -318,8 +426,13 @@ private final class TapWorker: @unchecked Sendable {
     }
 
     private func forwardFlags(_ event: CGEvent) {
-        if suppressedCapsLock { event.flags.subtract(.maskAlphaShift) }
-        event.flags.formUnion(activeModifiers)
+        event.flags = tracking.effective(event.flags)
+    }
+
+    private func releaseTarget(_ action: MacAction) {
+        if case let .key(combo) = action {
+            tracking.target(ModifierTrackingState.modifier(for: combo.keyCode), down: false)
+        }
     }
 
     private func emit(_ action: MacAction, down: Bool, flags: CGEventFlags, repeatKey: Bool,
@@ -334,10 +447,9 @@ private final class TapWorker: @unchecked Sendable {
             return !down || repeatKey || emitPulse(action, flags: [], proxy: proxy)
         case .key, .media:
             guard let event = replacement(action, down: down, flags: flags, repeatKey: repeatKey) else { return false }
-            if case let .key(combo) = action {
-                let flag = Self.modifier(for: combo.keyCode)
-                if down { activeModifiers.formUnion(flag) }
-                else { activeModifiers.subtract(flag) }
+            if case let .key(combo) = action, !repeatKey {
+                tracking.target(ModifierTrackingState.modifier(for: combo.keyCode), down: down)
+                event.flags.formUnion(tracking.targets)
             }
             post(event, proxy: proxy, action: action)
             return true
@@ -355,6 +467,7 @@ private final class TapWorker: @unchecked Sendable {
         }
         guard let down = replacement(destination, down: true, flags: flags, repeatKey: false),
               let up = replacement(destination, down: false, flags: flags, repeatKey: false) else { return false }
+        up.flags.formUnion(tracking.targets)
         post(down, proxy: proxy, action: destination)
         post(up, proxy: proxy, action: destination)
         return true
@@ -364,11 +477,12 @@ private final class TapWorker: @unchecked Sendable {
         switch action {
         case let .key(combo):
             guard let event = CGEvent(keyboardEventSource: nil, virtualKey: combo.keyCode, keyDown: down) else { return nil }
-            let modifier = Self.modifier(for: combo.keyCode)
-            event.flags = flags.union(activeModifiers).union(combo.modifiers.eventFlags)
+            let modifier = ModifierTrackingState.modifier(for: combo.keyCode)
+            event.flags = flags.union(tracking.targets).union(combo.modifiers.eventFlags)
             if !modifier.isEmpty {
                 event.type = .flagsChanged
-                if down { event.flags.formUnion(modifier) } else { event.flags.subtract(modifier) }
+                if down { event.flags.formUnion(modifier) }
+                else if !flags.contains(modifier) { event.flags.subtract(modifier) }
             }
             event.setIntegerValueField(.keyboardEventAutorepeat, value: repeatKey ? 1 : 0)
             return event
@@ -388,19 +502,25 @@ private final class TapWorker: @unchecked Sendable {
         else { event.tapPostEvent(proxy) }
     }
 
-    private func releaseAll() {
-        for item in held.values {
+    private func flushReleases() {
+        for item in pendingReleases {
             if let event = replacement(item.action, down: false, flags: item.outputModifiers, repeatKey: false) {
+                event.flags.formUnion(tracking.targets)
                 event.setIntegerValueField(.eventSourceUserData, value: Self.marker)
                 if case .media = item.action { event.post(tap: .cghidEventTap) }
                 else { event.post(tap: .cgSessionEventTap) }
             }
         }
-        suppressedCapsLock = false
+        pendingReleases.removeAll()
+    }
+
+    private func releaseAll() {
+        pendingReleases.append(contentsOf: held.values.filter { $0.action.needsRelease })
+        tracking = ModifierTrackingState()
+        flushReleases()
         held.removeAll()
         passed.removeAll()
         recorded.removeAll()
-        activeModifiers = []
     }
 
     private func schedule(_ action: MacAction) {
@@ -411,7 +531,14 @@ private final class TapWorker: @unchecked Sendable {
                     report(.failed("找不到应用 \(name)"))
                     return
                 }
-                do { _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init()) }
+                if let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
+                    app.unhide()
+                    // On macOS 14 and later activate() always requests foreground activation.
+                    app.activate(options: [])
+                }
+                let configuration = NSWorkspace.OpenConfiguration()
+                configuration.activates = true
+                do { _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration) }
                 catch { report(.failed("无法打开应用 · \(error.localizedDescription)")) }
             }
         case let .shortcut(name):
@@ -432,15 +559,13 @@ private final class TapWorker: @unchecked Sendable {
             break
         }
     }
+}
 
-    private static func modifier(for keyCode: UInt16) -> CGEventFlags {
-        switch Int(keyCode) {
-        case kVK_Control, kVK_RightControl: .maskControl
-        case kVK_Option, kVK_RightOption: .maskAlternate
-        case kVK_Shift, kVK_RightShift: .maskShift
-        case kVK_Command, kVK_RightCommand: .maskCommand
-        case kVK_Function: .maskSecondaryFn
-        default: []
+private extension MacAction {
+    var needsRelease: Bool {
+        switch self {
+        case .key, .media: true
+        default: false
         }
     }
 }

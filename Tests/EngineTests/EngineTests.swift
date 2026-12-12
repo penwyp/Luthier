@@ -296,7 +296,7 @@ struct MacRemapTests {
             [.overridesGlobal(global), .replacesExisting(overlapping), .overridesMacFunctionRow(122)])
         let newGlobal = HostRemapRule(input: functionKey, action: .disabled)
         #expect(RuleConflictChecker.check(candidate: newGlobal, existing: [global, overlapping],
-                                          macFunctionRowEnabled: false) == [.replacesExisting(global)])
+                                          macFunctionRowEnabled: false) == [.replacesExisting(global), .shadowedByScoped(overlapping)])
         let system = HostRemapRule(input: .init(keyCode: 49, modifiers: .command), action: .disabled)
         #expect(RuleConflictChecker.check(candidate: system, existing: [], macFunctionRowEnabled: true) ==
             [.systemShortcutWarning("⌘Space")])

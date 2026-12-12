@@ -2,6 +2,30 @@ import AppKit
 import KeyboardKit
 import SwiftUI
 
+@MainActor
+final class AppIconCache {
+    static let shared = AppIconCache()
+    private let images = NSCache<NSString, NSImage>()
+
+    func icon(_ bundleID: String) -> NSImage? {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let key = url.path as NSString
+        if let image = images.object(forKey: key) { return image }
+        let image = NSWorkspace.shared.icon(forFile: url.path)
+        images.setObject(image, forKey: key)
+        return image
+    }
+
+    func name(_ bundleID: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            return bundleID.split(separator: ".").last.map(String.init) ?? "未安装的 App"
+        }
+        let name = FileManager.default.displayName(atPath: url.path)
+        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+    }
+}
+
 struct KeyboardStage: View {
     @Environment(\.studioTheme) private var theme
     let studio: StudioModel
@@ -11,7 +35,7 @@ struct KeyboardStage: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Text(template.model.uppercased())
+                Text(template.model)
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .tracking(1.4).lineLimit(1)
                 Text(template.formFactor).font(.caption2.monospaced())
@@ -45,8 +69,11 @@ struct KeycapCanvas: View {
     enum Mode { case lightingPreview, paint, keymapSelect }
 
     struct MappingLabel {
-        let label: String
-        let tier: String
+        enum Glyph { case text(String), symbol(String), app(bundleID: String, name: String) }
+        enum Origin { case keyboard, mac }
+        let glyph: Glyph
+        let origin: Origin
+        let accessibilityText: String
     }
 
     @Environment(\.studioTheme) private var theme
@@ -58,6 +85,7 @@ struct KeycapCanvas: View {
     var pressedKeys: Set<String> = []
     var comboKeys: Set<String> = []
     var oledPreview: OledPreviewPlayer?
+    var nativePreset: OledPresetDescriptor?
     var slotLabel: String?
     var oledSelected = false
     var knobSelected = false
@@ -96,7 +124,8 @@ struct KeycapCanvas: View {
                             .frame(width: rect.width, height: rect.height)
                             .position(x: rect.midX, y: rect.midY)
                             .accessibilityLabel(key.macLegend ?? key.label)
-                            .accessibilityValue(mappings[key.id]?.label ?? "")
+                            .accessibilityValue(mappings[key.id]?.accessibilityText ?? "")
+                            .help(mappings[key.id]?.accessibilityText ?? "")
                     }
                 }
                 if let oled = layout.oledRect { screen(in: pixelRect(oled, unit: unit, origin: origin)) }
@@ -137,13 +166,39 @@ struct KeycapCanvas: View {
         let size = min(12, unit * 0.25)
         context.draw(Text(label).font(.system(size: size, weight: .semibold)).foregroundStyle(theme.text),
                      at: CGPoint(x: face.midX, y: face.midY - (mapping == nil ? 0 : unit * 0.12)))
-        if let mapping {
+        guard let mapping else { return }
+        let dot = Path(ellipseIn: CGRect(x: face.maxX - 7.5, y: face.minY + 3, width: 4.5, height: 4.5))
+        if mapping.origin == .keyboard { context.fill(dot, with: .color(theme.accent)) }
+        else { context.stroke(dot, with: .color(theme.accent), lineWidth: 1) }
+        let center = CGPoint(x: face.midX, y: face.midY + face.height * 0.23)
+        let iconSize = min(face.height * 0.42, 16)
+        func symbol(_ name: String, color: Color) {
+            let image = Text(Image(systemName: name)).font(.system(size: iconSize * 0.8, weight: .semibold))
+            context.draw(image.foregroundStyle(color), at: center)
+        }
+        switch mapping.glyph {
+        case let .app(bundleID, _):
+            guard let image = AppIconCache.shared.icon(bundleID) else {
+                symbol("app.dashed", color: theme.muted)
+                return
+            }
+            let wide = face.width >= iconSize + 28
+            let rect = CGRect(x: center.x - iconSize / 2 + (wide ? 11 : 0), y: center.y - iconSize / 2,
+                              width: iconSize, height: iconSize)
+            if wide {
+                context.draw(Text("打开").font(.system(size: 9, weight: .semibold)).foregroundStyle(theme.accentText),
+                             at: CGPoint(x: rect.minX - 4, y: center.y), anchor: .trailing)
+            }
+            var iconContext = context
+            if theme.isDark { iconContext.addFilter(.shadow(color: .black.opacity(0.55), radius: 1.2, y: 1)) }
+            iconContext.draw(context.resolve(Image(nsImage: image)), in: rect)
+        case let .symbol(name):
+            symbol(name, color: theme.accentText)
+        case let .text(title):
             let limit = max(3, Int(face.width / max(4, unit * 0.13)))
-            let caption = mapping.label.count > limit ? String(mapping.label.prefix(limit - 1)) + "…" : mapping.label
-            context.draw(Text(caption).font(.system(size: min(9, unit * 0.19), weight: .semibold)).foregroundStyle(theme.accent),
-                         at: CGPoint(x: face.midX, y: face.midY + unit * 0.18))
-            context.draw(Text(mapping.tier).font(.system(size: min(7, unit * 0.15), weight: .bold)).foregroundStyle(theme.muted),
-                         at: CGPoint(x: face.maxX - 8, y: face.minY + 5))
+            let caption = title.count > limit ? String(title.prefix(limit - 1)) + "…" : title
+            context.draw(Text(caption).font(.system(size: min(9, unit * 0.19), weight: .semibold)).foregroundStyle(theme.accentText),
+                         at: center)
         }
     }
 
@@ -151,7 +206,8 @@ struct KeycapCanvas: View {
         let rect = bounds.insetBy(dx: 2, dy: 3)
         return ZStack(alignment: .bottomTrailing) {
             RoundedRectangle(cornerRadius: 7).fill(Color.black)
-            OledScreenSurface(player: oledPreview)
+            if let nativePreset { NativePresetArtwork(preset: nativePreset) }
+            else { OledScreenSurface(player: oledPreview) }
             if let slotLabel {
                 Text(slotLabel).font(.system(size: 7, weight: .bold, design: .monospaced)).foregroundStyle(.white)
                     .padding(3).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 3)).padding(4)

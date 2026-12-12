@@ -2,6 +2,7 @@ import KeyboardKit
 import SwiftUI
 
 struct DeviceSettingsPopover: View {
+    @Environment(\.studioTheme) private var theme
     let studio: StudioModel
     @State private var diagnostics = false
     @State private var showEvents = false
@@ -11,32 +12,44 @@ struct DeviceSettingsPopover: View {
             VStack(alignment: .leading, spacing: 12) {
                 StudioSectionTitle(title: "设备设置", icon: "gearshape")
                 if let template = studio.template {
-                    Text(template.model).font(.headline)
-                    LabeledContent("连接", value: studio.connectionTitle)
-                    LabeledContent("布局", value: "\(template.formFactor) · \(template.layout.keys.count) 键")
-                    if let firmware = studio.status.firmware { LabeledContent("固件", value: firmware) }
-                    if let firmware = studio.status.receiverFirmware { LabeledContent("接收器固件", value: firmware) }
-                    if let firmware = studio.status.oledFirmware { LabeledContent("OLED 固件", value: firmware) }
-                    if let battery = studio.status.battery {
-                        LabeledContent("电量", value: "\(battery.percent)%" + (battery.millivolts.map { " · \($0) mV" } ?? ""))
+                    InspectorFormGrid {
+                        FormRow("键盘") { Text(template.model).fontWeight(.semibold) }
+                        FormRow("连接") { Text(studio.connectionTitle) }
+                        FormRow("布局") { Text("\(template.formFactor) · \(template.layout.keys.count) 键") }
+                        if let firmware = studio.status.firmware { FormRow("固件") { Text(firmware) } }
+                        if let firmware = studio.status.receiverFirmware { FormRow("接收器固件") { Text(firmware) } }
+                        if let firmware = studio.status.oledFirmware { FormRow("OLED 固件") { Text(firmware) } }
+                        if let battery = studio.status.battery {
+                            FormRow("电量") { Text("\(battery.percent)%" + (battery.millivolts.map { " · \($0) mV" } ?? "")) }
+                        }
                     }
                     if studio.capability((any DeviceSettings).self) != nil {
                         Divider()
-                        hardwareSettings(template)
+                        InspectorFormGrid { hardwareSettings(template) }
                     }
                 }
                 Divider()
                 Toggle("开机自启", isOn: Binding(get: { studio.launchAtLogin }, set: studio.setLaunchAtLogin))
+                    .toggleStyle(.switch).controlSize(.small)
                 HStack {
-                    Button("导出本机配置…", systemImage: "square.and.arrow.up") { studio.localFileAction = .exportConfig }
-                    Button("导入…", systemImage: "square.and.arrow.down") { studio.localFileAction = .importConfig }
+                    ThemedSecondaryButton("导出本机配置…", icon: "square.and.arrow.up", fullWidth: true) {
+                        studio.localFileAction = .exportConfig
+                    }
+                    ThemedSecondaryButton("导入…", icon: "square.and.arrow.down", fullWidth: true) {
+                        studio.localFileAction = .importConfig
+                    }
                 }
-                if let message = studio.message { Text(message).font(.caption).foregroundStyle(.secondary) }
-                DisclosureGroup("诊断", isExpanded: $diagnostics) { diagnosticControls.padding(.top, 6) }
+                ThemedCollapsibleSection("诊断", icon: "stethoscope", isExpanded: $diagnostics) {
+                    diagnosticControls
+                }
             }
             .padding(16)
+            .foregroundStyle(theme.text)
         }
-        .frame(width: 354, height: diagnostics ? 530 : 420)
+        .frame(width: 354)
+        .frame(maxHeight: 560)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(theme.surface)
     }
 
     @ViewBuilder
@@ -45,58 +58,59 @@ struct DeviceSettingsPopover: View {
             studio.device.map { option.supports($0.identity.link) } ?? false
         } ?? []
         if !options.isEmpty {
-            let current = studio.status.pollingCode
-            Picker("回报率", selection: Binding(get: { current }, set: { code in
-                if let code { studio.changeDeviceSettings { try await $0.setPollingRate(code) } }
-            })) {
-                if !options.contains(where: { $0.code == current }) {
-                    Text(current.map { "当前代码 \($0)" } ?? "未读取").tag(current)
-                }
-                ForEach(options, id: \.code) { option in
-                    Text("\(option.hz) Hz" + (option.requiresAccessory == true ? "（需加速配件）" : "")).tag(Optional(option.code))
-                }
+            let choices = options.map { option in
+                (option.code, "\(option.hz) Hz" + (option.requiresAccessory == true ? "（需加速配件）" : ""))
             }
-        } else if let code = studio.status.pollingCode {
-            LabeledContent("回报率代码", value: "\(code)")
+            setting("回报率", current: studio.status.pollingCode, choices: choices) {
+                try await $0.setPollingRate($1)
+            }
         }
         if template.capabilities.deviceSettings == true,
            let choices = studio.capability((any DeviceSettings).self)?.settingOptions {
             let battery = studio.status.battery
-            Picker("闲置休眠", selection: Binding(get: { battery?.idle }, set: { code in
-                if let code { studio.changeDeviceSettings { try await $0.setIdleSleep(code) } }
-            })) {
-                if battery?.idle == nil { Text("未读取").tag(nil as UInt8?) }
-                ForEach(choices.idle, id: \.code) { Text($0.title).tag(Optional($0.code)) }
+            setting("闲置休眠", current: battery?.idle, choices: choices.idle) {
+                try await $0.setIdleSleep($1)
             }
-            Picker("省电", selection: Binding(get: { battery?.powerSavingCode }, set: { code in
-                if let code { studio.changeDeviceSettings { try await $0.setPowerSaving(code) } }
-            })) {
-                if battery?.powerSavingCode == nil { Text("未读取").tag(nil as UInt8?) }
-                ForEach(choices.power, id: \.code) { Text($0.title).tag(Optional($0.code)) }
+            setting("省电", current: battery?.powerSavingCode, choices: choices.power) {
+                try await $0.setPowerSaving($1)
             }
-            Picker("低电量提醒", selection: Binding(get: { battery?.lowBatteryThreshold }, set: { value in
-                if let value { studio.changeDeviceSettings { try await $0.setLowBatteryThreshold(value) } }
-            })) {
-                if battery?.lowBatteryThreshold == nil { Text("未读取").tag(nil as UInt8?) }
-                if let value = battery?.lowBatteryThreshold, !choices.thresholds.contains(value) {
-                    Text("\(value)%").tag(Optional(value))
-                }
-                ForEach(choices.thresholds, id: \.self) { value in
-                    Text(value == 0 ? "关闭" : "\(value)%").tag(Optional(value))
-                }
+            let thresholds = choices.thresholds.map { ($0, $0 == 0 ? "关闭" : "\($0)%") }
+            setting("低电量提醒", current: battery?.lowBatteryThreshold, choices: thresholds, unknown: { "\($0)%" }) {
+                try await $0.setLowBatteryThreshold($1)
+            }
+        }
+    }
+
+    private func setting(_ label: String, current: UInt8?, choices: [(code: UInt8, title: String)],
+                         unknown: @escaping (UInt8) -> String = { _ in "未识别" },
+                         write: @escaping @Sendable (any DeviceSettings, UInt8) async throws -> Void) -> some View {
+        let values = choices.map { Optional($0.code) }
+        let options = values.contains(current) ? values : [current] + values
+        let selection = Binding(get: { current }, set: { code in
+            guard let code, values.contains(code) else { return }
+            studio.changeDeviceSettings { try await write($0, code) }
+        })
+        return FormRow(label) {
+            ThemedSelectMenu(label, options: options, selection: selection) { code in
+                guard let code else { return "未读取" }
+                return choices.first { $0.code == code }?.title ?? unknown(code)
             }
         }
     }
 
     private var diagnosticControls: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button("验证安全策略") { studio.verifyPolicy() }
-            Button("恢复键盘灯效") { studio.recoverLighting() }
-            Button("打开模板文件夹") { studio.openTemplates() }
-            Button("重新发现设备") { studio.reload() }
-            if let error = studio.statusError { Text(error).font(.caption).foregroundStyle(.secondary) }
-            DisclosureGroup("事件日志", isExpanded: $showEvents) {
-                if studio.events.isEmpty { Text("暂无事件").foregroundStyle(.secondary) }
+            HStack {
+                ThemedSecondaryButton("验证安全策略", icon: "checkmark.shield", fullWidth: true) { studio.verifyPolicy() }
+                ThemedSecondaryButton("恢复键盘灯效", icon: "lightbulb", fullWidth: true) { studio.recoverLighting() }
+            }
+            HStack {
+                ThemedSecondaryButton("打开模板文件夹", icon: "folder", fullWidth: true) { studio.openTemplates() }
+                ThemedSecondaryButton("重新发现设备", icon: "arrow.clockwise", fullWidth: true) { studio.reload() }
+            }
+            if let error = studio.statusError { Text(error).font(.caption).foregroundStyle(theme.muted) }
+            ThemedCollapsibleSection("事件日志", icon: "list.bullet", status: "\(studio.events.count)", isExpanded: $showEvents) {
+                if studio.events.isEmpty { Text("暂无事件").foregroundStyle(theme.muted) }
                 ForEach(studio.events) { event in
                     HStack {
                         Text(event.time, style: .time).monospacedDigit()
@@ -106,10 +120,9 @@ struct DeviceSettingsPopover: View {
                 }
             }
             ForEach(Array(studio.discoveryNotes.enumerated()), id: \.offset) { note in
-                Text(note.element).font(.caption).foregroundStyle(.secondary)
+                Text(note.element).font(.caption).foregroundStyle(theme.muted)
             }
         }
-        .buttonStyle(.link)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

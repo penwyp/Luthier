@@ -9,10 +9,10 @@ enum MappingApplyResult: Sendable, Equatable {
 
     var title: String {
         switch self {
-        case .appliedToKeyboardRAM: "已应用到键盘，尚未保存"
-        case .savedToKeyboard: "已保存到键盘"
-        case .appliedToSystem: "已应用到当前键盘的系统映射"
-        case .activeOnMac: "Mac 增强已生效"
+        case .appliedToKeyboardRAM: "键盘已应用 · ⌘S 持久保存"
+        case .savedToKeyboard: "已存在键盘里"
+        case .appliedToSystem: "这台 Mac · 系统级已生效"
+        case .activeOnMac: "这台 Mac · Luthier 已生效"
         case .savedAwaitingPermission: "规则已保存 · 等待辅助功能授权"
         case .savedButDisabled: "规则已保存 · 未启用"
         case let .shadowed(reason), let .failed(reason): reason
@@ -40,6 +40,7 @@ struct MappingResolver: Sendable {
     var system: [HidutilMapping] = []
     var config = MacRemapConfig()
     var running = false
+    var postingDenied = false
     var frontmostBundleID: String?
 
     func resolve(_ key: KeyDescriptor, layer: KeyLayer = .base, modifiers: MacModifiers = []) -> ResolvedMapping {
@@ -65,9 +66,10 @@ struct MappingResolver: Sendable {
         var final: MacAction?
         if running, config.l2Enabled, let input {
             let evaluator = RuleEvaluator(config: config)
-            ruleID = evaluator.matchingRule(input, frontmostBundleID: frontmostBundleID)?.id
             if case let .perform(action) = evaluator.evaluate(keyCode: input.keyCode, flags: input.modifiers,
-                                                              hwFnHeld: false, frontmostBundleID: frontmostBundleID) {
+                                                              hwFnHeld: false, frontmostBundleID: frontmostBundleID),
+               !postingDenied || action == .disabled {
+                ruleID = evaluator.matchingRule(input, frontmostBundleID: frontmostBundleID)?.id
                 final = action
             }
         }
@@ -110,7 +112,7 @@ struct MappingResolver: Sendable {
         guard demo || trusted else { return .savedAwaitingPermission }
         guard demo || running else { return .failed("规则已保存 · Mac 增强未启动") }
         if let apps = rule.appScope, !apps.contains(frontmostBundleID ?? "") {
-            return .shadowed("仅在 \(apps.joined(separator: "、")) 中生效")
+            return .shadowed("仅在指定 App 中生效")
         }
         if RuleEvaluator(config: config).matchingRule(rule.input, frontmostBundleID: frontmostBundleID)?.id != rule.id {
             return .shadowed("当前输入由其他规则优先处理")

@@ -8,6 +8,8 @@ enum AppTheme: String, CaseIterable {
     var scheme: ColorScheme { isDark ? .dark : .light }
     var accent: Color { isDark ? Color(rgb: .init(0, 229, 255)) : Color(rgb: .init(168, 85, 247)) }
     var pink: Color { isDark ? Color(rgb: .init(255, 46, 147)) : Color(rgb: .init(244, 91, 147)) }
+    var accentText: Color { isDark ? accent : Color(rgb: .init(105, 38, 154)) }
+    var emphasisText: Color { isDark ? pink : Color(rgb: .init(161, 34, 88)) }
     var text: Color { isDark ? Color(rgb: .init(238, 242, 248)) : Color(rgb: .init(70, 50, 64)) }
     var muted: Color { isDark ? Color(rgb: .init(151, 164, 185)) : Color(rgb: .init(115, 84, 105)) }
     var line: Color { isDark ? .white.opacity(0.12) : pink.opacity(0.24) }
@@ -47,6 +49,8 @@ extension EnvironmentValues {
 }
 
 struct StudioChip: View {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovered = false
     @Environment(\.studioTheme) private var theme
     let title: String
     var icon: String?
@@ -62,15 +66,17 @@ struct StudioChip: View {
                 if !title.isEmpty { Text(title).lineLimit(1) }
             }
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(emphasized ? theme.pink : selected ? theme.accent : theme.text)
+            .foregroundStyle(emphasized ? theme.emphasisText : selected ? theme.accentText : theme.text)
             .padding(.horizontal, compact ? 6 : 10)
             .padding(.vertical, compact ? 4 : 7)
             .background((emphasized ? theme.pink : selected ? theme.accent : theme.surface)
                 .opacity(emphasized || selected ? 0.14 : 0.65), in: Capsule())
-            .overlay { Capsule().strokeBorder(selected ? theme.accent.opacity(0.52) : theme.line) }
+            .overlay { Capsule().strokeBorder(hovered && isEnabled ? theme.accent.opacity(0.74) : selected ? theme.accent.opacity(0.52) : theme.line) }
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .opacity(isEnabled ? 1 : 0.42)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -138,6 +144,7 @@ struct StudioWorkspace<Toolbar: View, Stage: View, Workbench: View, Inspector: V
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(16)
                         }
+                        .scrollIndicators(.hidden, axes: .vertical)
                         inspectorFooter
                     }
                     .clipShape(.rect(cornerRadius: 16))

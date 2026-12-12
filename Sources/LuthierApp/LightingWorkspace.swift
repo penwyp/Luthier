@@ -14,6 +14,15 @@ struct LightingWorkspace: View {
     private enum Tool: String, CaseIterable {
         case brush = "画笔", eraser = "橡皮", fill = "填充", picker = "吸管"
 
+        var hint: String {
+            switch self {
+            case .brush: "画笔 B"
+            case .eraser: "橡皮 E"
+            case .fill: "填充 G"
+            case .picker: "吸管 I"
+            }
+        }
+
         var icon: String {
             switch self {
             case .brush: "paintbrush.pointed"
@@ -27,7 +36,7 @@ struct LightingWorkspace: View {
     @Environment(\.studioTheme) private var theme
     @Environment(\.undoManager) private var windowUndo
     let studio: StudioModel
-    @State private var page = Page.live
+    @State private var page: Page
     @State private var tool = Tool.brush
     private enum Start: String, CaseIterable {
         case canvas = "当前画布", flow = "渐变流动", breath = "呼吸预设", blank = "空白动画"
@@ -41,7 +50,6 @@ struct LightingWorkspace: View {
     @State private var sampled = false
     @State private var fillScope = FillScope.row
     @State private var macPage = Page.live
-    @State private var selectedSlots = Set<String>()
     @State private var shader = PerKeyShaderMode.auroraWave
     private var effect: EffectKind? { studio.editingEffect?.kind }
     @State private var brightness = 0.8
@@ -54,6 +62,11 @@ struct LightingWorkspace: View {
     @State private var fallbackUndo = UndoManager()
     @State private var undoRevision = 0
     @State private var ripples: [KeyRipple] = []
+
+    init(studio: StudioModel) {
+        self.studio = studio
+        _page = State(initialValue: studio.effectDescriptors.isEmpty ? .live : .onboard)
+    }
 
     private var undo: UndoManager { windowUndo ?? fallbackUndo }
     private var clips: [KeyframeClip] { studio.clips.filter { $0.templateID == studio.template?.id } }
@@ -98,13 +111,15 @@ struct LightingWorkspace: View {
             else if page == .frames { timeline }
         } inspector: {
             if page == .oled, let spec = template.oled {
-                VStack(alignment: .leading, spacing: 20) { OledInspector(studio: studio, spec: spec, selectedSlots: $selectedSlots) }
+                VStack(alignment: .leading, spacing: 12) { OledInspector(studio: studio, spec: spec) }
                     .modifier(OledPreviewBinding(studio: studio, spec: spec))
             }
             else { lightInspector(template) }
         } inspectorFooter: {
-            if page == .oled, let spec = template.oled, studio.capability((any OledSlots).self) != nil {
-                OledSyncFooter(studio: studio, spec: spec, selectedSlots: $selectedSlots)
+            if page == .oled, template.oled != nil, studio.capability((any OledSlots).self) != nil {
+                OledSyncFooter(studio: studio)
+            } else if page == .onboard, let effect = studio.editingEffect {
+                onboardFooter(effect)
             }
         }
         .onChange(of: page) { _, value in
@@ -114,6 +129,26 @@ struct LightingWorkspace: View {
         .onChange(of: tool) { _, value in
             if value == .brush || value == .fill { previousTool = value }
         }
+    }
+
+    private func onboardFooter(_ effect: LightingEffect) -> some View {
+        let draft = studio.draftEffect != nil
+        let status = draft || studio.boardEffect == nil ? "预览中 · 未应用" : studio.isBoardDirty ? "已应用 · 待保存" : "已保存"
+        return HStack(spacing: 6) {
+            Text(status).font(.caption).foregroundStyle(draft ? theme.accentText : theme.muted)
+                .lineLimit(1).minimumScaleFactor(0.85)
+            Spacer(minLength: 0)
+            if draft {
+                StudioChip(title: "放弃编辑", compact: true) {
+                    studio.cancelEffectPreview()
+                    studio.draftEffect = nil
+                }
+            }
+            ThemedPrimaryButton("应用到键盘", icon: "keyboard") { studio.setEffect(effect) }
+                .disabled(!studio.canWriteHardware)
+        }
+        .padding(12).background(theme.surface)
+        .overlay(alignment: .top) { theme.line.frame(height: 1) }
     }
 
     private func toolbar(_ template: KeyboardTemplate) -> some View {
@@ -126,7 +161,11 @@ struct LightingWorkspace: View {
                 )) { $0 == .live ? "Mac 动画" : $0.rawValue }
                 .frame(maxWidth: 340)
                 Spacer(minLength: 4)
-                if !studio.isDirect || studio.hardwareActivity == .restoringLighting {
+                if case let .playing(source) = studio.playback, let link = studio.device?.identity.link {
+                    Text("● \(studio.playbackName(source)) · \(LightingScheduler.frameRate(for: link)) FPS")
+                        .font(.caption.weight(.medium)).foregroundStyle(theme.accentText).lineLimit(1)
+                    StudioChip(title: "停止", icon: "stop.fill", compact: true) { studio.stopLighting() }
+                } else {
                     Text(statusLabel).font(.caption).foregroundStyle(theme.muted).lineLimit(1)
                 }
             }
@@ -138,6 +177,7 @@ struct LightingWorkspace: View {
                 HStack(spacing: 4) {
                     ForEach(Tool.allCases, id: \.self) { item in
                         StudioChip(title: item.rawValue, icon: item.icon, selected: tool == item) { tool = item }
+                            .help(item.hint)
                     }
                     Spacer()
                     undoButtons
@@ -176,7 +216,12 @@ struct LightingWorkspace: View {
         case .idle: break
         }
         if page == .onboard { return "键盘灯效" }
-        if page == .oled { return studio.activeOledSlot.map { "OLED · Slot \($0)" } ?? "OLED · 本机预览" }
+        if page == .oled {
+            if let index = studio.activeNativePreset, let spec = studio.template?.oled {
+                return "OLED · \(spec.presetDescriptor(at: index).title)"
+            }
+            return studio.activeOledSlot.map { "OLED · 槽位 \($0)" } ?? "OLED · 本机预览"
+        }
         return "画布预览"
     }
 
@@ -211,7 +256,7 @@ struct LightingWorkspace: View {
         }
         return KeycapCanvas(layout: template.layout, mode: page == .frames ? .paint : .lightingPreview,
                             colors: colors, pressedKeys: studio.pressedKeys,
-                            oledPreview: studio.oledPreview, slotLabel: studio.previewSlotLabel,
+                            oledPreview: studio.oledPreview, nativePreset: studio.previewNativePreset, slotLabel: studio.previewSlotLabel,
                             oledSelected: page == .oled, onOLED: { page = .oled },
                             onOLEDDoubleTap: { page = .oled; studio.cycleOledSlot() },
                             onPaintFinished: finishStroke) { key in
@@ -264,6 +309,7 @@ struct LightingWorkspace: View {
             if let clip {
                 if renaming {
                     TextField("动画名称", text: $name)
+                        .textFieldStyle(ThemedTextFieldStyle())
                         .frame(maxWidth: 135).focused($editingName)
                         .onAppear { editingName = true }
                         .onSubmit {
@@ -296,8 +342,15 @@ struct LightingWorkspace: View {
                         renaming = false
                         canvasPlayback = false
                     }
-                } label: { Image(systemName: "chevron.down") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("切换动画")
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(theme.text)
+                        .frame(width: 24, height: 24)
+                        .inspectorCard(theme, radius: 12)
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                .fixedSize().accessibilityLabel("切换动画")
             }
             StudioChip(title: "新建动画", icon: "plus") {
                 renaming = false
@@ -310,17 +363,15 @@ struct LightingWorkspace: View {
                     InspectorFormGrid {
                         FormRow("名称") { TextField("动画名称", text: $name) }
                         FormRow("起点") {
-                            Picker("起点", selection: $start) {
-                                ForEach(Start.allCases, id: \.self) { Text($0.rawValue) }
-                            }
+                            ThemedSelectMenu("起点", options: Start.allCases, selection: $start) { $0.rawValue }
                         }
                     }
                     let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    Button("创建动画") {
+                    ThemedPrimaryButton("创建动画", icon: "plus", fullWidth: true) {
                         newClip(title, start: start)
                         creating = false
                     }.keyboardShortcut(.defaultAction).disabled(title.isEmpty)
-                }.frame(width: 300).padding()
+                }.frame(width: 300).padding().background(theme.surface)
             }
         }
     }
@@ -338,9 +389,9 @@ struct LightingWorkspace: View {
             }
             .buttonStyle(.plain).accessibilityLabel("帧 \(index + 1)")
             .accessibilityAddTraits(active ? .isSelected : [])
-            HStack {
+            HStack(spacing: 2) {
                 Text("帧 \(index + 1)")
-                Spacer()
+                Spacer(minLength: 0)
                 FrameDurationButton(frame: item, link: studio.device?.identity.link) { ms, all in
                     editClip { clip in
                         for i in clip.frames.indices where all || clip.frames[i].id == item.id {
@@ -499,6 +550,7 @@ struct LightingWorkspace: View {
         }
         guard flags.isEmpty else { return false }
         switch key {
+        case "i": tool = .picker
         case "b": tool = .brush
         case "g": tool = .fill
         case "e": tool = .eraser
@@ -561,7 +613,12 @@ struct LightingWorkspace: View {
                     }
                     if page == .live {
                         FormRow("辅色") { ColorPicker("辅色", selection: secondary, supportsOpacity: false) }
-                        FormRow("速率") { Slider(value: $speed, in: 0.25...3) }
+                        FormRow("速率") {
+                            HStack {
+                                Slider(value: $speed, in: 0.25...3)
+                                Text("×\(speed, specifier: "%.1f")").monospacedDigit().fixedSize()
+                            }
+                        }
                     }
                     FormRow("动画亮度") {
                         HStack {
@@ -572,8 +629,9 @@ struct LightingWorkspace: View {
                 }
                 PaletteGrid(color: primary)
                 if page == .live && template.capabilities.perKeyDirect && !studio.isDirect {
-                    Button("在键盘上播放", systemImage: "play.fill") { studio.startLighting(liveSettings) }
-                        .buttonStyle(.borderedProminent)
+                    ThemedPrimaryButton("在键盘上播放", icon: "play.fill", fullWidth: true) {
+                        studio.startLighting(liveSettings)
+                    }
                 }
             }
             if page == .frames { patterns(template.layout) }
@@ -595,9 +653,14 @@ private struct LightingSyncBindings: ViewModifier {
     let template: KeyboardTemplate
     let liveSettings: LightingScheduler.Settings
 
+    private var previewsRipple: Bool {
+        (page == .live && shader == .typingRipple) ||
+        (page == .onboard && (effect == .reactive || effect == .ripple))
+    }
+
     func body(content: Content) -> some View {
         content
-            .onChange(of: studio.selection, initial: true) { _, _ in
+            .onChange(of: studio.selection) { _, _ in
                 clipID = nil
                 frameID = nil
                 page = studio.effectDescriptors.isEmpty ? .live : .onboard
@@ -608,9 +671,17 @@ private struct LightingSyncBindings: ViewModifier {
                     if template.oled != nil { page = .oled }
                 }
             }
-            .onChange(of: page) { _, _ in
+            .onChange(of: previewsRipple, initial: true) { _, active in
+                studio.shouldSwallowPreviewKeys = active
+            }
+            .onChange(of: page, initial: true) { _, active in
+                studio.isFrameEditorActive = active == .frames
                 previewStart = .now
                 ripples.removeAll()
+            }
+            .onDisappear {
+                studio.shouldSwallowPreviewKeys = false
+                studio.isFrameEditorActive = false
             }
             .onChange(of: effect) { _, _ in
                 previewStart = .now
@@ -624,8 +695,7 @@ private struct LightingSyncBindings: ViewModifier {
                 if page == .frames { studio.updateLighting(liveSettings) }
             }
             .onChange(of: studio.pressedKeys) { old, current in
-                guard (page == .live && shader == .typingRipple) ||
-                        (page == .onboard && (effect == .reactive || effect == .ripple)) else { return }
+                guard previewsRipple else { return }
                 let time = Date.now.timeIntervalSince(previewStart)
                 ripples.removeAll { time - $0.time > 8 || time < $0.time }
                 for key in template.layout.keys where current.subtracting(old).contains(key.id) {
@@ -641,22 +711,38 @@ private struct LightingSyncBindings: ViewModifier {
 }
 
 private struct PaletteGrid: View {
+    @Environment(\.studioTheme) private var theme
     @Binding var color: Color
+    @State private var expanded = false
+    private static let favorites = [
+        RGB(255, 63, 94), RGB(255, 142, 49), RGB(255, 222, 74), RGB(122, 240, 72),
+        RGB(0, 222, 157), RGB(0, 229, 255), RGB(19, 142, 255), RGB(83, 80, 255),
+        RGB(164, 76, 255), RGB(255, 46, 147), RGB(255, 255, 255), RGB(0, 0, 0),
+    ]
 
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 7), spacing: 2), count: 16), spacing: 2) {
-            ForEach(PALETTE_256.indices, id: \.self) { index in
-                let rgb = PALETTE_256[index]
-                Button { color = Color(rgb: rgb) } label: {
-                    RoundedRectangle(cornerRadius: 2).fill(Color(rgb: rgb))
-                        .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(.primary.opacity(0.12)) }
-                        .frame(height: 11)
+        HStack(spacing: 3) {
+            ForEach(Self.favorites.indices, id: \.self) { swatch(Self.favorites[$0]) }
+            StudioChip(title: "更多", compact: true) { expanded = true }
+                .fixedSize()
+                .popover(isPresented: $expanded) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 16), spacing: 2) {
+                        ForEach(PALETTE_256.indices, id: \.self) { swatch(PALETTE_256[$0]) }
+                    }
+                    .frame(width: 304).padding(12).background(theme.surface)
+                    .accessibilityLabel("256 色调色板")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("RGB \(rgb.red), \(rgb.green), \(rgb.blue)")
-            }
         }
-        .accessibilityLabel("256 色调色板")
+    }
+
+    private func swatch(_ rgb: RGB) -> some View {
+        Button { color = Color(rgb: rgb); expanded = false } label: {
+            RoundedRectangle(cornerRadius: 4).fill(Color(rgb: rgb))
+                .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(theme.text.opacity(0.22)) }
+                .frame(height: 17)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("RGB \(rgb.red), \(rgb.green), \(rgb.blue)")
     }
 }
 
@@ -675,23 +761,54 @@ private struct EffectCard: View {
     let english: String
     let selected: Bool
     var reported = false
+    var preview: EffectKind?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(selected ? theme.accent : theme.text)
+                    Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(selected ? theme.accentText : theme.text)
                     Spacer(minLength: 0)
                     if reported { Circle().fill(theme.accent).frame(width: 6, height: 6).accessibilityLabel("键盘当前灯效") }
                 }
                 Text(english).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(theme.muted)
+                if let preview {
+                    Capsule()
+                        .fill(LinearGradient(colors: preview.swatches, startPoint: .leading, endPoint: .trailing))
+                        .frame(height: 5).padding(.top, 2)
+                        .accessibilityHidden(true)
+                }
             }
-            .lineLimit(1).padding(.vertical, 9).padding(.horizontal, 11)
+            .lineLimit(1).padding(.vertical, 8).padding(.horizontal, 11)
             .inspectorCard(theme, selected: selected)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private extension EffectKind {
+    var swatches: [Color] {
+        let cyan = Color(rgb: .init(21, 212, 243))
+        let blue = Color(rgb: .init(69, 110, 250))
+        let violet = Color(rgb: .init(155, 97, 255))
+        let pink = Color(rgb: .init(250, 58, 144))
+        let amber = Color(rgb: .init(255, 181, 58))
+        let mint = Color(rgb: .init(29, 215, 153))
+        let night = Color(rgb: .init(47, 48, 99))
+        return switch self {
+        case .static: [cyan, cyan]
+        case .breathing: [pink.opacity(0.15), pink, pink.opacity(0.15)]
+        case .colorCycle: [mint, blue, violet, pink, mint]
+        case .reactive: [night, night, pink, amber, pink, night, night]
+        case .rainbow: [pink, amber, .yellow, mint, cyan, blue, violet]
+        case .ripple: [blue, cyan, night, violet, night, cyan, blue]
+        case .starryNight: [night, violet, night, night, .white, night, night, cyan, night]
+        case .quicksand: [amber, pink, amber, .yellow, amber]
+        case .current: [mint, night, night, mint, cyan, night, night, mint]
+        case .raindrop: [blue, cyan, blue, blue, cyan, blue, blue, cyan, blue]
+        }
     }
 }
 
@@ -703,26 +820,30 @@ private struct OnboardInspector: View {
         InspectorSection("键盘灯效", icon: "lightbulb") {
             Text("保存到键盘后，关闭 App 也能继续使用").font(.system(size: 11)).foregroundStyle(theme.muted)
             if let reported = studio.reportedEffect, reported != studio.editingEffect?.kind {
-                Text("键盘当前 · \(reported.descriptor.englishName)").font(.caption).foregroundStyle(theme.accent)
+                Text("键盘当前 · \(reported.descriptor.chineseName) \(reported.descriptor.englishName)")
+                    .font(.caption).foregroundStyle(theme.accentText)
             }
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())]) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
                 ForEach(studio.effectDescriptors, id: \.kind) { item in
                     EffectCard(title: item.chineseName, english: item.englishName,
-                               selected: studio.editingEffect?.kind == item.kind, reported: studio.reportedEffect == item.kind) {
+                               selected: studio.editingEffect?.kind == item.kind,
+                               reported: studio.reportedEffect == item.kind, preview: item.kind) {
+                        guard studio.editingEffect?.kind != item.kind else { return }
                         studio.draftEffect = studio.boardEffect?.kind == item.kind ? studio.boardEffect : studio.newEffect(item.kind)
                     }
                 }
             }
+        } accessory: {
+            Text("\(studio.effectDescriptors.count) 种板载灯效")
+                .font(.caption.weight(.medium)).foregroundStyle(theme.accentText)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(theme.accent.opacity(0.09), in: Capsule())
         }
         if let effect = studio.editingEffect,
            let descriptor = studio.effectDescriptors.first(where: { $0.kind == effect.kind }) {
             InspectorSection(studio.draftEffect != nil ? "本次编辑" : studio.boardEffect == nil ? "示例参数" : "上次应用") {
-                EffectControls(effect: Binding(get: { studio.editingEffect ?? effect }, set: { studio.draftEffect = $0 }),
-                               descriptor: descriptor)
-                Button("应用到键盘") { studio.setEffect(effect) }
-                    .buttonStyle(.borderedProminent).disabled(!studio.canWriteHardware)
-            } accessory: {
-                if studio.draftEffect != nil { Button("放弃编辑") { studio.draftEffect = nil }.buttonStyle(.link) }
+                EffectControls(effect: Binding(get: { studio.editingEffect ?? effect }, set: studio.editEffect),
+                               descriptor: descriptor, toggleBrightness: studio.toggleEditorBrightness)
             }
         }
     }
@@ -731,6 +852,7 @@ private struct OnboardInspector: View {
 private struct EffectControls: View {
     @Binding var effect: LightingEffect
     let descriptor: EffectDescriptor
+    let toggleBrightness: () -> Void
 
     private func color(_ value: Binding<RGB>) -> Binding<Color> {
         Binding(get: { Color(rgb: value.wrappedValue) }, set: { value.wrappedValue = $0.rgb })
@@ -740,10 +862,12 @@ private struct EffectControls: View {
         let hasPrimary = descriptor.hasSingleColor || (descriptor.supportsColorMode && effect.resolvedColorMode != .random)
         InspectorFormGrid {
             FormRow("亮度") {
-                HStack {
+                HStack(spacing: 5) {
                     Slider(value: Binding(get: { Double(effect.brightness) }, set: { effect.brightness = UInt8($0) }),
                            in: 0...100, step: 1)
                     Text("\(effect.brightness)%").monospacedDigit().frame(width: 38)
+                    StudioChip(title: effect.brightness == 0 ? "恢复亮度" : "关灯 (0%)",
+                               compact: true, action: toggleBrightness).fixedSize()
                 }
             }
             if descriptor.hasSpeed {
@@ -771,9 +895,8 @@ private struct EffectControls: View {
             }
             if descriptor.hasDirection {
                 FormRow("方向") {
-                    Picker("方向", selection: $effect.direction) {
-                        ForEach(descriptor.directionOptions, id: \.self) { Text(descriptor.directionTitle($0)).tag($0) }
-                    }
+                    ThemedSelectMenu("方向", options: descriptor.directionOptions,
+                                     selection: $effect.direction, title: descriptor.directionTitle)
                 }
             }
             if descriptor.hasWidth {
@@ -826,10 +949,10 @@ private struct EffectControls: View {
                 HStack {
                     ColorPicker("色标", selection: color(stops[i].color), supportsOpacity: false)
                         .labelsHidden()
-                    Text("\(values[i].position)%").monospacedDigit().frame(width: 42)
-                    Stepper("位置", value: stops[i].position, in: UInt8(low)...UInt8(high)).labelsHidden()
+                    ThemedStepper("位置", value: stops[i].position, in: UInt8(low)...UInt8(high)) { "\($0)%" }
                     Spacer()
-                    Button("移除") { stops.wrappedValue.remove(at: i) }.disabled(values.count <= 2)
+                    ThemedSecondaryButton("移除", icon: "minus") { stops.wrappedValue.remove(at: i) }
+                        .disabled(values.count <= 2)
                 }
             }
             HStack {
