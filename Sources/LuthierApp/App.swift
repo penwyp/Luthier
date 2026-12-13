@@ -54,6 +54,7 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
             "build": bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
             "pid": String(ProcessInfo.processInfo.processIdentifier),
             "axTrusted": String(accessibilityTrusted()), "listenAccess": String(inputMonitoringTrusted()),
+        if let image = studio.appIcon.image { NSApp.applicationIconImage = image }
             "postAccess": String(CGPreflightPostEventAccess()),
             "debugEvents": String(StudioLogger.debugEvents)
         ])
@@ -218,6 +219,11 @@ private struct StudioWindow: View {
             settings = false
             switch action {
             case .importConfig: importing = true
+        .sheet(isPresented: $studio.showingIconPicker) {
+            AppIconPicker(studio: studio)
+                .environment(\.studioTheme, studio.theme)
+                .preferredColorScheme(studio.theme.scheme)
+        }
             case .exportConfig:
                 exportDocument = studio.exportConfig()
                 exporting = true

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct DeviceSettingsPopover: View {
     @Environment(\.studioTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
     let studio: StudioModel
     @State private var diagnostics = false
     @State private var showEvents = false
@@ -13,6 +14,21 @@ struct DeviceSettingsPopover: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 StudioSectionTitle(title: "设备设置", icon: "gearshape")
+                Button {
+                    dismiss()
+                    studio.showingIconPicker = true
+                } label: {
+                    HStack(spacing: 8) {
+                        AppIconThumbnail(icon: studio.appIcon, size: 40)
+                        Text("应用图标").fontWeight(.medium)
+                        Spacer()
+                        Text(studio.appIcon.title).foregroundStyle(theme.muted)
+                        Image(systemName: "chevron.right").foregroundStyle(theme.muted)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .inspectorCard(theme)
+                }
+                .buttonStyle(.plain)
                 if let template = studio.template {
                     InspectorFormGrid {
                         FormRow("键盘") { Text(template.model).fontWeight(.semibold) }

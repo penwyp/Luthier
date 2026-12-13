@@ -8,6 +8,8 @@ Luthier 是一款原生 macOS 键盘工作台。你可以在键盘布局上编�
 
 应用使用 Swift 6、SwiftUI、AppKit、`IOKit.hid` 和 `CGEventTap`。JSON 模板描述键盘外形、连接规则和能力。驱动插件负责协议握手、报告校验和设备操作。工作台根据当前设备实际提供的能力显示控件。
 
+应用图标默认为 23 号「猫耳键帽」。点击主窗口左上角的齿轮，选择「应用图标」，可按编号、名称或主题查找 120 款图标，也可切回原版声波。选择后立即更新 Dock 图标，重启后保留。Finder 和应用退出后的 Dock 固定项使用打包图标。图标资源位于 [AppIcons](Sources/LuthierApp/Resources/AppIcons)，运行 `swift scripts/generate-icon.swift` 可从 023.png 重新生成默认 PNG 和 ICNS。
+
 ## 快速体验
 
 需要 macOS 14 或更高版本，以及支持本仓库 Swift 6 语法与 macOS SDK 的 Xcode 工具链。部署目标与包依赖见 [Package.swift](Package.swift)。

@@ -67,6 +67,7 @@ struct AdaptiveWorkspaceRenderTests {
                                  library: .init(directory: unused))
         studio.demo = true
         studio.theme = theme
+        try await check(AppIconPicker(studio: studio), theme, "应用图标", 660, 560)
         let device = try SimulatedDevice(template: template)
         let choice = StudioModel.DeviceChoice(id: UUID(), device: device)
         studio.choices = [choice]

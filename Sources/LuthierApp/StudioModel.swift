@@ -151,6 +151,19 @@ final class StudioModel {
     var interactionToken = UUID()
     var uploadToken = UUID()
 
+    var showingIconPicker = false
+    private(set) var appIcon: AppIcon
+
+    func selectAppIcon(_ icon: AppIcon) {
+        guard let image = icon.image else {
+            present(CocoaError(.fileReadCorruptFile))
+            return
+        }
+        NSApp.applicationIconImage = image
+        appIcon = icon
+        defaults.set(icon.id, forKey: AppIcon.preference)
+    }
+
     var theme: AppTheme {
         didSet { defaults.set(theme.rawValue, forKey: "luthier.appearance") }
     }
@@ -311,6 +324,7 @@ final class StudioModel {
         theme = AppTheme(rawValue: defaults.string(forKey: "luthier.appearance") ?? "") ?? .obsidianPro
         oledAssignments = defaults.dictionary(forKey: "luthier.oledAssignments") as? [String: [String: String]] ?? [:]
         dualSlotTrigger = DualSlotInteractionEngine.Trigger(rawValue: defaults.string(forKey: "luthier.dualSlotTrigger") ?? "") ?? .typing
+        appIcon = AppIcon.saved(in: defaults)
         storedDualSlotDuration = Self.boundedDualSlotDuration(defaults.object(forKey: "luthier.dualSlotDurationSeconds") as? Double ?? 5)
         dualSlotSwapped = defaults.bool(forKey: "luthier.dualSlotSwapped")
         dualSlotPlaybackMode = DualSlotPlaybackMode(rawValue: defaults.string(forKey: "luthier.dualSlotPlaybackMode") ?? "") ?? .continuous
