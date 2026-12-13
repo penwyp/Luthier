@@ -112,7 +112,13 @@ public final class IOKitTransport: HIDTransport {
         let controlDevices = enumerate(rule: rule, events: false)
         guard !controlDevices.isEmpty else { return [] }
         let eventDevices = enumerate(rule: rule, events: true)
-        let devices = controlDevices.union(eventDevices)
+        // A shared HID service can expose both command and event collections.
+        // Independent managers create distinct clients for the same registry entry.
+        var seen = Set<UInt64>()
+        let devices = controlDevices.union(eventDevices).filter { device in
+            let id = registryID(device)
+            return id == 0 || seen.insert(id).inserted
+        }
         let entries = Dictionary(uniqueKeysWithValues: devices.map { ($0, HIDProbeEntry(device: $0)) })
 
         let groups = Dictionary(grouping: devices) { device in
