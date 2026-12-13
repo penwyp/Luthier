@@ -321,12 +321,31 @@ extension StudioModel {
     }
 
     func syncOledSlots(_ items: [(slot: String, asset: OledAssetSummary)], showAfterSync: Bool = true) {
+        startOledSync(items.map { ($0.slot, $0.asset) }, showAfterSync: showAfterSync)
+    }
+
+    func resetInterruptedSlot(_ slot: String) {
+        guard interruptedSlots.contains(slot) else { return }
+        // A full one-frame transfer lets the driver clear its marker only after the final ACK.
+        startOledSync([(slot, nil)], showAfterSync: false)
+    }
+
+    private func startOledSync(_ items: [(slot: String, asset: OledAssetSummary?)], showAfterSync: Bool) {
         guard uploadTask == nil else { message = "正在同步，请先取消"; return }
         guard !items.isEmpty, admit(Self.switchable),
               let spec = template?.oled, let slots = capability((any OledSlots).self) else { return }
-        let requested = spec.slots.compactMap { slot in items.first { $0.slot == slot.id } }
-        guard !requested.isEmpty else { return }
-        guard !requested.contains(where: { unsavedPixels[$0.asset.id] != nil }) else {
+        let ordered = spec.slots.compactMap { slot in items.first { $0.slot == slot.id } }
+        guard !ordered.isEmpty else { return }
+        let requested = ordered.filter { item in
+            guard let asset = item.asset else { return true }
+            return !hasUploadReceipt(for: asset, in: item.slot)
+        }
+        guard !requested.isEmpty else {
+            message = "槽位内容与上次同步一致，已跳过上传"
+            if showAfterSync, let last = ordered.last { showSlot(last.slot) }
+            return
+        }
+        guard !requested.compactMap(\.asset).contains(where: { unsavedPixels[$0.id] != nil }) else {
             message = "请等画板保存完成后再同步"
             return
         }
@@ -338,7 +357,9 @@ extension StudioModel {
         let token = UUID()
         uploadToken = token
         let previous = syncJob?.items ?? []
-        let next = requested.map { OledSlotSyncItem(slotID: $0.slot, assetID: $0.asset.id, assetName: $0.asset.name) }
+        let next = requested.map {
+            OledSlotSyncItem(slotID: $0.slot, assetID: $0.asset?.id ?? "", assetName: $0.asset?.name ?? "黑屏")
+        }
         syncJob = OledSyncJob(id: token, items: previous.filter { prior in !next.contains { $0.id == prior.id } } + next)
         let poll = statusTask
         statusTask = nil
@@ -355,14 +376,25 @@ extension StudioModel {
                     try Task.checkCancellation()
                     updateSyncItem(slot, .uploading(.init(completedPackets: 0, totalPackets: 0, packetsPerSecond: 0), etaSeconds: nil))
                     do {
-                        await recipeSaveTasks[asset.id]?.value
-                        try Task.checkCancellation()
-                        // A coalesced save may replace the provisional recipe revision.
-                        let saved = assets.first { $0.id == asset.id } ?? asset
-                        guard saved.contentRevision == asset.contentRevision, saved.recipe == asset.recipe else {
-                            throw OledMediaError.invalidAsset
+                        let animation: OledAnimation
+                        if let asset {
+                            await recipeSaveTasks[asset.id]?.value
+                            try Task.checkCancellation()
+                            // A coalesced save may replace the provisional recipe revision.
+                            let saved = assets.first { $0.id == asset.id } ?? asset
+                            guard saved.contentRevision == asset.contentRevision, saved.recipe == asset.recipe else {
+                                throw OledMediaError.invalidAsset
+                            }
+                            if hasUploadReceipt(for: saved, in: slot) {
+                                updateSyncItem(slot, .succeeded)
+                                continue
+                            }
+                            animation = try await library.animationForUpload(saved, spec: spec)
+                        } else {
+                            var black = [UInt8](repeating: 0, count: spec.width * spec.height * 4)
+                            for i in stride(from: 3, to: black.count, by: 4) { black[i] = 255 }
+                            animation = OledAnimation(frames: [OledFrame(rgba: black)])
                         }
-                        let animation = try await library.animationForUpload(saved, spec: spec)
                         try Task.checkCancellation()
                         try await slots.upload(animation, to: slot) { [weak self] progress in
                             Task { @MainActor [weak self] in
@@ -377,12 +409,14 @@ extension StudioModel {
                         lastSynced = slot
                         didDisplaySlot(slot)
                         updateSyncItem(slot, .succeeded)
+                        if asset == nil { message = "槽位 \(slot) 已重置为黑屏，本地素材已保留" }
                     } catch is CancellationError {
                         updateSyncItem(slot, .cancelled)
                         throw CancellationError()
                     } catch {
                         StudioLogger.shared.log("oled.uploadFailed", ["slot": slot, "error": String(describing: error)])
                         updateSyncItem(slot, .failed(error.localizedDescription))
+                        message = "槽位 \(slot) 同步失败 · \(error.localizedDescription)"
                     }
                 }
                 try Task.checkCancellation()
@@ -394,7 +428,7 @@ extension StudioModel {
                         previewOledSlot(lastSynced)
                     } else if let previousPreset {
                         try await slots.showNativePreset(UInt8(previousPreset))
-                    } else if let previousSlot, previousSlot != lastSynced {
+                    } else if let previousSlot, previousSlot != lastSynced, !interruptedSlots.contains(previousSlot) {
                         try await slots.showSlot(previousSlot)
                     } else if let previousPage, previousSlot == nil {
                         try await slots.showOledPage(previousPage)
@@ -522,9 +556,14 @@ extension StudioModel {
     }
 
     func isOledSynced(_ slot: String) -> Bool {
-        guard let asset = assignedAsset(slot), !interruptedSlots.contains(slot),
-              unsavedPixels[asset.id] == nil, recipeSaveTasks[asset.id] == nil else { return false }
-        return mirror?.oledReceipts[slot] == asset.receipt
+        guard let asset = assignedAsset(slot) else { return false }
+        return hasUploadReceipt(for: asset, in: slot)
+    }
+
+    private func hasUploadReceipt(for asset: OledAssetSummary, in slot: String) -> Bool {
+        guard !interruptedSlots.contains(slot), unsavedPixels[asset.id] == nil,
+              recipeSaveTasks[asset.id] == nil else { return false }
+        return mirror?.oledReceipts[slot]?.matches(asset.receipt) == true
     }
 
     func editRecipe(_ recipe: OledRecipe, for id: String) {

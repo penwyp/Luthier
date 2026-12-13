@@ -25,7 +25,7 @@ public struct OledAssetSummary: Identifiable, Equatable, Sendable {
     public var recipeRevision: UInt64
     public var recipe: OledRecipe
     public var receipt: OledUploadReceipt {
-        .init(assetID: id, contentRevision: contentRevision, recipeRevision: recipeRevision)
+        .init(assetID: id, contentRevision: contentRevision, recipeRevision: recipeRevision, recipe: recipe)
     }
 
     public init(id: String, name: String, frameCount: Int, durationMs: Int, contentRevision: UInt64,

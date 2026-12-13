@@ -1045,6 +1045,7 @@ struct OledSyncSelection {
     mutating func update(_ slots: [String]) {
         selected.formIntersection(slots)
         selected.formUnion(Set(slots).subtracting(pending))
+        if selected.isEmpty { selected = Set(slots) }
         pending = slots
     }
 
@@ -1057,9 +1058,8 @@ struct OledSyncSelection {
         }
     }
 
-    func title(interrupted: Set<String>) -> String {
+    var title: String {
         if selected.isEmpty { return "请选择要同步的槽位" }
-        if selected.isSubset(of: interrupted) { return "重传中断槽位" }
         let slots = pending.filter(selected.contains).map { "槽位 \($0)" }.joined(separator: " + ")
         return selected.count > 1 ? "一键同步\(slots)" : "同步\(slots) 到键盘"
     }
@@ -1072,12 +1072,19 @@ struct OledSyncFooter: View {
     let studio: StudioModel
 
     var body: some View {
-        let slots = studio.actionableOledSlots
+        let slots = studio.actionableOledSlots.filter { !studio.interruptedSlots.contains($0) }
         Group {
             if studio.isUploading {
                 uploadBar
-            } else if !slots.isEmpty {
-                OledPendingSyncBar(studio: studio, selection: $selection, showAfterSync: $showAfterSync)
+            } else if !slots.isEmpty || !studio.interruptedSlots.isEmpty {
+                VStack(spacing: 9) {
+                    ForEach(studio.interruptedSlots.sorted(), id: \.self) { id in
+                        OledRecoveryRow(studio: studio, slot: id).id(studio.selection)
+                    }
+                    if !slots.isEmpty {
+                        OledPendingSyncBar(studio: studio, selection: $selection, showAfterSync: $showAfterSync)
+                    }
+                }
             }
         }
         .padding(12).background(theme.surface.opacity(0.92))
@@ -1109,6 +1116,36 @@ struct OledSyncFooter: View {
     }
 }
 
+private struct OledRecoveryRow: View {
+    let studio: StudioModel
+    let slot: String
+    @State private var confirmingReset = false
+
+    var body: some View {
+        let asset = studio.assignedAsset(slot)
+        VStack(alignment: .leading, spacing: 7) {
+            Label("槽位 \(slot) 上传中断", systemImage: "exclamationmark.triangle")
+                .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+            Text(asset.map { "将从头重传「\($0.name)」" } ?? "请先分配素材，或将槽位重置为黑屏。")
+                .font(.caption).lineLimit(2)
+            HStack {
+                ThemedSecondaryButton("重置为黑屏…") { confirmingReset = true }
+                ThemedPrimaryButton("重传槽位 \(slot)", icon: "arrow.clockwise", fullWidth: true) {
+                    if let asset { studio.syncOledSlots([(slot, asset)]) }
+                }
+                .disabled(asset == nil)
+            }
+            .disabled(!studio.canWriteHardware)
+        }
+        .confirmationDialog("将键盘槽位 \(slot) 重置为黑屏？", isPresented: $confirmingReset, titleVisibility: .visible) {
+            Button("覆盖槽位 \(slot)", role: .destructive) { studio.resetInterruptedSlot(slot) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将写入一帧黑色画面，覆盖该槽位的动画。保留本地素材和分配，不会自动写入闪存。")
+        }
+    }
+}
+
 private struct OledPendingSyncBar: View {
     let studio: StudioModel
     @Binding var selection: OledSyncSelection
@@ -1119,16 +1156,14 @@ private struct OledPendingSyncBar: View {
             HStack(spacing: 6) {
                 ForEach(selection.pending, id: \.self) { id in
                     let selected = selection.selected.contains(id)
-                    let interrupted = studio.interruptedSlots.contains(id)
-                    StudioChip(title: "槽位 " + id + (interrupted ? " · 中断需重传" : " · 待同步"),
-                               icon: selected ? "checkmark.circle.fill" : "circle", selected: selected,
-                               emphasized: interrupted, compact: true) { selection.toggle(id) }
+                    StudioChip(title: "槽位 \(id) · 待同步", icon: selected ? "checkmark.circle.fill" : "circle",
+                               selected: selected, compact: true) { selection.toggle(id) }
                 }
                 Spacer(minLength: 0)
             }
             Toggle("同步后立即显示", isOn: $showAfterSync)
                 .font(.caption).toggleStyle(.switch).controlSize(.mini)
-            ThemedPrimaryButton(selection.title(interrupted: studio.interruptedSlots),
+            ThemedPrimaryButton(selection.title,
                                 icon: "arrow.up.circle", fullWidth: true) {
                 let queue = selection.pending.compactMap { id -> (String, OledAssetSummary)? in
                     guard selection.selected.contains(id), let asset = studio.assignedAsset(id) else { return nil }

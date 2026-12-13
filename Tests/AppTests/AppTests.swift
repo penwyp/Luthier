@@ -342,14 +342,14 @@ struct StudioModelTests {
     @Test func oledSyncSelectionDefaultsToAllAndKeepsOneSlotSelected() {
         var selection = OledSyncSelection(["A", "B"])
         #expect(selection.selected == ["A", "B"])
-        #expect(selection.title(interrupted: ["B"]) == "一键同步槽位 A + 槽位 B")
+        #expect(selection.title == "一键同步槽位 A + 槽位 B")
         selection.toggle("B")
-        #expect(selection.title(interrupted: ["B"]) == "同步槽位 A 到键盘")
+        #expect(selection.title == "同步槽位 A 到键盘")
         selection.toggle("A")
         #expect(selection.selected == ["A"])
         selection.toggle("B")
         selection.toggle("A")
-        #expect(selection.title(interrupted: ["B"]) == "重传中断槽位")
+        #expect(selection.title == "同步槽位 B 到键盘")
         selection.update(["A", "B", "C"])
         #expect(selection.selected == ["B", "C"])
         selection.update(["A", "C"])
@@ -394,6 +394,38 @@ struct StudioModelTests {
         let poll = try #require(studio.statusTask)
         studio.startStatusPolling(choice: studio.selection)
         #expect(poll.isCancelled && studio.statusTask?.isCancelled == false)
+    }
+
+    @Test func oledPreflightSkipsRestoredSettingsButNeverAnInterruptedSlot() async throws {
+        let suite = "LuthierTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (studio, simulator) = try demoStudio(StudioModel(defaults: defaults))
+        let slot = try #require(studio.template?.oled?.slots.first?.id)
+        var asset = try #require(OledLibraryStore.builtIns.first)
+        studio.mirror = .init(serial: "TEST")
+        studio.mirror?.oledReceipts[slot] = asset.receipt
+        asset.recipeRevision += 6
+        studio.assets = [asset]
+        studio.assignAsset(asset.id, to: slot)
+        #expect(studio.isOledSynced(slot))
+        studio.syncOledSlots([(slot, asset)], showAfterSync: false)
+        #expect(studio.uploadTask == nil && studio.syncJob == nil)
+        #expect(await simulator.snapshot().oledSlots.isEmpty)
+        studio.mirror?.interruptedOledSlots = [slot]
+        #expect(!studio.isOledSynced(slot))
+        studio.syncOledSlots([(slot, asset)], showAfterSync: false)
+        let retry = try #require(studio.uploadTask)
+        await retry.value
+        #expect(await simulator.snapshot().oledSlots[slot]?.receipt == asset.receipt)
+        studio.mirror?.interruptedOledSlots = [slot]
+        studio.unassignOledSlot(slot)
+        studio.resetInterruptedSlot(slot)
+        await studio.uploadTask?.value
+        let blank = try #require(await simulator.snapshot().oledSlots[slot])
+        #expect(blank.frames.count == 1 && blank.receipt == nil && blank.frames[0].rgba.prefix(4) == [0, 0, 0, 255])
+        #expect(studio.interruptedSlots.isEmpty && studio.assets == [asset])
+        #expect(await simulator.snapshot().flashSaves == 0)
     }
 
     @Test func legacyOledTimingRequiresAnUninterruptedMatchingReceipt() throws {
@@ -483,6 +515,7 @@ struct StudioModelTests {
         #expect(studio.mirror?.oledReceipts[second] == secondAsset.receipt)
         #expect(studio.isOledSynced(first) && studio.isOledSynced(second))
         #expect(studio.actionableOledSlots.isEmpty)
+        studio.assets[0].recipe.brightness = 0.8
         studio.assets[0].recipeRevision += 1
         #expect(!studio.isOledSynced(first))
         #expect(studio.actionableOledSlots == [first])

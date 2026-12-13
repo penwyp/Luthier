@@ -3,11 +3,72 @@ import Carbon
 import CoreGraphics
 import Foundation
 import IOKit.hidsystem
+import KeyboardKit
+import DriverASUSRog
+import os
 import Testing
 @testable import MacRemap
 @testable import LuthierApp
 
 struct MacRemapReliabilityTests {
+    @Test func fnRowDispatchesBrightnessOnceWithOrWithoutQuartz() throws {
+        let template = try #require(TemplateRegistry(overrideDirectory: FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)).load().templates.first { $0.id == "asus.rog.azoth-extreme-se.ansi" })
+        let parser = RogEventParser(template: template)
+        var resolver = MappingResolver(layout: template.layout)
+        let output = OSAllocatedUnfairLock(initialState: [Int]())
+        let worker = TapWorker(postAccess: { true }, postMedia: { event in
+            let data = NSEvent(cgEvent: event)?.data1 ?? -1
+            output.withLock { $0.append(data) }
+        })
+        let f1 = UInt16(kVK_F1), f2 = UInt16(kVK_F2)
+        worker.update {
+            $0.evaluator.config.l2Enabled = true
+            $0.evaluator.config.customRules = [
+                .init(input: .init(keyCode: f1), action: .disabled),
+                .init(input: .init(keyCode: f2), action: .disabled),
+                .init(input: .init(keyCode: f1, modifiers: .function), action: .media(.brightnessDown)),
+                .init(input: .init(keyCode: f2, modifiers: .function), action: .media(.brightnessUp)),
+            ]
+        }
+        var previous = Set<UInt16>()
+        func report(_ bytes: [UInt8]) {
+            guard case let .keys(layer, pressed) = parser.parse(bytes) else {
+                Issue.record("Invalid key report")
+                return
+            }
+            let current = resolver.hardwareFunctionKeys(Set(pressed), layer: layer)
+            worker.processFunctionRow(from: previous, to: current)
+            previous = current
+        }
+        report([0x71, 0, 2])
+        report([0x61, 0, 1])
+        #expect(previous.isEmpty)
+        report([0x61, 0, 3])
+        report([0x61, 0, 3])
+        report([0x61, 0, 1])
+        report([0x61, 0, 1, 4])
+        report([0x71, 0])
+        report([0x61, 0, 3])
+        report([0x61, 0])
+        #expect(output.withLock { $0 } == [0x30a00, 0x30b00, 0x20a00, 0x20b00, 0x30a00, 0x30b00])
+        worker.update { $0.hardwareFnHeld = true }
+        for hardwareFirst in [true, false] {
+            output.withLock { $0.removeAll() }
+            let down = try #require(CGEvent(keyboardEventSource: nil, virtualKey: f1, keyDown: true))
+            let up = try #require(CGEvent(keyboardEventSource: nil, virtualKey: f1, keyDown: false))
+            if hardwareFirst { report([0x61, 0, 3]) }
+            #expect(worker.handle(nil, type: .keyDown, event: down))
+            if !hardwareFirst { report([0x61, 0, 3]) }
+            report([0x61, 0, 1])
+            #expect(worker.handle(nil, type: .keyUp, event: up))
+            #expect(output.withLock { $0 } == [0x30a00, 0x30b00])
+        }
+        resolver.firmware = [.init(keyID: "F1", layer: .fn, action: .key(113))]
+        report([0x61, 0, 3])
+        #expect(previous.isEmpty)
+    }
+
     @Test @MainActor func outputRecorderCapturesLocallyWithoutStartingTap() async throws {
         let app = NSApplication.shared
         let studio = StudioModel(workspaceNotifications: NotificationCenter(), trustCheck: { _ in false },

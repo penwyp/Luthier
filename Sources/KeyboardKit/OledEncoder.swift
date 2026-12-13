@@ -41,11 +41,20 @@ public struct OledUploadReceipt: Sendable, Codable, Equatable {
     public let assetID: String
     public let contentRevision: UInt64
     public let recipeRevision: UInt64
+    public let recipe: OledRecipe?
 
-    public init(assetID: String, contentRevision: UInt64, recipeRevision: UInt64) {
+    public init(assetID: String, contentRevision: UInt64, recipeRevision: UInt64, recipe: OledRecipe? = nil) {
         self.assetID = assetID
         self.contentRevision = contentRevision
         self.recipeRevision = recipeRevision
+        self.recipe = recipe
+    }
+
+    public func matches(_ other: Self) -> Bool {
+        guard assetID == other.assetID, contentRevision == other.contentRevision else { return false }
+        // Legacy receipts did not retain the settings. Even revision zero can be a custom import.
+        guard let recipe, let otherRecipe = other.recipe else { return recipeRevision == other.recipeRevision }
+        return recipe == otherRecipe
     }
 }
 

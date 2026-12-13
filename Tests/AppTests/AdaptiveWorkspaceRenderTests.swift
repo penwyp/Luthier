@@ -30,11 +30,32 @@ struct AdaptiveWorkspaceRenderTests {
         let effect = try #require(studio.dynamicEffectDescriptors.first { $0.legacyKind == .starryNight })
         studio.effectReadback = studio.quickDynamicEffect(effect)
         studio.effectReadback?.brightness = 55
+        studio.demo = true
+        studio.mirror = .init(serial: "TEST")
+        studio.mirror?.interruptedOledSlots = ["A"]
         let view = MenuBarQuickSwitcher(studio: studio)
         let size = NSHostingView(rootView: view).fittingSize
         #expect(size.width <= 380 && size.height <= 520)
         let bitmap = try await check(view, theme, "快捷面板", size.width, size.height, drawBackground: false)
-        #expect(bitmap.colorAt(x: 0, y: 0)?.alphaComponent == 0)
+        for x in [0, bitmap.pixelsWide - 1] {
+            for y in [0, bitmap.pixelsHigh - 1] {
+                #expect(bitmap.colorAt(x: x, y: y)?.alphaComponent == 0)
+            }
+        }
+        let panel = NSPanel(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                            backing: .buffered, defer: false)
+        panel.backgroundColor = .white
+        panel.isOpaque = true
+        panel.contentView = NSHostingView(rootView: view)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        #expect(!panel.isOpaque && panel.backgroundColor.alphaComponent == 0)
+        #expect(panel.contentView?.layer?.masksToBounds == true)
+        #expect(panel.contentView?.layer?.cornerRadius == 22)
+
+        let asset = try #require(OledLibraryStore.builtIns.first)
+        studio.assets = [asset]
+        studio.assignAsset(asset.id, to: "A")
+        try await check(OledSyncFooter(studio: studio), theme, "中断恢复", 344, 120)
     }
 
     @Test(.serialized, arguments: AppTheme.allCases)

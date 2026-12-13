@@ -1,3 +1,4 @@
+import AppKit
 import KeyboardKit
 import SwiftUI
 
@@ -8,6 +9,14 @@ struct MenuBarQuickSwitcher: View {
     private var theme: AppTheme { studio.theme }
 
     var body: some View {
+        if #available(macOS 15, *) {
+            panel.containerBackground(.clear, for: .window)
+        } else {
+            panel
+        }
+    }
+
+    private var panel: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
             if studio.isDirect || !studio.dynamicEffectDescriptors.isEmpty {
@@ -33,7 +42,8 @@ struct MenuBarQuickSwitcher: View {
         .toggleStyle(.switch)
         .controlSize(.small)
         .background { theme.background }
-        .clipShape(.rect(cornerRadius: 22, style: .continuous))
+        .clipShape(.rect(cornerRadius: MenuPanelBackground.radius, style: .continuous))
+        .background { MenuPanelBackground() }
         .environment(\.studioTheme, theme)
         .environment(\.colorScheme, theme.scheme)
         .preferredColorScheme(theme.scheme)
@@ -81,7 +91,10 @@ struct MenuBarQuickSwitcher: View {
             Label(studio.displayTitle, systemImage: "display").fontWeight(.semibold)
             Spacer()
             ForEach(oled.slots, id: \.id) { slot in
-                Button("槽位 \(slot.id)") { studio.showSlot(slot.id) }
+                Button("槽位 \(slot.id)") {
+                    if studio.interruptedSlots.contains(slot.id) { studio.saveOrRecover(using: openWindow) }
+                    else { studio.showSlot(slot.id) }
+                }
                     .buttonStyle(PanelButton(selected: studio.activeOledSlot == slot.id, width: 66))
             }
         }
@@ -201,6 +214,28 @@ struct MenuBarQuickSwitcher: View {
             brightness = Double(value > 0 ? value : studio.restoreBrightness)
         }
     }
+}
+
+// MenuBarExtra supplies a window background behind the clipped SwiftUI content.
+private struct MenuPanelBackground: NSViewRepresentable {
+    static let radius: CGFloat = 22
+
+    final class Host: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, let content = window.contentView else { return }
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            content.wantsLayer = true
+            content.layer?.cornerCurve = .continuous
+            content.layer?.cornerRadius = MenuPanelBackground.radius
+            content.layer?.masksToBounds = true
+            window.invalidateShadow()
+        }
+    }
+
+    func makeNSView(context: Context) -> Host { Host() }
+    func updateNSView(_ view: Host, context: Context) {}
 }
 
 private struct PanelButton: ButtonStyle {

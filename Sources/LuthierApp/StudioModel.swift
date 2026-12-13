@@ -223,7 +223,7 @@ final class StudioModel {
         isBoardDirty && interruptedSlots.isEmpty && capability((any FlashCommit).self) != nil
     }
     var saveTitle: String {
-        if !interruptedSlots.isEmpty { return "先重传 OLED" }
+        if !interruptedSlots.isEmpty { return isUploading ? "查看同步进度" : "恢复槽位 " + interruptedSlots.sorted().joined(separator: "、") }
         if isBoardDirty { return "保存到键盘 ⌘S" }
         return "已同步"
     }
@@ -389,6 +389,7 @@ final class StudioModel {
             for await _ in willSleep {
                 guard let self else { return }
                 sleeping = true
+                tap.setHardwareFnHeld(false)
                 _ = stopForLifecycle()
             }
         }

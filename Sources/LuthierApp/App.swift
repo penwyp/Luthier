@@ -10,6 +10,7 @@ import SwiftUI
 struct LuthierApplication: App {
     @NSApplicationDelegateAdaptor(StudioLifecycle.self) private var lifecycle
     private var studio: StudioModel { lifecycle.studio }
+    @Environment(\.openWindow) private var openWindow
 
     init() {
         if CommandLine.arguments.contains("--check-permissions") {
@@ -27,7 +28,9 @@ struct LuthierApplication: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .saveItem) {
-                Button(studio.isBoardDirty ? studio.saveTitle : "保存到键盘") { studio.saveKeyboard() }
+                Button(studio.interruptedSlots.isEmpty ? "保存到键盘" : studio.saveTitle) {
+                    studio.saveOrRecover(using: openWindow)
+                }
                     .keyboardShortcut("s", modifiers: .command)
                     .disabled(!studio.isBoardDirty && studio.interruptedSlots.isEmpty)
             }
@@ -200,6 +203,9 @@ private struct StudioWindow: View {
         .overlay(alignment: .bottom) { notice }
         .background { studio.theme.background.ignoresSafeArea() }
         .background { WindowVisibilityObserver(studio: studio) }
+        .onChange(of: studio.openOledWorkspace, initial: true) {
+            if studio.openOledWorkspace { page = .lighting }
+        }
         .onChange(of: page, initial: true) { _, current in
             studio.isKeymapWorkspaceActive = current == .keymap
         }
@@ -379,23 +385,33 @@ struct ProfileSwitchDialog: ViewModifier {
             }
             Button("取消", role: .cancel) { studio.pendingProfile = nil }
         } message: {
-            if !studio.interruptedSlots.isEmpty { Text("请先重传中断的 OLED 槽位才能写入。") }
+            if !studio.interruptedSlots.isEmpty { Text("请先重传或重置中断的 OLED 槽位。") }
         }
+    }
+}
+
+extension StudioModel {
+    func saveOrRecover(using openWindow: OpenWindowAction) {
+        guard !interruptedSlots.isEmpty else { saveKeyboard(); return }
+        openOledWorkspace = true
+        NSApp.activate(ignoringOtherApps: true)
+        openWindow(id: "studio")
     }
 }
 
 struct BoardSaveButton: View {
     let studio: StudioModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         if studio.capability((any FlashCommit).self) != nil {
             StudioChip(title: studio.saveTitle,
                        icon: studio.interruptedSlots.isEmpty ? (studio.isBoardDirty ? "internaldrive" : "checkmark") : "exclamationmark.triangle",
                        emphasized: studio.isBoardDirty || !studio.interruptedSlots.isEmpty) {
-                studio.saveKeyboard()
+                studio.saveOrRecover(using: openWindow)
             }
             .disabled(!studio.isBoardDirty && studio.interruptedSlots.isEmpty)
-            .help("写入当前板载 Profile")
+            .help(studio.interruptedSlots.isEmpty ? "写入当前板载 Profile" : "打开屏幕工作区，重传或重置中断槽位")
         }
     }
 }

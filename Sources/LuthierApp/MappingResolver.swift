@@ -75,6 +75,18 @@ struct MappingResolver: Sendable {
     var postingDenied = false
     var frontmostBundleID: String?
 
+    // Some keyboards report Fn combinations only in their physical key bitmap.
+    // Leave reassigned firmware/system keys to the normal macOS event path.
+    func hardwareFunctionKeys(_ pressed: Set<String>, layer: KeyLayer) -> Set<UInt16> {
+        guard layers.contains(where: { $0.index == layer.index && $0.isFnSemantic }) else { return [] }
+        return Set(layout.keys.compactMap { key in
+            guard pressed.contains(key.id), let usage = key.hidUsage, (58...69).contains(usage),
+                  !key.fnReserved, firmwareAction(for: key, layer: layer) == .restoreDefault,
+                  !system.contains(where: { $0.sourceUsage == usage }) else { return nil }
+            return key.macKeyCode
+        })
+    }
+
     private func firmwareAction(for key: KeyDescriptor, layer: KeyLayer) -> FirmwareAction {
         func binding(_ source: KeyLayer) -> FirmwareAction? {
             if let mapping = firmware.first(where: { $0.keyID == key.id && $0.layer == source }) {

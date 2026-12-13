@@ -319,7 +319,7 @@ extension StudioModel {
     func switchProfile(_ index: UInt8, saving: Bool) {
         pendingProfile = nil
         if saving && !interruptedSlots.isEmpty {
-            message = "请先完成中断的 OLED 槽位重传"
+            message = "请在屏幕工作区重传或重置中断槽位"
             return
         }
         perform(allowed: Self.switchable) {
@@ -333,13 +333,14 @@ extension StudioModel {
             self.settings = SettingsState()
             self.status.activeProfile = index
             self.status.effect = nil
+            self.tap.setHardwareFnHeld(false)
             self.pressedKeys = []
             await self.refreshStatus()
         }
     }
 
     func saveKeyboard() {
-        guard interruptedSlots.isEmpty else { message = "请先完成中断的 OLED 槽位重传"; return }
+        guard interruptedSlots.isEmpty else { message = "请在屏幕工作区重传或重置中断槽位"; return }
         guard canSaveKeyboard else { return }
         if let liveEffectTask, liveEffectTask == operationTask, !isUploading, !sleeping, !quitting {
             saveAfterLiveEffect = true
@@ -518,7 +519,13 @@ extension StudioModel {
             pressedLayer = layer
             pressedKeys = Set(pressed)
             let descriptor = firmwareLayers.first { $0.index == layer.index }
-            tap.setHardwareFnHeld(descriptor?.isFnSemantic == true && !pressed.isEmpty)
+            let fnHeld = descriptor?.isFnSemantic == true && !pressed.isEmpty
+            var functionKeys = Set<UInt16>()
+            if fnHeld, !demo, !sleeping, !quitting, tapRunning, inputMonitoringIssue == nil,
+               let layout = template?.layout {
+                functionKeys = resolver(layout).hardwareFunctionKeys(pressedKeys, layer: layer)
+            }
+            tap.setHardwareFnHeld(fnHeld, functionKeys: functionKeys)
             summary = "按键报告 · \(descriptor?.name ?? layer.rawValue) · \(pressed.count) 键"
         case let .profile(profile, effect):
             cancelEffectPreview()
@@ -527,6 +534,7 @@ extension StudioModel {
             effectReadback = nil
             if status.activeProfile != profile { settings = SettingsState() }
             status.activeProfile = profile
+            tap.setHardwareFnHeld(false)
             pressedKeys = []
             status.effect = effect
             scheduleEffectRead()

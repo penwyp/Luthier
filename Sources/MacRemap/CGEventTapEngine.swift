@@ -221,7 +221,9 @@ public final class CGEventTapEngine: Sendable {
 
     public func update(_ config: MacRemapConfig) { worker.update { $0.evaluator.config = config } }
 
-    public func setHardwareFnHeld(_ held: Bool) { worker.update { $0.hardwareFnHeld = held } }
+    public func setHardwareFnHeld(_ held: Bool, functionKeys: Set<UInt16> = []) {
+        worker.updateHardwareFn(held, keys: held ? functionKeys : [])
+    }
 
     public func setFrontmostBundleID(_ id: String?) { worker.update { $0.frontmostBundleID = id } }
 
@@ -253,7 +255,7 @@ public final class CGEventTapEngine: Sendable {
     deinit { worker.stop() }
 }
 
-private final class TapWorker: @unchecked Sendable {
+final class TapWorker: @unchecked Sendable {
     struct Input {
         var evaluator = RuleEvaluator(config: MacRemapConfig())
         var hardwareFnHeld = false
@@ -283,9 +285,17 @@ private final class TapWorker: @unchecked Sendable {
     }
 
     private var postDenied = false
+    private let postAccess: @Sendable () -> Bool
+    private let postMedia: @Sendable (CGEvent) -> Void
+
+    init(postAccess: @escaping @Sendable () -> Bool = { CGPreflightPostEventAccess() },
+         postMedia: @escaping @Sendable (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }) {
+        self.postAccess = postAccess
+        self.postMedia = postMedia
+    }
 
     private func canPost() -> Bool {
-        guard CGPreflightPostEventAccess() else {
+        guard postAccess() else {
             if !postDenied {
                 StudioLogger.shared.log("tap.postAccessDenied")
                 report(.postAccessDenied)
@@ -313,11 +323,13 @@ private final class TapWorker: @unchecked Sendable {
     private var input = Input()
     private var lifecycle = Lifecycle.idle
     private var runLoop: CFRunLoop?
+    private var hardwareKeys = Set<UInt16>()
 
     // The following properties are confined to the event tap's thread.
     private var tap: CFMachPort?
     private var keyEventsDegraded = false
     private var held: [UInt16: HeldAction] = [:]
+    private var hardwareOwned = Set<UInt16>()
     private var passed = Set<UInt16>()
     private var recorded = Set<UInt16>()
     private var tracking = ModifierTrackingState()
@@ -327,6 +339,33 @@ private final class TapWorker: @unchecked Sendable {
         condition.lock()
         change(&input)
         condition.unlock()
+    }
+
+    func updateHardwareFn(_ fn: Bool, keys: Set<UInt16>) {
+        condition.lock()
+        defer { condition.unlock() }
+        input.hardwareFnHeld = fn
+        guard lifecycle == .running, let runLoop, hardwareKeys != keys else { return }
+        let previous = hardwareKeys
+        hardwareKeys = keys
+        CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) { [self] in
+            processFunctionRow(from: previous, to: keys)
+        }
+        CFRunLoopWakeUp(runLoop)
+    }
+
+    // Run on the tap thread. The local events only enter the rule engine. Never
+    // post a source key, since firmware may have intentionally consumed it.
+    func processFunctionRow(from previous: Set<UInt16>, to keys: Set<UInt16>) {
+        for code in previous.subtracting(keys) where hardwareOwned.remove(code) != nil {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { continue }
+            _ = handle(nil, type: .keyUp, event: event, hardwareFn: true)
+        }
+        for code in keys.subtracting(previous).sorted() {
+            guard held[code] == nil, !recorded.contains(code), !passed.contains(code),
+                  let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) else { continue }
+            if handle(nil, type: .keyDown, event: event, hardwareFn: true) { hardwareOwned.insert(code) }
+        }
     }
 
     func start() throws {
@@ -409,6 +448,7 @@ private final class TapWorker: @unchecked Sendable {
         StudioLogger.shared.log("tap.stopped")
         condition.lock()
         runLoop = nil
+        hardwareKeys.removeAll()
         lifecycle = .idle
         condition.broadcast()
         condition.unlock()
@@ -420,7 +460,7 @@ private final class TapWorker: @unchecked Sendable {
         return worker.handle(proxy, type: type, event: event) ? nil : Unmanaged.passUnretained(event)
     }
 
-    private func handle(_ proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Bool {
+    func handle(_ proxy: CGEventTapProxy?, type: CGEventType, event: CGEvent, hardwareFn: Bool = false) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             StudioLogger.shared.log("tap.disabled", ["reason": type == .tapDisabledByTimeout ? "timeout" : "userInput"])
             releaseAll()
@@ -447,10 +487,15 @@ private final class TapWorker: @unchecked Sendable {
         let isUp = type == .keyUp || (type == .flagsChanged && tracking.physicalChange(keyCode, flags: event.flags))
         if type == .keyUp { tracking.release(keyCode) }
         let repeatKey = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        // If Quartz also reports this press, it owns the release. The shared
+        // held/recorded sets below suppress the second keyDown in either order.
+        if !hardwareFn, type == .keyDown, !repeatKey { hardwareOwned.remove(keyCode) }
         condition.lock()
-        let snapshot = input
+        var snapshot = input
         if type == .keyDown, !repeatKey, snapshot.recordingHandler != nil { input.recordingHandler = nil }
         condition.unlock()
+        // Fn may already be up by the time a queued bitmap reaches this thread.
+        if hardwareFn { snapshot.hardwareFnHeld = true }
 
         func normalized(_ flags: CGEventFlags) -> KeyCombo {
             let modifiers = tracking.effectiveMacModifiers(for: keyCode, flags: flags, hardwareFnHeld: snapshot.hardwareFnHeld)
@@ -463,7 +508,7 @@ private final class TapWorker: @unchecked Sendable {
                 "inputTimestamp": String(event.timestamp), "keyCode": String(keyCode), "rawFlags": event.flags.hex,
                 "modifiers": combo.modifiers.isEmpty ? "none" : combo.modifiers.label,
                 "hardwareFnHeld": String(snapshot.hardwareFnHeld), "frontmostBundleID": snapshot.frontmostBundleID ?? "",
-                "decision": decision, "action": action?.logName ?? ""
+                "decision": decision, "action": action?.logName ?? "", "source": hardwareFn ? "hardware" : "quartz"
             ])
         }
         let recording = snapshot.recordingHandler != nil && type != .keyUp
@@ -532,13 +577,13 @@ private final class TapWorker: @unchecked Sendable {
         }
         guard snapshot.evaluator.config.l2Enabled, case let .perform(action) = decision else {
             if tracing { trace(combo, decision: "passThrough") }
-            if !isCapsEvent { passed.insert(keyCode) }
+            if !hardwareFn && !isCapsEvent { passed.insert(keyCode) }
             forwardFlags(event)
             return false
         }
         guard !action.needsPostAccess || canPost() else {
             trace(combo, decision: "postAccessDenied", action: action)
-            if !isCapsEvent { passed.insert(keyCode) }
+            if !hardwareFn && !isCapsEvent { passed.insert(keyCode) }
             forwardFlags(event)
             return false
         }
@@ -578,7 +623,7 @@ private final class TapWorker: @unchecked Sendable {
     }
 
     private func emit(_ action: MacAction, down: Bool, flags: CGEventFlags, repeatKey: Bool,
-                      proxy: CGEventTapProxy) -> Bool {
+                      proxy: CGEventTapProxy?) -> Bool {
         guard let event = replacement(action, down: down, flags: flags, repeatKey: repeatKey) else { return false }
         if case let .key(combo) = action, !repeatKey {
             tracking.target(ModifierTrackingState.modifier(for: combo.keyCode), down: down)
@@ -587,7 +632,7 @@ private final class TapWorker: @unchecked Sendable {
         return true
     }
 
-    private func emitPulse(_ action: MacAction, flags: CGEventFlags, proxy: CGEventTapProxy) -> Bool {
+    private func emitPulse(_ action: MacAction, flags: CGEventFlags, proxy: CGEventTapProxy?) -> Bool {
         let destination: MacAction
         switch action {
         case let .system(preset): destination = .key(preset.combo)
@@ -612,7 +657,7 @@ private final class TapWorker: @unchecked Sendable {
 
     private func post(_ event: CGEvent, proxy: CGEventTapProxy?, action: MacAction) {
         event.setIntegerValueField(.eventSourceUserData, value: Self.marker)
-        if case .media = action { event.post(tap: .cghidEventTap) }
+        if case .media = action { postMedia(event) }
         else {
             if case let .system(preset) = action { event.flags = preset.combo.eventFlags }
             else { event.flags.formUnion(tracking.targets) }
@@ -637,6 +682,7 @@ private final class TapWorker: @unchecked Sendable {
         tracking = ModifierTrackingState()
         flushReleases()
         held.removeAll()
+        hardwareOwned.removeAll()
         passed.removeAll()
         recorded.removeAll()
     }
