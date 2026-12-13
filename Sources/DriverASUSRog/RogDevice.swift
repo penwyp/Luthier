@@ -347,10 +347,16 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
                        onProgress: (@Sendable (OledUploadProgress) -> Void)?) async throws {
         let (spec, slot) = try oledSlot(slotID)
         let blob = try RogDisplayEncoder.encode(animation, spec: spec)
+        // Read the emitted LE16 delay table, including the encoder's still-frame convention.
+        let timing = OledSlotUploadTiming(delays: animation.frames.indices.map { index in
+            let offset = 2 + index * 2
+            return Int(blob[offset]) | (Int(blob[offset + 1]) << 8)
+        })
         let packets = try RogFrame.oledPackets(opcode: slot.opcode, blob: blob, payloadSize: payloadSize)
         try await mutate("oledUpload", change: {
             $0.oledReceipts[slotID] = animation.receipt
             $0.oledFrameCounts[slotID] = animation.frames.count
+            $0.oledSlotTimings[slotID] = timing
             $0.interruptedOledSlots?.remove(slotID)
         }) { device in
             let start = ContinuousClock.now

@@ -26,6 +26,8 @@ private struct FrameKey: Hashable {
         pixelRecipe.trimStart = 0
         pixelRecipe.trimEnd = .max
         pixelRecipe.fpsOverride = nil
+        pixelRecipe.targetFPS = nil
+        pixelRecipe.playbackSpeed = 1
         self.recipe = pixelRecipe
     }
 }
@@ -91,10 +93,12 @@ public actor OledRenderCoordinator {
     }
 
     public func prefetch(_ asset: OledAssetSummary, after index: Int, spec: OledSpec) async {
-        guard let range = asset.recipe.frameRange(count: asset.frameCount), range.count > 1 else { return }
-        for offset in 1...min(6, range.count - 1) {
+        let steps = asset.timeline(for: spec)
+        guard steps.count > 1 else { return }
+        let position = steps.lastIndex { $0.sourceIndex <= index } ?? 0
+        for offset in 1...min(6, steps.count - 1) {
             if Task.isCancelled { return }
-            let next = range.lowerBound + (index - range.lowerBound + offset) % range.count
+            let next = steps[(position + offset) % steps.count].sourceIndex
             _ = try? await frame(asset, index: next, spec: spec)
             await Task.yield()
         }

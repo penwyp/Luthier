@@ -10,6 +10,43 @@ public enum PixelSamplingMode: String, CaseIterable, Sendable {
     case auto, areaAverage, nearest
 }
 
+public struct OledVideoMetadata: Sendable, Equatable {
+    public let durationSeconds: Double
+    public let nominalFPS: Double
+    public let width: Int
+    public let height: Int
+
+    public init(durationSeconds: Double, nominalFPS: Double, width: Int, height: Int) {
+        self.durationSeconds = durationSeconds
+        self.nominalFPS = nominalFPS
+        self.width = width
+        self.height = height
+    }
+}
+
+public enum OledImportFPSChoice: Sendable, Hashable, Codable {
+    case auto, maximum, fixed(Int)
+}
+
+public struct OledVideoImportPlan: Sendable, Equatable {
+    public let sourceFPS: Double
+    public let capacityMaxFPS: Int
+    public let wireMaxFPS: Int
+    public let slotMaxFPS: Int
+    public let officialMaxFPS: Int
+    public let calibratedEffectiveFPS: Double?
+    public let estimatedDeviceSeconds: Double?
+    public let recommendedFPS: Int
+    public let chosenFPS: Int
+    public let frameCount: Int
+    public let delayMs: Int
+    public let outputDurationSeconds: Double
+    public let exceedsOfficialSpec: Bool
+    public let estimatedWiredSeconds: Double
+    public let estimatedWirelessSeconds: Double
+    public let recommendationReason: String
+}
+
 public enum OledMediaError: Error, LocalizedError {
     case unsupportedFile, invalidImage, invalidVideo, invalidAsset
 
@@ -66,14 +103,14 @@ public struct OledAsset: Identifiable, Codable, Sendable, Equatable {
         // Older callers supplied already sized pixels and declared their dimensions only in spec.
         let implicitSize = width == OledEncoder.width && height == OledEncoder.height &&
             frames.first?.rgba.count != width * height * 4
-        let framed = try frames.map {
-            try OledMediaDecoder.renderFramed($0, sourceWidth: implicitSize ? target.width : width,
-                                               sourceHeight: implicitSize ? target.height : height,
-                                               targetWidth: target.width, targetHeight: target.height,
-                                               recipe: recipe, sampling: assetKind.sampling(for: target))
+        let steps = recipe.planTimeline(sourceDelays: frames.map(\.delayMs), spec: target)
+        return try OledFrameProcessor.process(timeline: steps, recipe: recipe, width: target.width,
+                                              height: target.height, format: target.pixelFormat) { index in
+            try OledMediaDecoder.renderFramed(frames[index], sourceWidth: implicitSize ? target.width : width,
+                                              sourceHeight: implicitSize ? target.height : height,
+                                              targetWidth: target.width, targetHeight: target.height,
+                                              recipe: recipe, sampling: assetKind.sampling(for: target)).rgba
         }
-        return try OledFrameProcessor.process(framed, recipe: recipe, width: target.width, height: target.height,
-                                              minFrameMs: target.minFrameMs, format: target.pixelFormat)
     }
 
     /// Compatibility export for the legacy RGB565 wire format. Device uploads use the driver's encoder.
@@ -113,15 +150,87 @@ public struct OledMediaDecoder: Sendable {
     private static let stillLimit = 512
     private static let motionLimit = 320
 
+    public static func isVideo(_ url: URL) -> Bool {
+        ["mp4", "m4v", "mov", "webm"].contains(url.pathExtension.lowercased())
+    }
+
+    public static func planVideoImport(metadata: OledVideoMetadata, spec: DisplaySpec,
+                                       choice: OledImportFPSChoice = .auto,
+                                       calibration: DisplaySlotCalibration? = nil) -> OledVideoImportPlan {
+        let duration = metadata.durationSeconds.isFinite ? max(0.05, metadata.durationSeconds) : 0.05
+        let capacity = max(1, spec.maxFrames)
+        let fitCap = max(1, Int(exactly: floor(Double(capacity) / duration)) ?? Int.max)
+        let slotMaxFPS = min(spec.wireMaxFPS, fitCap)
+        let sourceFPS = metadata.nominalFPS.isFinite && metadata.nominalFPS > 0 ? metadata.nominalFPS : 0
+        let sourceCap = sourceFPS > 0 ? max(1, Int(exactly: sourceFPS.rounded()) ?? Int.max) : spec.officialMaxFPS
+        let preferredFPS: Int
+        var reason: String
+        if spec.kind == .dotMatrix {
+            preferredFPS = 12
+            reason = "点阵屏兼顾动作辨识和上传速度"
+        } else if duration <= 6 {
+            preferredFPS = 15
+            reason = "短视频兼顾动作流畅和上传速度"
+        } else if duration <= 10 {
+            preferredFPS = 12
+            reason = "6 至 10 秒视频适当减少上传帧数"
+        } else {
+            preferredFPS = 10
+            reason = "长视频降低采样率，缩短上传时间"
+        }
+        var recommended = min(sourceCap, fitCap, spec.officialMaxFPS, preferredFPS)
+        if recommended < preferredFPS {
+            if recommended == fitCap {
+                reason = "按槽位容量降低帧率，保留完整时长"
+            } else if recommended == sourceCap, sourceFPS > 0 {
+                reason = "跟随源视频帧率，避免重复采样"
+            } else {
+                reason = "按屏幕标称帧率采样，减少播放负担"
+            }
+        }
+        if let calibration, calibration.observedFramePeriodMs > spec.minFrameMs {
+            recommended = min(recommended, max(1, Int(floor(calibration.effectiveMaxFPS))))
+            reason = "已结合槽位真机校准，避免超出实测刷新能力"
+        }
+        let chosen: Int
+        switch choice {
+        case .auto: chosen = recommended
+        case .maximum: chosen = slotMaxFPS
+        case .fixed(let fps): chosen = min(slotMaxFPS, max(1, fps))
+        }
+        let count = min(capacity, max(1, Int(exactly: (duration * Double(chosen)).rounded()) ?? capacity))
+        let delay = max(spec.wireMinFrameMs, Int(min(Double(UInt16.max), duration * 1_000 / Double(count)).rounded()))
+        // Estimate a two-byte count and delay table, with 58/57 payload bytes per report.
+        let pixels = Double(spec.width) * Double(spec.height)
+        let frameBytes = switch spec.pixelFormat {
+        case .rgb565: pixels * 2
+        case .rgb888: pixels * 3
+        case .mono1Bit: ceil(pixels / 8)
+        }
+        let bytes = 2 + Double(count) * (2 + frameBytes)
+        let wired = spec.kind == .dotMatrix ? Double(count) : ceil(bytes / 58)
+        let wireless = spec.kind == .dotMatrix ? Double(count) : ceil(bytes / 57)
+        let deviceSeconds = calibration.map {
+            Double($0.estimatedPlaybackMs(frameCount: count, wireDelayMs: delay)) / 1000
+        }
+        return OledVideoImportPlan(
+            sourceFPS: sourceFPS, capacityMaxFPS: fitCap, wireMaxFPS: spec.wireMaxFPS,
+            slotMaxFPS: slotMaxFPS, officialMaxFPS: spec.officialMaxFPS,
+            calibratedEffectiveFPS: calibration?.effectiveMaxFPS, estimatedDeviceSeconds: deviceSeconds,
+            recommendedFPS: recommended, chosenFPS: chosen, frameCount: count, delayMs: delay,
+            outputDurationSeconds: Double(count) * Double(delay) / 1_000, exceedsOfficialSpec: delay < spec.minFrameMs,
+            estimatedWiredSeconds: wired / 190, estimatedWirelessSeconds: wireless / 94, recommendationReason: reason)
+    }
+
     private struct Target {
         var width: Int
         var height: Int
         let kind: DisplayAssetKind
         let crop: OledCropMode
         let sampling: PixelSamplingMode
-        let cap: Int
-        let delay: Int
+        let spec: DisplaySpec
         var preserveSource = false
+        var calibration: DisplaySlotCalibration?
 
         mutating func setSourceSize(_ image: CGImage, limit: Int) {
             guard preserveSource else { return }
@@ -133,27 +242,32 @@ public struct OledMediaDecoder: Sendable {
 
     public func decode(_ url: URL, crop: OledCropMode = .cover, maxFrames: Int = OledEncoder.maxFrames,
                        minFrameDelayMs: Int = OledEncoder.minDelayMs) async throws -> OledAsset {
-        try await decode(url, target: Target(width: OledEncoder.width, height: OledEncoder.height, kind: .rasterMedia,
-                                            crop: crop, sampling: .auto, cap: max(1, min(OledEncoder.maxFrames, maxFrames)),
-                                            delay: max(OledEncoder.minDelayMs, min(Int(UInt16.max), minFrameDelayMs))))
+        let spec = DisplaySpec(width: OledEncoder.width, height: OledEncoder.height,
+                               maxFrames: max(1, min(OledEncoder.maxFrames, maxFrames)),
+                               minFrameMs: max(OledEncoder.minDelayMs, min(Int(UInt16.max), minFrameDelayMs)))
+        return try await decode(url, target: Target(width: spec.width, height: spec.height, kind: .rasterMedia,
+                                                   crop: crop, sampling: .auto, spec: spec),
+                                videoFPS: .fixed(spec.officialMaxFPS))
     }
 
     public func decode(_ url: URL, targetSpec: DisplaySpec, crop: OledCropMode = .cover,
-                       pixelSampling: PixelSamplingMode = .auto) async throws -> OledAsset {
-        let matrix = targetSpec.kind == .dotMatrix
+                       pixelSampling: PixelSamplingMode = .auto,
+                       videoFPS: OledImportFPSChoice = .auto, calibration: DisplaySlotCalibration? = nil) async throws -> OledAsset {
+        var spec = targetSpec
+        spec.maxFrames = max(1, min(600, spec.maxFrames))
+        spec.minFrameMs = max(10, min(Int(UInt16.max), spec.minFrameMs))
+        let matrix = spec.kind == .dotMatrix
         let sampling = matrix && pixelSampling == .auto ? PixelSamplingMode.areaAverage : pixelSampling
-        return try await decode(url, target: Target(width: targetSpec.width, height: targetSpec.height,
+        return try await decode(url, target: Target(width: spec.width, height: spec.height,
                                                    kind: matrix ? .pixelMatrix : .rasterMedia, crop: crop, sampling: sampling,
-                                                   cap: max(1, min(600, targetSpec.maxFrames)),
-                                                   delay: max(10, min(Int(UInt16.max), targetSpec.minFrameMs)),
-                                                   preserveSource: !matrix))
+                                                   spec: spec, preserveSource: !matrix, calibration: calibration), videoFPS: videoFPS)
     }
 
-    private func decode(_ url: URL, target: Target) async throws -> OledAsset {
+    private func decode(_ url: URL, target: Target, videoFPS: OledImportFPSChoice) async throws -> OledAsset {
         var target = target
         let frames: [OledFrame]
-        if ["mp4", "m4v", "mov", "webm"].contains(url.pathExtension.lowercased()) {
-            frames = try await videoFrames(url, target: &target)
+        if Self.isVideo(url) {
+            frames = try await videoFrames(url, target: &target, choice: videoFPS)
         } else {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
                 throw OledMediaError.unsupportedFile
@@ -168,7 +282,8 @@ public struct OledMediaDecoder: Sendable {
     private func imageFrames(_ source: CGImageSource, target: inout Target) throws -> [OledFrame] {
         let count = CGImageSourceGetCount(source)
         guard count > 0 else { throw OledMediaError.invalidImage }
-        let outputCount = min(count, target.cap)
+        let outputCount = min(count, target.spec.maxFrames)
+        let minimum = target.preserveSource ? OledRecipe().minimumFrameMs(for: target.spec) : target.spec.minFrameMs
         var options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -196,7 +311,7 @@ public struct OledMediaDecoder: Sendable {
                 if durationMs >= Double(UInt16.max) { break }
             }
             // The panel's minimum applies to a displayed frame, including any skipped source frames.
-            let delay = max(target.delay, Int(min(Double(UInt16.max), durationMs).rounded()))
+            let delay = max(minimum, Int(min(Double(UInt16.max), durationMs).rounded()))
             frames.append(try decodedFrame(image, target: target, delay: delay))
         }
         return frames
@@ -218,14 +333,28 @@ public struct OledMediaDecoder: Sendable {
         return 100
     }
 
-    private func videoFrames(_ url: URL, target: inout Target) async throws -> [OledFrame] {
-        let asset = AVURLAsset(url: url)
+    public func probeVideo(_ url: URL) async throws -> OledVideoMetadata {
+        try await probeVideo(AVURLAsset(url: url))
+    }
+
+    private func probeVideo(_ asset: AVURLAsset) async throws -> OledVideoMetadata {
         let duration = try await asset.load(.duration).seconds
-        guard duration.isFinite, duration > 0, !(try await asset.loadTracks(withMediaType: .video)).isEmpty else {
+        guard duration.isFinite, duration > 0, let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw OledMediaError.invalidVideo
         }
-        let count = max(1, Int(min(Double(target.cap), (duration * 1000 / Double(target.delay)).rounded(.down))))
-        let step = duration / Double(count)
+        let (fps, size, transform) = try await track.load(.nominalFrameRate, .naturalSize, .preferredTransform)
+        let bounds = CGRect(origin: .zero, size: size).applying(transform)
+        guard let width = Int(exactly: bounds.width.rounded()), width > 0,
+              let height = Int(exactly: bounds.height.rounded()), height > 0 else { throw OledMediaError.invalidVideo }
+        return OledVideoMetadata(durationSeconds: duration, nominalFPS: Double(fps), width: width, height: height)
+    }
+
+    private func videoFrames(_ url: URL, target: inout Target, choice: OledImportFPSChoice) async throws -> [OledFrame] {
+        let asset = AVURLAsset(url: url)
+        let metadata = try await probeVideo(asset)
+        let plan = Self.planVideoImport(metadata: metadata, spec: target.spec, choice: choice, calibration: target.calibration)
+        let step = metadata.durationSeconds / Double(plan.frameCount)
+        let delay = target.preserveSource ? plan.delayMs : max(target.spec.minFrameMs, plan.delayMs)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         if target.preserveSource {
@@ -233,16 +362,25 @@ public struct OledMediaDecoder: Sendable {
         } else if target.sampling == .auto {
             generator.maximumSize = CGSize(width: 2048, height: 2048)
         }
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
         let interval = CMTime(seconds: min(1, step / 2), preferredTimescale: 60_000)
-        generator.requestedTimeToleranceBefore = interval
-        generator.requestedTimeToleranceAfter = interval
         var frames: [OledFrame] = []
-        for index in 0..<count {
+        for index in 0..<plan.frameCount {
             try Task.checkCancellation()
             let time = CMTime(seconds: Double(index) * step, preferredTimescale: 60_000)
-            let image = try await generator.image(at: time).image
+            let image: CGImage
+            do {
+                image = try await generator.image(at: time).image
+            } catch {
+                try Task.checkCancellation()
+                generator.requestedTimeToleranceBefore = interval
+                generator.requestedTimeToleranceAfter = interval
+                image = try await generator.image(at: time).image
+                generator.requestedTimeToleranceBefore = .zero
+                generator.requestedTimeToleranceAfter = .zero
+            }
             if index == 0 { target.setSourceSize(image, limit: Self.motionLimit) }
-            let delay = max(target.delay, Int(min(65_535, (step * 1000).rounded())))
             frames.append(try decodedFrame(image, target: target, delay: delay))
         }
         return frames

@@ -1,13 +1,111 @@
 import Foundation
 import KeyboardKit
 
+public enum DualSlotPlaybackMode: String, Sendable, CaseIterable, Codable {
+    case continuous, oneShot
+}
+
+public enum OneShotRetriggerPolicy: String, Sendable, CaseIterable, Codable {
+    case ignore, queueOne
+}
+
+public struct DualSlotOptions: Sendable, Equatable {
+    public var playbackMode: DualSlotPlaybackMode
+    public var cycleDuration: Duration?
+    public var finishCycleBeforeReturn: Bool
+    public var oneShotRetrigger: OneShotRetriggerPolicy
+    public var maxCycleWait: Duration
+
+    public init(playbackMode: DualSlotPlaybackMode = .continuous, cycleDuration: Duration? = nil,
+                finishCycleBeforeReturn: Bool = false, oneShotRetrigger: OneShotRetriggerPolicy = .ignore,
+                maxCycleWait: Duration = .seconds(30)) {
+        self.playbackMode = playbackMode
+        self.cycleDuration = cycleDuration
+        self.finishCycleBeforeReturn = finishCycleBeforeReturn
+        self.oneShotRetrigger = oneShotRetrigger
+        self.maxCycleWait = maxCycleWait
+    }
+}
+
+// Input and display acknowledgements use different instants. Only the latter start a cycle.
+struct DualSlotSchedule {
+    typealias Instant = ContinuousClock.Instant
+    let duration: Duration
+    let options: DualSlotOptions
+    private(set) var activeStartedAt: Instant?
+    private(set) var activeUntil: Instant?
+    private(set) var scheduledReturnAt: Instant?
+    private(set) var oneShotTargetCycles = 0
+    private(set) var pendingActivation = false
+
+    private func seconds(_ duration: Duration) -> Double {
+        let parts = duration.components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    }
+
+    private func interval(_ seconds: Double) -> Duration {
+        // Leave headroom for the clock epoch even for extreme public Duration arguments.
+        .seconds(min(Double(Int64.max / 32), max(0, seconds)))
+    }
+
+    private var cycle: Double {
+        seconds(options.cycleDuration.flatMap { $0 > .zero ? $0 : nil } ?? duration)
+    }
+
+    mutating func trigger(at now: Instant) {
+        switch options.playbackMode {
+        case .continuous:
+            pendingActivation = activeStartedAt == nil
+            activeUntil = now + interval(seconds(duration))
+            scheduledReturnAt = nil
+        case .oneShot:
+            guard !pendingActivation else { return }
+            guard let started = activeStartedAt else {
+                pendingActivation = true
+                oneShotTargetCycles = 1
+                return
+            }
+            guard options.oneShotRetrigger == .queueOne else { return }
+            let elapsed = max(0, seconds(started.duration(to: now)))
+            let currentCycle = Int(min(9, floor(elapsed / cycle))) + 1
+            oneShotTargetCycles = min(10, currentCycle + 1)
+            activeUntil = started + interval(Double(oneShotTargetCycles) * cycle)
+        }
+    }
+
+    mutating func didActivate(at now: Instant) {
+        pendingActivation = false
+        activeStartedAt = now
+        if options.playbackMode == .oneShot { activeUntil = now + interval(cycle) }
+    }
+
+    mutating func shouldReturn(at now: Instant) -> Bool {
+        guard let started = activeStartedAt, let until = activeUntil, now >= until else { return false }
+        guard options.playbackMode == .continuous, options.finishCycleBeforeReturn,
+              let period = options.cycleDuration, period > .zero else { return true }
+        if let scheduledReturnAt { return now >= scheduledReturnAt }
+        let elapsed = max(0, seconds(started.duration(to: until)))
+        let length = seconds(period)
+        let remainder = elapsed.truncatingRemainder(dividingBy: length)
+        let remaining = length - remainder
+        // Compare at nanosecond precision so an exact 50 ms boundary survives floating-point conversion.
+        guard (min(remainder, remaining) * 1e9).rounded() > 50_000_000 else { return true }
+        let deadline = until + interval(min(seconds(options.maxCycleWait), remaining))
+        scheduledReturnAt = deadline
+        return now >= deadline
+    }
+
+    mutating func reset() { self = Self(duration: duration, options: options) }
+}
+
 public actor DualSlotInteractionEngine {
     public enum Trigger: String, Sendable, CaseIterable {
-        case any, screen, enter, knob
+        case any, typing, screen, enter, knob
     }
 
     public enum Mode: Sendable, Equatable {
-        case dualSlot(active: String, idle: String, duration: Duration, knobPress: UInt8 = 2, trigger: Trigger = .any)
+        case dualSlot(active: String, idle: String, duration: Duration, knobPress: UInt8 = 2, trigger: Trigger = .any,
+                      options: DualSlotOptions = .init())
         case spectrum(style: UInt8)
     }
 
@@ -17,8 +115,7 @@ public actor DualSlotInteractionEngine {
     private var listener: Task<Void, Never>?
     private var slots: (any OledSlots)?
     private var spectrum: (any OledSpectrum)?
-    private var activeUntil: ContinuousClock.Instant?
-    private var active = false
+    private var schedule: DualSlotSchedule?
     private var pressed = Set<String>()
     private var levels: [Double] = []
     private var keyColumns: [String: Int] = [:]
@@ -48,11 +145,12 @@ public actor DualSlotInteractionEngine {
         let slots = device.capability((any OledSlots).self)
         let spectrum = device.capability((any OledSpectrum).self)
         switch mode {
-        case let .dualSlot(active, idle, duration, _, _):
+        case let .dualSlot(active, idle, duration, _, _, options):
             guard let slots, active != idle, duration > .zero else {
                 throw DeviceError.invalidArgument("dual-slot configuration")
             }
             try await slots.showSlot(idle)
+            schedule = .init(duration: duration, options: options)
         case let .spectrum(style):
             // The firmware enters stream mode from the current screen. Remember it for exit.
             let spec = device.template.oled?.spectrum
@@ -89,8 +187,8 @@ public actor DualSlotInteractionEngine {
             do {
                 while !Task.isCancelled {
                     let next = ContinuousClock.now + .milliseconds(50)
-                    try await self?.tick()
-                    try await Task.sleep(until: next, clock: .continuous)
+                    let deadline = try await self?.tick() ?? next
+                    try await Task.sleep(until: min(next, deadline), clock: .continuous)
                 }
             } catch {
                 if !Task.isCancelled { await self?.failed(error, runID: id) }
@@ -102,17 +200,18 @@ public actor DualSlotInteractionEngine {
         var trigger = false
         switch event {
         case .oledDoubleTap:
-            if case let .dualSlot(_, _, _, _, source) = mode { trigger = source == .any || source == .screen }
+            if case let .dualSlot(_, _, _, _, source, _) = mode { trigger = source == .any || source == .screen }
         case let .knob(action):
-            if case let .dualSlot(_, _, _, knobPress, source) = mode {
+            if case let .dualSlot(_, _, _, knobPress, source, _) = mode {
                 trigger = action == knobPress && (source == .any || source == .knob)
             }
         case let .keys(_, keys):
             let current = Set(keys)
             let down = current.subtracting(pressed)
             pressed = current
-            if case let .dualSlot(_, _, _, _, source) = mode {
-                trigger = (source == .any || source == .enter) && !down.isDisjoint(with: enterKeys)
+            if case let .dualSlot(_, _, _, _, source, _) = mode {
+                trigger = ((source == .typing || source == .any) && !down.isEmpty)
+                    || (source == .enter && !down.isDisjoint(with: enterKeys))
             }
             for key in down {
                 guard let column = keyColumns[key] else { continue }
@@ -123,22 +222,24 @@ public actor DualSlotInteractionEngine {
         default:
             break
         }
-        if trigger, case let .dualSlot(_, _, duration, _, _) = mode {
-            activeUntil = ContinuousClock.now + duration
-        }
+        if trigger { schedule?.trigger(at: .now) }
     }
 
-    private func tick() async throws {
+    private func tick() async throws -> ContinuousClock.Instant? {
         switch mode {
-        case let .dualSlot(activeSlot, idleSlot, _, _, _):
-            let shouldBeActive = activeUntil.map { $0 > ContinuousClock.now } ?? false
-            if shouldBeActive != active, let slots {
-                let next = shouldBeActive ? activeSlot : idleSlot
-                try await Task { try await slots.showSlot(next) }.value
-                active = shouldBeActive
+        case let .dualSlot(activeSlot, idleSlot, _, _, _, _):
+            guard let slots else { return nil }
+            if schedule?.pendingActivation == true {
+                try await Task { try await slots.showSlot(activeSlot) }.value
+                schedule?.didActivate(at: .now)
+            } else if schedule?.shouldReturn(at: .now) == true {
+                // A key pressed while the idle command is in flight starts a fresh activation.
+                schedule?.reset()
+                try await Task { try await slots.showSlot(idleSlot) }.value
             }
+            return schedule?.scheduledReturnAt ?? schedule?.activeUntil
         case .spectrum:
-            guard let spectrum else { return }
+            guard let spectrum else { return nil }
             let frame = levels.map { UInt8($0.rounded()) }
             levels = levels.map { max(0, $0 * 0.73 - 0.6) }
             try await spectrum.sendSpectrum(frame)
@@ -146,6 +247,7 @@ public actor DualSlotInteractionEngine {
         case nil:
             break
         }
+        return nil
     }
 
     private func failed(_ error: any Error, runID: UUID) {
@@ -178,8 +280,7 @@ public actor DualSlotInteractionEngine {
             mode = nil
             slots = nil
             spectrum = nil
-            activeUntil = nil
-            active = false
+            schedule = nil
             pressed.removeAll()
             levels.removeAll()
             keyColumns.removeAll()
@@ -188,7 +289,7 @@ public actor DualSlotInteractionEngine {
             reportLevels = nil
         }
         switch mode {
-        case let .dualSlot(_, idle, _, _, _) where active:
+        case let .dualSlot(_, idle, _, _, _, _) where schedule?.activeStartedAt != nil:
             try await slots?.showSlot(idle)
         case .spectrum:
             try await spectrum?.sendSpectrum(Array(repeating: 0, count: levels.count))

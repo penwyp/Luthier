@@ -173,6 +173,37 @@ struct AdaptiveWorkspaceRenderTests {
                 try await check(LightingWorkspace(studio: studio, initialPage: .oled), theme, "compact-\(tab.rawValue)", 1110, 590)
             }
         }
+        let videos = [4.0, 4.8].map { seconds in
+            OledVideoImportBatch.Video(url: unused.appendingPathComponent("样片-\(seconds).mp4"),
+                                       metadata: .init(durationSeconds: seconds, nominalFPS: 25, width: 1472, height: 776))
+        }
+        let batch = OledVideoImportBatch(videos: videos, spec: spec, crop: .cover, slot: nil, device: choice.id)
+        try await check(OledVideoImportSheet(batch: batch) { _, _ in }, theme, "oled-视频导入", 492, 460)
+        let calibration = try #require(DisplaySlotCalibration(referenceFrames: 100, referenceDelayMs: 40, measuredDurationMs: 16000))
+        let calibrated = OledVideoImportBatch(videos: videos, spec: spec, crop: .cover, slot: "B", device: choice.id,
+                                              calibrations: ["B": calibration])
+        try await check(OledVideoImportSheet(batch: calibrated) { _, _ in }, theme, "oled-校准导入", 492, 500)
+        studio.assignAsset(asset.id, to: "B")
+        await studio.refreshMirror()
+        studio.mirror?.oledSlotTimings["B"] = .init(frameCount: 100, totalDelayMs: 4000, averageDelayMs: 40)
+        try await studio.setSlotCalibration(calibration, for: "B")
+        #expect(studio.uploadedCycleMs("B") == 16000 && studio.calibratedSlot(for: asset) == "B")
+        studio.oledEditorTab = .timeline
+        try await check(LightingWorkspace(studio: studio, initialPage: .oled), theme, "compact-校准时间轴", 1110, 590)
+        try await check(OledProEditorSheet(studio: studio, spec: spec), theme, "pro-校准时间轴", 780, 520)
+        for mode in DualSlotPlaybackMode.allCases {
+            studio.dualSlotPlaybackMode = mode
+            studio.dualSlotOneShotRetrigger = .queueOne
+            let controls = HStack(alignment: .top, spacing: 0) {
+                ThemedCollapsibleSection("双槽互动", isExpanded: .constant(true)) {
+                    OledInteractionControls(studio: studio, spec: spec, idle: "A", active: "B")
+                }.padding(12).frame(width: 312)
+                ThemedCollapsibleSection("槽位速度校准", isExpanded: .constant(true)) {
+                    OledCalibrationRows(studio: studio, spec: spec)
+                }.padding(12).frame(width: 312)
+            }.foregroundStyle(theme.text)
+            try await check(controls, theme, "oled-\(mode.rawValue)", 624, 510)
+        }
         var still = try #require(studio.assets.first { $0.frameCount == 1 })
         still.recipe = OledRecipe(saturation: 1.32, gamma: 1.1, cropFit: .contain, zoom: 1.15, panX: -0.4,
                                   rotationQuarterTurns: 1, background: RGB(25, 30, 65))

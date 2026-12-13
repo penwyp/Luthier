@@ -8,6 +8,35 @@ public struct OledFrame: Sendable, Equatable, Codable {
     }
 }
 
+public struct OledSlotUploadTiming: Codable, Sendable, Equatable {
+    public let frameCount: Int
+    public let totalDelayMs: Int
+    public let averageDelayMs: Int
+    // Mixed delays can straddle the measured refresh floor. Their average alone loses that information.
+    private let variableDelays: [Int]?
+
+    public init(frameCount: Int, totalDelayMs: Int, averageDelayMs: Int) {
+        self.frameCount = frameCount
+        self.totalDelayMs = totalDelayMs
+        self.averageDelayMs = averageDelayMs
+        variableDelays = nil
+    }
+
+    package init(delays: [Int]) {
+        frameCount = delays.count
+        totalDelayMs = delays.reduce(0, +)
+        let average = (totalDelayMs + frameCount / 2) / max(1, frameCount)
+        averageDelayMs = average
+        variableDelays = delays.allSatisfy { $0 == average } ? nil : delays
+    }
+
+    public func playbackMs(calibration: DisplaySlotCalibration?) -> Int {
+        guard let calibration else { return totalDelayMs }
+        if let variableDelays { return calibration.estimatedPlaybackMs(delays: variableDelays) }
+        return calibration.estimatedPlaybackMs(frameCount: frameCount, wireDelayMs: averageDelayMs)
+    }
+}
+
 public struct OledUploadReceipt: Sendable, Codable, Equatable {
     public let assetID: String
     public let contentRevision: UInt64
@@ -37,12 +66,13 @@ public enum OledEncoder {
     public static let height = 97
     public static let maxFrames = 180
     public static let minDelayMs = 40
+    public static let wireMinDelayMs = 10
 
     public static func encode(_ animation: OledAnimation, w: Int = width, h: Int = height,
                               maxFrames: Int = maxFrames, minDelayMs: Int = minDelayMs) throws -> [UInt8] {
         let frames = animation.frames
         guard (1...Self.maxFrames).contains(maxFrames),
-              (Self.minDelayMs...Int(UInt16.max)).contains(minDelayMs),
+              (Self.wireMinDelayMs...Int(UInt16.max)).contains(minDelayMs),
               (1...maxFrames).contains(frames.count) else {
             throw DeviceError.invalidArgument("OLED frame count or timing")
         }
@@ -116,10 +146,22 @@ private extension Double {
     }
 }
 
+public struct OledTimelineStep: Sendable, Equatable {
+    public let sourceIndex: Int
+    public let delayMs: Int
+
+    public init(sourceIndex: Int, delayMs: Int) {
+        self.sourceIndex = sourceIndex
+        self.delayMs = delayMs
+    }
+}
+
 public struct OledRecipe: Codable, Sendable, Hashable {
     public var trimStart: Int
     public var trimEnd: Int
     public var fpsOverride: Int?
+    public var targetFPS: Int?
+    public var playbackSpeed = 1.0 { didSet { playbackSpeed = playbackSpeed.limited(to: 0.25...8) } }
     public var brightness = 1.0 { didSet { brightness = brightness.limited(to: 0.5...1.5) } }
     public var contrast = 1.0 { didSet { contrast = contrast.limited(to: 0.5...1.8) } }
     public var dither = false
@@ -136,6 +178,7 @@ public struct OledRecipe: Codable, Sendable, Hashable {
     public var background = RGB(0, 0, 0)
 
     public init(trimStart: Int = 0, trimEnd: Int = .max, fpsOverride: Int? = nil,
+                targetFPS: Int? = nil, playbackSpeed: Double = 1,
                 brightness: Double = 1, contrast: Double = 1, dither: Bool = false,
                 saturation: Double = 1, gamma: Double = 1, temperature: Double = 0, sharpen: Double = 0,
                 cropFit: OledCropFit = .cover, zoom: Double = 1, panX: Double = 0, panY: Double = 0,
@@ -143,6 +186,8 @@ public struct OledRecipe: Codable, Sendable, Hashable {
         self.trimStart = trimStart
         self.trimEnd = trimEnd
         self.fpsOverride = fpsOverride
+        self.targetFPS = targetFPS
+        self.playbackSpeed = playbackSpeed.limited(to: 0.25...8)
         // Apply the same bounds as later edits. Direct initialization skips didSet.
         setColor(brightness: brightness, contrast: contrast, dither: dither, saturation: saturation,
                  gamma: gamma, temperature: temperature, sharpen: sharpen)
@@ -156,6 +201,8 @@ public struct OledRecipe: Codable, Sendable, Hashable {
             trimStart: values.decodeIfPresent(Int.self, forKey: .trimStart) ?? 0,
             trimEnd: values.decodeIfPresent(Int.self, forKey: .trimEnd) ?? .max,
             fpsOverride: values.decodeIfPresent(Int.self, forKey: .fpsOverride),
+            targetFPS: values.decodeIfPresent(Int.self, forKey: .targetFPS),
+            playbackSpeed: values.decodeIfPresent(Double.self, forKey: .playbackSpeed) ?? 1,
             brightness: values.decodeIfPresent(Double.self, forKey: .brightness) ?? 1,
             contrast: values.decodeIfPresent(Double.self, forKey: .contrast) ?? 1,
             dither: values.decodeIfPresent(Bool.self, forKey: .dither) ?? false,
@@ -219,27 +266,101 @@ public struct OledRecipe: Codable, Sendable, Hashable {
     }
 
     public func playbackDelayMs(_ delayMs: Int, minimum: Int) -> Int {
-        let minimum = min(Int(UInt16.max), max(10, minimum))
+        let minimum = min(Int(UInt16.max), max(OledEncoder.wireMinDelayMs, minimum))
         guard let fpsOverride, fpsOverride > 0 else { return max(minimum, delayMs) }
         return max(minimum, Int((1_000.0 / Double(fpsOverride)).rounded(.up)))
+    }
+
+    public func minimumFrameMs(for spec: DisplaySpec) -> Int {
+        minimumFrameMs(for: spec, sourceMinDelayMs: nil)
+    }
+
+    public func minimumFrameMs(for spec: DisplaySpec, sourceMinDelayMs: Int? = nil) -> Int {
+        if spec.kind == .dotMatrix { return spec.minFrameMs }
+        if targetFPS != nil { return spec.wireMinFrameMs }
+        if playbackSpeed != 1 {
+            return max(spec.wireMinFrameMs, min(spec.minFrameMs, sourceMinDelayMs ?? spec.minFrameMs))
+        }
+        // Keep legacy overrides and standalone RGB888 exports at their original rate.
+        let legacyExport = spec.slots.isEmpty && spec.pixelFormat == .rgb888
+        return fpsOverride != nil || legacyExport ? spec.minFrameMs : spec.wireMinFrameMs
+    }
+
+    public func planTimeline(sourceDelays: [Int], spec: DisplaySpec) -> [OledTimelineStep] {
+        guard let range = frameRange(count: sourceDelays.count) else { return [] }
+        let floor = minimumFrameMs(for: spec, sourceMinDelayMs: sourceDelays[range].min())
+        return planTimeline(sourceDelays: sourceDelays, maxFrames: spec.maxFrames, minFrameMs: floor)
+    }
+
+    public func planTimeline(sourceDelays: [Int], maxFrames: Int, minFrameMs: Int) -> [OledTimelineStep] {
+        guard maxFrames > 0, let range = frameRange(count: sourceDelays.count) else { return [] }
+        if range.count == 1 {
+            return [.init(sourceIndex: range.lowerBound, delayMs: sourceDelays[range.lowerBound])]
+        }
+        // Keep original variable delays (or the old per-frame override) unless resampling.
+        if targetFPS == nil, playbackSpeed == 1, fpsOverride != nil || range.count <= maxFrames {
+            return range.map { index in
+                .init(sourceIndex: index, delayMs: playbackDelayMs(sourceDelays[index], minimum: minFrameMs))
+            }
+        }
+
+        let minimum = Double(min(Int(UInt16.max), max(OledEncoder.wireMinDelayMs, minFrameMs)))
+        let sourceTotal = sourceDelays[range].reduce(0.0) { $0 + Double(max(1, $1)) }
+        let targetTotal = max(minimum, sourceTotal / playbackSpeed)
+        let desired = if let targetFPS, targetFPS > 0 {
+            (targetTotal / 1_000 * Double(targetFPS)).rounded()
+        } else {
+            Double(range.count)
+        }
+        let feasible = (targetTotal / minimum).rounded(.down)
+        let count = Int(min(Double(maxFrames), feasible, max(1, desired)))
+
+        // Source and output clocks advance together. Start at the exact in-point and
+        // round cumulative boundaries so fractional milliseconds never accumulate.
+        var index = range.lowerBound
+        var sourceEnd = Double(max(1, sourceDelays[index]))
+        var previousEnd = 0.0
+        return (0..<count).map { k in
+            let time = Double(k) * sourceTotal / Double(count)
+            while index < range.upperBound, time >= sourceEnd {
+                index += 1
+                sourceEnd += Double(max(1, sourceDelays[index]))
+            }
+            let end = (Double(k + 1) * targetTotal / Double(count)).rounded()
+            let delay = Int(min(Double(UInt16.max), max(minimum, end - previousEnd)))
+            previousEnd = end
+            return .init(sourceIndex: index, delayMs: delay)
+        }
     }
 }
 
 public enum OledFrameProcessor {
     public static func process(_ frames: [OledFrame], recipe: OledRecipe = OledRecipe(),
                                width: Int = OledEncoder.width, height: Int = OledEncoder.height,
-                               minFrameMs: Int = OledEncoder.minDelayMs, format: DisplayPixelFormat = .rgb565,
+                               minFrameMs: Int = OledEncoder.minDelayMs, maxFrames: Int = OledEncoder.maxFrames,
+                               format: DisplayPixelFormat = .rgb565,
                                monoThreshold: UInt8 = 128) throws -> OledAnimation {
-        guard let range = recipe.frameRange(count: frames.count) else {
-            throw DeviceError.invalidArgument("OLED frame count")
-        }
-        return try OledAnimation(frames: range.map { index in
+        let timeline = recipe.planTimeline(sourceDelays: frames.map(\.delayMs), maxFrames: maxFrames,
+                                           minFrameMs: minFrameMs)
+        return try process(timeline: timeline, recipe: recipe, width: width, height: height, format: format,
+                           monoThreshold: monoThreshold) { frames[$0].rgba }
+    }
+
+    // File-backed sources can skip reading and framing pixels that won't be displayed.
+    package static func process(timeline: [OledTimelineStep], recipe: OledRecipe, width: Int, height: Int,
+                                format: DisplayPixelFormat, monoThreshold: UInt8 = 128,
+                                rgbaAt: (Int) throws -> [UInt8]) throws -> OledAnimation {
+        guard !timeline.isEmpty else { throw DeviceError.invalidArgument("OLED frame count") }
+        var previousIndex: Int?
+        var rgba = [UInt8]()
+        return try OledAnimation(frames: timeline.map { step in
             try Task.checkCancellation()
-            let frame = frames[index]
-            let delay = range.count == 1 ? frame.delayMs : recipe.playbackDelayMs(frame.delayMs, minimum: minFrameMs)
-            let rgba = try pixels(frame.rgba, width: width, height: height, recipe: recipe,
+            if step.sourceIndex != previousIndex {
+                rgba = try pixels(rgbaAt(step.sourceIndex), width: width, height: height, recipe: recipe,
                                   format: format, monoThreshold: monoThreshold)
-            return OledFrame(rgba: rgba, delayMs: delay)
+                previousIndex = step.sourceIndex
+            }
+            return OledFrame(rgba: rgba, delayMs: step.delayMs)
         })
     }
 

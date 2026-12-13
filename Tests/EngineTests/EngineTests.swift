@@ -192,6 +192,72 @@ struct OledStudioTests {
         #expect(Array(data) == (try OledEncoder.quantizePreview(rgba: rgba, w: image.width, h: image.height)))
     }
 
+    @Test(arguments: [DualSlotInteractionEngine.Trigger.typing, .any, .enter])
+    func dualSlotRecognizesNewKeyPressesAndExtendsTyping(_ trigger: DualSlotInteractionEngine.Trigger) async throws {
+        let template = try #require(try isolatedTemplates().load().templates.first { ($0.oled?.slots.count ?? 0) >= 2 })
+        let simulator = try SimulatedDevice(template: template)
+        let slots = try #require(template.oled?.slots)
+        let idle = slots[0].id, active = slots[1].id
+        let letter = try #require(template.layout.keys.first { $0.hidUsage == 0x04 }?.id)
+        let enter = try #require(template.layout.keys.first { $0.hidUsage == 0x28 }?.id)
+        let engine = DualSlotInteractionEngine()
+        func expectSlot(_ slot: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while await simulator.snapshot().selectedSlot != slot, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            #expect(await simulator.snapshot().selectedSlot == slot)
+        }
+
+        try await engine.start(device: simulator, mode: .dualSlot(active: active, idle: idle,
+                                                                  duration: .milliseconds(600), trigger: trigger))
+        #expect(await simulator.snapshot().selectedSlot == idle)
+        try await simulator.emit(.keys(layer: .base, pressed: [letter]))
+        if trigger == .enter {
+            try await Task.sleep(for: .milliseconds(160))
+            #expect(await simulator.snapshot().selectedSlot == idle)
+            try await simulator.emit(.keys(layer: .base, pressed: [letter, enter]))
+            try await expectSlot(active)
+        } else {
+            try await expectSlot(active)
+            try await Task.sleep(for: .milliseconds(350))
+            try await simulator.emit(.keys(layer: .base, pressed: []))
+            try await simulator.emit(.keys(layer: .base, pressed: [letter]))
+            // The first press has expired, but the second should keep the active slot visible.
+            try await Task.sleep(for: .milliseconds(360))
+            #expect(await simulator.snapshot().selectedSlot == active)
+            try await expectSlot(idle)
+            try await simulator.emit(.keys(layer: .base, pressed: [letter]))
+            try await Task.sleep(for: .milliseconds(160))
+            #expect(await simulator.snapshot().selectedSlot == idle)
+        }
+        try await engine.stop()
+    }
+
+    @Test(arguments: OneShotRetriggerPolicy.allCases)
+    func oneShotPlaysOnDeviceAndReturnsAfterRequestedCycles(_ policy: OneShotRetriggerPolicy) async throws {
+        let template = try #require(try isolatedTemplates().load().templates.first { ($0.oled?.slots.count ?? 0) >= 2 })
+        let slots = try #require(template.oled?.slots)
+        let simulator = try SimulatedDevice(template: template)
+        let engine = DualSlotInteractionEngine()
+        let options = DualSlotOptions(playbackMode: .oneShot, cycleDuration: .milliseconds(400), oneShotRetrigger: policy)
+        try await engine.start(device: simulator, mode: .dualSlot(active: slots[1].id, idle: slots[0].id,
+                                                                 duration: .seconds(5), trigger: .screen, options: options))
+        try await simulator.emit(.oledDoubleTap)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await simulator.snapshot().selectedSlot != slots[1].id, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await simulator.snapshot().selectedSlot == slots[1].id)
+        try await simulator.emit(.oledDoubleTap)
+        try await simulator.emit(.oledDoubleTap)
+        try await Task.sleep(for: .milliseconds(550))
+        #expect(await simulator.snapshot().selectedSlot == slots[policy == .ignore ? 0 : 1].id)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(await simulator.snapshot().selectedSlot == slots[0].id)
+        try await engine.stop()
+    }
+
     @Test func petReturnsToIdleAndSpectrumSkipsFlash() async throws {
         let template = try #require(try isolatedTemplates().load().templates.first { $0.oled != nil })
         let simulator = try SimulatedDevice(template: template)

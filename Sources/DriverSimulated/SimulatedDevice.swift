@@ -224,7 +224,7 @@ public actor SimulatedDevice: KeyboardDevice, BatteryReporting, OnboardEffects, 
         defer { activeUpload = false }
         // Simulate transfer progress without imposing any vendor's wire format or frame limits.
         let count = animation.frames.count
-        let minDelay = count == 1 || template.schema == 1 ? 0 : spec.minFrameMs
+        let minDelay = count == 1 || template.schema == 1 ? 0 : spec.wireMinFrameMs
         guard (1...spec.maxFrames).contains(count), spec.width <= Int.max / 4 / spec.height / count,
               animation.frames.allSatisfy({
                   $0.rgba.count == spec.width * spec.height * 4 && (minDelay...Int(UInt16.max)).contains($0.delayMs)

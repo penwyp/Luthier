@@ -117,12 +117,13 @@ public extension OledAssetRepository {
     }
 
     func exportMedia(_ asset: OledAssetSummary, spec: OledSpec, scale: Int = 1, to url: URL) async throws {
-        guard (1...2).contains(scale), let range = asset.recipe.frameRange(count: asset.frameCount) else {
+        let steps = asset.timeline(for: spec)
+        guard (1...2).contains(scale), !steps.isEmpty else {
             throw OledMediaError.invalidAsset
         }
-        let type: UTType = range.count > 1 ? .gif : .png
+        let type: UTType = steps.count > 1 ? .gif : .png
         let data = NSMutableData()
-        guard let writer = CGImageDestinationCreateWithData(data, type.identifier as CFString, range.count, nil) else {
+        guard let writer = CGImageDestinationCreateWithData(data, type.identifier as CFString, steps.count, nil) else {
             throw ExchangeError.encodingFailed
         }
         if type == .gif {
@@ -130,12 +131,16 @@ public extension OledAssetRepository {
             CGImageDestinationSetProperties(writer, loop as CFDictionary)
         }
         let renderer = OledRenderCoordinator(repository: self, budget: 0)
-        for index in range {
-            let rendered = try await renderer.frame(asset, index: index, spec: spec)
+        var elapsedMs = 0
+        for step in steps {
+            let rendered = try await renderer.frame(asset, index: step.sourceIndex, spec: spec)
             let image = try rendered.scaledImage(scale)
             var properties: CFDictionary?
             if type == .gif {
-                let delay = Double(asset.recipe.playbackDelayMs(rendered.delayMs, minimum: spec.minFrameMs)) / 1_000
+                // GIF stores centiseconds. Round cumulative boundaries to avoid per-frame drift.
+                let start = (elapsedMs + 5) / 10
+                elapsedMs += step.delayMs
+                let delay = Double((elapsedMs + 5) / 10 - start) / 100
                 let timing = [kCGImagePropertyGIFDelayTime: delay, kCGImagePropertyGIFUnclampedDelayTime: delay]
                 properties = [kCGImagePropertyGIFDictionary: timing] as CFDictionary
             }

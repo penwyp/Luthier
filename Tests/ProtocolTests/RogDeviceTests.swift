@@ -102,12 +102,20 @@ struct RogDeviceTests {
         #expect(probe.withLock { $0.completedSlots }.isEmpty)
         #expect(try await store.load(serial: "TEST-1").interruptedOledSlots == ["B"])
         #expect(try await store.load(serial: "TEST-1").oledReceipts.isEmpty)
+        #expect(try await store.load(serial: "TEST-1").oledSlotTimings.isEmpty)
         await #expect(throws: DeviceError.self) { try await device.showSlot("B") }
         #expect(probe.withLock { $0.completedSlots }.isEmpty)
         try await device.upload(still, to: "B")
         #expect(probe.withLock { $0.completedSlots } == [0x6b])
         #expect(try await store.load(serial: "TEST-1").interruptedOledSlots?.isEmpty == true)
         #expect(try await store.load(serial: "TEST-1").oledReceipts["B"] == receipt)
+        #expect(try await store.load(serial: "TEST-1").oledSlotTimings["B"] ==
+            OledSlotUploadTiming(frameCount: 1, totalDelayMs: 1000, averageDelayMs: 1000))
+        let rgba = still.frames[0].rgba
+        try await device.upload(.init(frames: [.init(rgba: rgba, delayMs: 5), .init(rgba: rgba, delayMs: 301)]), to: "A")
+        let timings = try await store.load(serial: "TEST-1").oledSlotTimings
+        #expect(timings["A"]?.frameCount == 2 && timings["A"]?.totalDelayMs == 311 && timings["A"]?.averageDelayMs == 156)
+        #expect(timings["B"]?.totalDelayMs == 1000)
     }
 
     @Test(.timeLimit(.minutes(1))) func physicalProfileEventRoutesWritesAndFlashToThatProfile() async throws {
@@ -246,10 +254,10 @@ struct RogDeviceTests {
                 settingsFrames.append(Array(frame.prefix(5)))
             case (0x50, 0x55):
                 flashWrites += 1
-            case (0x6b, 1):
+            case (0x6b, 1), (0x61, 1):
                 transferStart = Array(frame.prefix(8))
                 packetCount = Int(frame[4]) | (Int(frame[5]) << 8)
-            case (0x6b, 2):
+            case (0x6b, 2), (0x61, 2):
                 let index = Int(frame[2]) | (Int(frame[3]) << 8)
                 packetIndices.append(index)
                 guard index == 0 || (packetCount - index).isMultiple(of: 20) else { return [] }
@@ -259,7 +267,7 @@ struct RogDeviceTests {
                     return [bytes + [0xff, 0xaa]]
                 }
                 return [bytes + [0, 0]]
-            case (0x6b, 3):
+            case (0x6b, 3), (0x61, 3):
                 completedSlots.append(frame[0])
             default: break
             }

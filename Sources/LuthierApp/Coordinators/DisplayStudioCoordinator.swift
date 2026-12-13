@@ -1,6 +1,7 @@
 import AppKit
 import KeyboardKit
 import OledStudio
+import StateStore
 import UniformTypeIdentifiers
 
 @MainActor
@@ -70,8 +71,56 @@ extension StudioModel {
         status.oledSlot = nil
     }
 
+    private var calibrationStorageID: String? {
+        if let key = storageKey, !key.canonicalID.isEmpty { return key.canonicalID }
+        return template?.id
+    }
+
+    var slotCalibrations: [String: DisplaySlotCalibration] {
+        let saved = mirror?.oledSlotCalibrations ?? [:]
+        guard demo || storageKey == nil || storageKey?.confidence == .readOnlyUnidentified,
+              let id = calibrationStorageID, let local = localSlotCalibrations[id] else { return saved }
+        return saved.merging(local) { current, _ in current }
+    }
+
+    func setSlotCalibration(_ value: DisplaySlotCalibration?, for slot: String) async throws {
+        guard let id = calibrationStorageID, let spec = template?.oled, spec.kind != .dotMatrix,
+              spec.slots.contains(where: { $0.id == slot }) else { return }
+        if !demo, let key = storageKey, key.confidence != .readOnlyUnidentified {
+            let selected = selection
+            let saved = try await store.update(key: key) { $0.oledSlotCalibrations[slot] = value }
+            guard selection == selected, storageKey == key else { return }
+            if mirror == nil { mirror = saved }
+            else { mirror?.oledSlotCalibrations = saved.oledSlotCalibrations }
+        } else {
+            localSlotCalibrations[id, default: [:]][slot] = value
+            mirror?.oledSlotCalibrations[slot] = value
+        }
+    }
+
+    func uploadedTiming(_ slot: String) -> OledSlotUploadTiming? {
+        guard !interruptedSlots.contains(slot) else { return nil }
+        if let timing = mirror?.oledSlotTimings[slot] { return timing }
+        // Older mirrors only recorded a receipt. Reconstruct timing only while it still matches.
+        guard isOledSynced(slot), let asset = assignedAsset(slot), let spec = template?.oled else { return nil }
+        return OledSlotUploadTiming(delays: asset.timeline(for: spec).map(\.delayMs))
+    }
+
+    func uploadedCycleMs(_ slot: String) -> Int? {
+        guard let timing = uploadedTiming(slot), timing.frameCount > 1 else { return nil }
+        let ms = timing.playbackMs(calibration: slotCalibrations[slot])
+        return ms > 0 ? ms : nil
+    }
+
+    func calibratedSlot(for asset: OledAssetSummary) -> String? {
+        guard let spec = template?.oled, spec.kind != .dotMatrix else { return nil }
+        let matches = spec.slots.map(\.id).filter { assignedAsset($0)?.id == asset.id }
+        let slot = oledPreviewSlot.flatMap { matches.contains($0) ? $0 : nil } ?? (matches.count == 1 ? matches.first : nil)
+        return slot.flatMap { slotCalibrations[$0] == nil ? nil : $0 }
+    }
+
     func setInteraction(_ mode: DualSlotInteractionEngine.Mode?) {
-        if case let .dualSlot(active, idle, _, _, _) = mode,
+        if case let .dualSlot(active, idle, _, _, _, _) = mode,
            active == idle || !isOledSynced(active) || !isOledSynced(idle) {
             message = "请先为槽位 A 和 B 分配并同步素材"
             return
@@ -96,7 +145,16 @@ extension StudioModel {
                 }
             }
             self.oledMode = mode
-            if case let .dualSlot(_, idle, _, _, _) = mode { didDisplaySlot(idle) }
+            if case let .dualSlot(active, idle, duration, _, trigger, options) = mode {
+                didDisplaySlot(idle)
+                dualSlotTrigger = trigger
+                let parts = duration.components
+                dualSlotDurationSeconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+                dualSlotSwapped = active == template?.oled?.slots.first?.id
+                dualSlotPlaybackMode = options.playbackMode
+                dualSlotFinishCycle = options.finishCycleBeforeReturn
+                dualSlotOneShotRetrigger = options.oneShotRetrigger
+            }
         }
     }
 
@@ -113,23 +171,39 @@ extension StudioModel {
         importMedia([url], crop: crop)
     }
 
-    func importMedia(_ urls: [URL], crop: OledCropMode, assigning slot: String? = nil) {
-        guard importMediaTask == nil else { message = "正在导入屏幕素材"; return }
+    func importVideos(_ batch: OledVideoImportBatch, choice: OledImportFPSChoice, calibration: DisplaySlotCalibration?) {
+        guard videoImport?.id == batch.id else { return }
+        videoImport = nil
+        guard selection == batch.device, template?.oled == batch.spec else { return }
+        importMedia(batch.videos.map(\.url), crop: batch.crop, assigning: batch.slot, videoFPS: choice, calibration: calibration)
+    }
+
+    func importMedia(_ urls: [URL], crop: OledCropMode, assigning slot: String? = nil,
+                     videoFPS: OledImportFPSChoice? = nil, calibration: DisplaySlotCalibration? = nil) {
+        guard importMediaTask == nil, videoImport == nil else { message = "正在导入屏幕素材"; return }
         guard let spec = template?.oled else { return }
         let selected = selection
         importMediaTask = Task { [weak self] in
             guard let self else { return }
             defer { importMediaTask = nil }
+            var videos = [OledVideoImportBatch.Video]()
+            let decoder = OledMediaDecoder()
             for url in urls {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, selection == selected else { return }
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 do {
+                    if videoFPS == nil, OledMediaDecoder.isVideo(url) {
+                        let metadata = try await decoder.probeVideo(url)
+                        videos.append(.init(url: url, metadata: metadata))
+                        continue
+                    }
                     let imported: [OledAssetSummary]
                     if url.pathExtension.lowercased() == OledAssetExchange.packageExtension {
                         imported = try await library.importPackage(from: url)
                     } else {
-                        let asset = try await OledMediaDecoder().decode(url, targetSpec: spec, crop: crop)
+                        let asset = try await decoder.decode(url, targetSpec: spec, crop: crop, videoFPS: videoFPS ?? .auto,
+                                                             calibration: calibration)
                         try Task.checkCancellation()
                         imported = [try await library.save(asset)]
                     }
@@ -140,21 +214,27 @@ extension StudioModel {
                         message = "已导入 \(imported.count) 个素材，请切换到对应屏幕类型查看"
                         continue
                     }
-                    if let slot {
+                    if let slot, url == urls.first {
                         assignAsset(asset.id, to: slot)
                         previewOledSlot(slot)
-                    } else { previewOledAsset(asset.id) }
+                    } else if slot == nil { previewOledAsset(asset.id) }
                     message = imported.count == 1 ? "已导入 \(asset.name)" : "已导入 \(imported.count) 个素材"
                 } catch {
                     guard !Task.isCancelled else { return }
                     present(error)
                 }
             }
+            if !videos.isEmpty, !Task.isCancelled, selection == selected {
+                // A slot drop assigns the first file and retains the rest in the library.
+                let destination = videos.first?.url == urls.first ? slot : nil
+                videoImport = .init(videos: videos, spec: spec, crop: crop, slot: destination, device: selected,
+                                    referenceSlot: slot, calibrations: slotCalibrations)
+            }
         }
     }
 
     func exportOledMedia(_ asset: OledAssetSummary, spec: OledSpec, scale: Int = 1) {
-        let type: UTType = asset.mediaFileExtension == "gif" ? .gif : .png
+        let type: UTType = asset.timeline(for: spec).count > 1 ? .gif : .png
         exportOled(name: asset.name, type: type, items: [asset]) { items, url in
             try await self.library.exportMedia(items[0], spec: spec, scale: scale, to: url)
         }
@@ -231,17 +311,7 @@ extension StudioModel {
                         guard saved.contentRevision == asset.contentRevision, saved.recipe == asset.recipe else {
                             throw OledMediaError.invalidAsset
                         }
-                        let processor = Task.detached(priority: .userInitiated) { [library, asset = saved] in
-                            let frames = try await library.frames(assetID: asset.id, revision: asset.contentRevision,
-                                                                  spec: spec, recipe: asset.recipe)
-                            let processed = try OledFrameProcessor.process(frames, recipe: asset.recipe, width: spec.width,
-                                                                          height: spec.height, minFrameMs: spec.minFrameMs,
-                                                                          format: spec.pixelFormat)
-                            return OledAnimation(frames: processed.frames, receipt: asset.receipt)
-                        }
-                        let animation = try await withTaskCancellationHandler {
-                            try await processor.value
-                        } onCancel: { processor.cancel() }
+                        let animation = try await library.animationForUpload(saved, spec: spec)
                         try Task.checkCancellation()
                         try await slots.upload(animation, to: slot) { [weak self] progress in
                             Task { @MainActor [weak self] in
@@ -370,7 +440,7 @@ extension StudioModel {
     func unassignOledSlot(_ slot: String) {
         guard !isUploading, let template, oledAssignments[template.id]?[slot] != nil else { return }
         var stop = activeOledSlot == slot
-        if case let .dualSlot(active, idle, _, _, _) = oledMode {
+        if case let .dualSlot(active, idle, _, _, _, _) = oledMode {
             stop = stop || slot == active || slot == idle
         }
         if stop && oledMode != nil {
@@ -491,6 +561,8 @@ extension StudioModel {
 
 extension UTType {
     static let oledPackage = UTType(filenameExtension: OledAssetExchange.packageExtension, conformingTo: .data) ?? .data
+    static let oledMedia: [UTType] = [.image, .movie, .oledPackage]
+        + ["apng", "webm"].compactMap { UTType(filenameExtension: $0) }
 }
 
 extension DisplayKind {
@@ -803,7 +875,8 @@ extension StudioModel {
             // Revision zero belongs only to a new, unsaved local draft.
             assets.insert(.init(id: editor.id, name: editor.name, frameCount: editor.frames.count,
                                 durationMs: editor.frames.reduce(0) { $0 + $1.delayMs }, contentRevision: 0,
-                                width: editor.width, height: editor.height, assetKind: .pixelMatrix), at: 0)
+                                width: editor.width, height: editor.height, assetKind: .pixelMatrix,
+                                frameDelays: editor.frames.map(\.delayMs)), at: 0)
             oledPreviewSlot = nil
         }
         selectedOledAssetID = editor.id

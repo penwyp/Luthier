@@ -222,6 +222,42 @@ final class StudioModel {
     var oledAssignments: [String: [String: String]] {
         didSet { defaults.set(oledAssignments, forKey: "luthier.oledAssignments") }
     }
+    var dualSlotTrigger: DualSlotInteractionEngine.Trigger {
+        didSet { defaults.set(dualSlotTrigger.rawValue, forKey: "luthier.dualSlotTrigger") }
+    }
+    private var storedDualSlotDuration: Double
+    var dualSlotDurationSeconds: Double {
+        get { storedDualSlotDuration }
+        set {
+            storedDualSlotDuration = Self.boundedDualSlotDuration(newValue)
+            defaults.set(storedDualSlotDuration, forKey: "luthier.dualSlotDurationSeconds")
+        }
+    }
+    var dualSlotSwapped: Bool {
+        didSet { defaults.set(dualSlotSwapped, forKey: "luthier.dualSlotSwapped") }
+    }
+    var dualSlotPlaybackMode: DualSlotPlaybackMode {
+        didSet { defaults.set(dualSlotPlaybackMode.rawValue, forKey: "luthier.dualSlotPlaybackMode") }
+    }
+    var dualSlotFinishCycle: Bool {
+        didSet { defaults.set(dualSlotFinishCycle, forKey: "luthier.dualSlotFinishCycle") }
+    }
+    var dualSlotOneShotRetrigger: OneShotRetriggerPolicy {
+        didSet { defaults.set(dualSlotOneShotRetrigger.rawValue, forKey: "luthier.dualSlotOneShotRetrigger") }
+    }
+    var localSlotCalibrations: [String: [String: DisplaySlotCalibration]] {
+        didSet {
+            if let data = try? JSONEncoder().encode(localSlotCalibrations) {
+                defaults.set(data, forKey: "luthier.localSlotCalibrations")
+            }
+        }
+    }
+
+    private static func boundedDualSlotDuration(_ value: Double) -> Double {
+        let range = OledSpec.dualSlotDurationRange
+        return value.isFinite ? min(max(value, range.lowerBound), range.upperBound) : 5
+    }
+
     var openOledWorkspace = false
     var showOledProEditor = false
     var oledEditorTab: OledEditorTab = .framing
@@ -238,6 +274,7 @@ final class StudioModel {
     var reconnecting = false
     var localFileAction: LocalFileAction?
     var importMediaTask: Task<Void, Never>?
+    var videoImport: OledVideoImportBatch?
 
     enum LocalFileAction { case importConfig, exportConfig }
 
@@ -273,6 +310,15 @@ final class StudioModel {
         self.remapStore = remapStore
         theme = AppTheme(rawValue: defaults.string(forKey: "luthier.appearance") ?? "") ?? .obsidianPro
         oledAssignments = defaults.dictionary(forKey: "luthier.oledAssignments") as? [String: [String: String]] ?? [:]
+        dualSlotTrigger = DualSlotInteractionEngine.Trigger(rawValue: defaults.string(forKey: "luthier.dualSlotTrigger") ?? "") ?? .typing
+        storedDualSlotDuration = Self.boundedDualSlotDuration(defaults.object(forKey: "luthier.dualSlotDurationSeconds") as? Double ?? 5)
+        dualSlotSwapped = defaults.bool(forKey: "luthier.dualSlotSwapped")
+        dualSlotPlaybackMode = DualSlotPlaybackMode(rawValue: defaults.string(forKey: "luthier.dualSlotPlaybackMode") ?? "") ?? .continuous
+        dualSlotFinishCycle = defaults.object(forKey: "luthier.dualSlotFinishCycle") as? Bool ?? true
+        dualSlotOneShotRetrigger = OneShotRetriggerPolicy(rawValue: defaults.string(forKey: "luthier.dualSlotOneShotRetrigger") ?? "") ?? .ignore
+        localSlotCalibrations = defaults.data(forKey: "luthier.localSlotCalibrations").flatMap {
+            try? JSONDecoder().decode([String: [String: DisplaySlotCalibration]].self, from: $0)
+        } ?? [:]
         registry = DriverRegistry(store: store)
     }
 

@@ -476,25 +476,67 @@ private struct ColorControls: View {
     }
 }
 
+struct OledTimelineRates {
+    let maximum: Int
+    let options: [Int]
+    let selected: Int?
+
+    init(spec: DisplaySpec, seconds: Double, current: Int?) {
+        let capacity = Int(exactly: floor(Double(spec.maxFrames) / max(0.05, seconds))) ?? spec.wireMaxFPS
+        let limit = min(spec.wireMaxFPS, max(1, capacity))
+        maximum = limit
+        selected = current.map { min(limit, max(1, $0)) }
+        var rates = OledImportFPSChoice.presets.filter { $0 < limit } + [limit]
+        if let selected, !rates.contains(selected) { rates.append(selected) }
+        options = rates.sorted()
+    }
+}
+
+extension OledRecipe {
+    func compensated(for spec: DisplaySpec, calibration: DisplaySlotCalibration) -> Self {
+        let correction = calibration.recommendedCompensation(officialMinFrameMs: spec.minFrameMs,
+                                                              wireMinFrameMs: spec.wireMinFrameMs)
+        var updated = self
+        updated.fpsOverride = nil
+        updated.targetFPS = correction.targetFPS
+        updated.playbackSpeed = correction.playbackSpeed
+        return updated
+    }
+}
+
 private struct TimelineControls: View {
     @Environment(\.studioTheme) private var theme
     let edit: OledEdit
     let pro: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: pro ? 18 : 4) {
+        Group {
             if pro {
-                StudioSectionTitle(title: "播放头", icon: "playhead")
-                playhead
-                HStack { start; Spacer(); end }
-                fps
+                VStack(alignment: .leading, spacing: 16) {
+                    StudioSectionTitle(title: "播放头", icon: "playhead")
+                    playhead
+                    HStack { start; Spacer(); end }
+                    filmstrip
+                    theme.line.frame(height: 1)
+                    timing
+                }
             } else {
-                HStack(spacing: 10) { playhead; start; end; fps }
+                HStack(spacing: 14) {
+                    VStack(spacing: 4) {
+                        HStack(spacing: 10) { playhead; start; end }
+                        filmstrip
+                    }
+                    theme.line.frame(width: 1, height: 74)
+                    timing.frame(width: 258)
+                }
             }
-            OledFilmstrip(studio: edit.studio, asset: edit.asset, spec: edit.spec)
-                .frame(height: 56)
         }
         .font(.caption)
+    }
+
+    private var filmstrip: some View {
+        OledFilmstrip(studio: edit.studio, asset: edit.asset, spec: edit.spec)
+            .frame(height: 56)
     }
 
     private var playhead: some View {
@@ -517,14 +559,99 @@ private struct TimelineControls: View {
                       in: edit.range.lowerBound...(edit.asset.frameCount - 1)) { "出点 \($0 + 1)" }
     }
 
-    private var fps: some View {
-        let maximum = max(1, 1000 / max(1, edit.spec.minFrameMs))
+    private enum Rate: Hashable {
+        case original, fixed(Int), legacy(Int)
+    }
+
+    private var timing: some View {
+        let steps = edit.asset.timeline(for: edit.spec)
+        let totalMs = Double(steps.reduce(0) { $0 + $1.delayMs })
+        let average = totalMs / Double(max(1, steps.count))
+        let fps = (1000 / max(1, average)).formatted(.number.precision(.fractionLength(0...1)))
+        let duration = (totalMs / 1000).formatted(.number.precision(.fractionLength(1...2)))
+        return VStack(alignment: .leading, spacing: pro ? 12 : 7) {
+            HStack(spacing: 6) {
+                frameRate
+                Spacer(minLength: 0)
+                speed
+            }
+            .disabled(edit.range.count < 2)
+            HStack(spacing: 4) {
+                if steps.count <= 1 {
+                    Text("输出 1 帧 · 静态图片")
+                } else {
+                    Text("输出 \(steps.count) 帧 · \(duration)s · \(fps) FPS (\(Int(average.rounded())) ms/帧)")
+                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
+                    if average < Double(edit.spec.minFrameMs) {
+                        Image(systemName: "info.circle")
+                            .foregroundStyle(theme.emphasisText)
+                            .help("超过标称 \(edit.spec.officialMaxFPS) FPS，实际播放速度取决于键盘。")
+                    }
+                }
+            }
+            .foregroundStyle(theme.accentText)
+            if edit.range.count > 1, let slot = edit.studio.calibratedSlot(for: edit.asset),
+               let calibration = edit.studio.slotCalibrations[slot] {
+                let corrected = edit.asset.recipe.compensated(for: edit.spec, calibration: calibration)
+                HStack(spacing: 4) {
+                    if steps.count > 1 {
+                        let estimate = calibration.estimatedPlaybackMs(delays: steps.map(\.delayMs))
+                        Text(String(format: "真机约 %.2fs", Double(estimate) / 1000))
+                            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
+                    }
+                    Spacer(minLength: 0)
+                    if corrected != edit.asset.recipe {
+                        StudioChip(title: "按槽位 \(slot) 校准补偿", icon: "speedometer", compact: true) {
+                            edit.recipe.wrappedValue = corrected
+                        }
+                    } else {
+                        Text("已按槽位 \(slot) 补偿").foregroundStyle(theme.muted)
+                    }
+                }
+            }
+        }
+    }
+
+    private var frameRate: some View {
+        let recipe = edit.asset.recipe
+        let sourceMs = edit.asset.frameDelays[edit.range].reduce(0.0) { $0 + Double(max(1, $1)) }
+        let rates = OledTimelineRates(spec: edit.spec, seconds: sourceMs / 1000 / recipe.playbackSpeed, current: recipe.targetFPS)
+        let selection = Binding<Rate>(get: {
+            if let fps = rates.selected { return .fixed(fps) }
+            if let legacy = recipe.fpsOverride { return .legacy(legacy) }
+            return .original
+        }, set: { value in
+            var updated = edit.recipe.wrappedValue
+            updated.fpsOverride = nil
+            if case let .fixed(fps) = value { updated.targetFPS = fps } else { updated.targetFPS = nil }
+            edit.recipe.wrappedValue = updated
+        })
         return HStack(spacing: 5) {
-            Text("帧率").foregroundStyle(theme.muted)
-            ThemedSelectMenu("帧率", options: [nil] + (1...maximum).map(Optional.some),
-                             selection: edit.recipe.fpsOverride, compact: true) { value in
-                value.map { "\(min(maximum, max(1, $0))) FPS" } ?? "原始"
+            Text("输出帧率").foregroundStyle(theme.muted)
+            ThemedSelectMenu("输出帧率", options: [.original] + rates.options.map(Rate.fixed),
+                             selection: selection, compact: true) { value in
+                switch value {
+                case .original: "原始"
+                case let .fixed(fps): "\(fps) FPS"
+                case let .legacy(fps): "旧 \(fps) FPS"
+                }
             }
         }.fixedSize()
+        .help("保持时长，按时间均匀取帧。当前槽位上限 \(rates.maximum) FPS。")
+    }
+
+    private var speed: some View {
+        let speeds = Set([0.5, 1, 1.5, 2, 3, 4, edit.asset.recipe.playbackSpeed]).sorted()
+        return HStack(spacing: 5) {
+            Text("倍速补偿").foregroundStyle(theme.muted)
+            ThemedSelectMenu("倍速补偿", options: speeds,
+                             selection: Binding(get: { edit.asset.recipe.playbackSpeed }, set: { value in
+                var updated = edit.recipe.wrappedValue
+                updated.fpsOverride = nil
+                updated.playbackSpeed = value
+                edit.recipe.wrappedValue = updated
+            }), compact: true) { "\($0.formatted(.number.precision(.fractionLength(0...2))))×" }
+        }.fixedSize()
+        .help("键盘播放偏慢时可提高倍速，超过刷新能力时自动抽帧。")
     }
 }

@@ -486,6 +486,7 @@ extension StudioModel {
             simulated.interruptedOledSlots = snapshot.interruptedOledSlots
             simulated.oledReceipts = snapshot.oledSlots.compactMapValues(\.receipt)
             simulated.oledFrameCounts = snapshot.oledSlots.mapValues { $0.frames.count }
+            simulated.oledSlotTimings = snapshot.oledSlots.mapValues { OledSlotUploadTiming(delays: $0.frames.map(\.delayMs)) }
             mirror = simulated
         } else if let storageKey, storageKey.confidence != .readOnlyUnidentified {
             let saved = try? await store.load(key: storageKey)

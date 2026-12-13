@@ -4,7 +4,7 @@ extension OledAssetRepository {
     public static let dotMatrixBuiltIns: [OledAssetSummary] = animations.map { clip in
         .init(id: clip.id, name: clip.name, frameCount: clip.frames.count,
               durationMs: clip.frames.reduce(0) { $0 + $1.delayMs }, contentRevision: 1,
-              width: 7, height: 7, assetKind: .pixelMatrix)
+              width: 7, height: 7, assetKind: .pixelMatrix, frameDelays: clip.frames.map(\.delayMs))
     }
 
     static let dotMatrixFrames = Dictionary(uniqueKeysWithValues: animations.map { ($0.id, $0.frames) })

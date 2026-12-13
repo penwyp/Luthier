@@ -12,11 +12,10 @@ Luthier 是一款原生 macOS 键盘工作台。你可以在键盘布局上编�
 
 需要 macOS 14 或更高版本，以及支持本仓库 Swift 6 语法与 macOS SDK 的 Xcode 工具链。部署目标与包依赖见 [Package.swift](Package.swift)。
 
-在仓库根目录启动演示模式。
+在仓库根目录执行 `make` 即可编译 Debug 版 LuthierApp 和 kbctl。用 `make help` 查看全部快捷命令，或直接启动演示模式。
 
 ```bash
-export CLANG_MODULE_CACHE_PATH="$PWD/.build/cache"
-swift run --disable-sandbox LuthierApp --demo
+make demo
 ```
 
 1. 点左上角的键盘名称，在「演示键盘库」搜索 `98%`，勾选「点阵屏」，选择 V98Pro V4。
@@ -63,17 +62,11 @@ swift run --disable-sandbox LuthierApp --demo
 
 ## 命令行与验证
 
-[kbctl](Sources/kbctl/CLI.swift) 共提供五个子命令。以下三条验收命令可在没有目标键盘的环境中执行。
+[kbctl](Sources/kbctl/CLI.swift) 共提供五个子命令。`make check` 会运行测试、校验模板并执行驱动策略自检，无需连接目标键盘。
 
 ```bash
-export CLANG_MODULE_CACHE_PATH="$PWD/.build/cache"
-swift test --disable-sandbox \
-  --cache-path "$PWD/.build/spm-cache" \
-  --config-path "$PWD/.build/spm-config" \
-  --security-path "$PWD/.build/spm-security" \
-  -Xswiftc -warnings-as-errors
-swift run --disable-sandbox kbctl templates
-swift run --disable-sandbox kbctl verify-policy --all
+make check
+make test FILTER=EngineTests  # 只运行匹配的测试
 ```
 
 | 用法 | 行为 |
@@ -95,7 +88,7 @@ swift run --disable-sandbox kbctl probe --json --emit-match-json
 ## 打包与本机数据
 
 ```bash
-./scripts/bundle.sh
+make bundle
 open dist/Luthier.app
 # 以演示模式打开新进程
 open dist/Luthier.app --args --demo

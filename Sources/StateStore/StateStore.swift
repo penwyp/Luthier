@@ -102,6 +102,8 @@ public struct DeviceMirror: Codable, Sendable, Equatable {
     public var interruptedOledSlots: Set<String>?
     public var oledReceipts: [String: OledUploadReceipt] = [:]
     public var oledFrameCounts: [String: Int] = [:]
+    public var oledSlotTimings: [String: OledSlotUploadTiming] = [:]
+    public var oledSlotCalibrations: [String: DisplaySlotCalibration] = [:]
     public var verification: [String: [String: FirmwareVerification]] = [:]
     public var profiles: [UInt8: ProfileMirror] = [:]
     public var lastConfirmedProfile: UInt8?
@@ -136,6 +138,7 @@ public struct DeviceMirror: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case serial, dirtyRAM, lighting, mappings, settings, interruptedOledSlots, oledFrameCounts, oledReceipts
+        case oledSlotTimings, oledSlotCalibrations
         case verification, profiles, lastConfirmedProfile, dynamicSettings, macros, socdPairs
     }
 
@@ -152,6 +155,8 @@ public struct DeviceMirror: Codable, Sendable, Equatable {
         interruptedOledSlots = try values.decodeIfPresent(Set<String>.self, forKey: .interruptedOledSlots)
         oledReceipts = try values.decodeIfPresent([String: OledUploadReceipt].self, forKey: .oledReceipts) ?? [:]
         oledFrameCounts = try values.decodeIfPresent([String: Int].self, forKey: .oledFrameCounts) ?? [:]
+        oledSlotTimings = try values.decodeIfPresent([String: OledSlotUploadTiming].self, forKey: .oledSlotTimings) ?? [:]
+        oledSlotCalibrations = try values.decodeIfPresent([String: DisplaySlotCalibration].self, forKey: .oledSlotCalibrations) ?? [:]
         verification = try values.decodeIfPresent([String: [String: FirmwareVerification]].self, forKey: .verification) ?? [:]
         profiles = try values.decodeIfPresent([UInt8: ProfileMirror].self, forKey: .profiles) ?? [:]
         lastConfirmedProfile = try values.decodeIfPresent(UInt8.self, forKey: .lastConfirmedProfile)

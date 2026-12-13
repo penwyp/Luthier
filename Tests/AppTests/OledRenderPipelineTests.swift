@@ -7,6 +7,18 @@ import UniformTypeIdentifiers
 @testable import LuthierApp
 
 struct OledRenderPipelineTests {
+    @Test func timelineRatesClampShortClipsAndIncludeTheDisplayedRate() {
+        var spec = DisplaySpec(width: 1, height: 1, maxFrames: 180, minFrameMs: 40)
+        let short = OledTimelineRates(spec: spec, seconds: .leastNonzeroMagnitude, current: 100)
+        #expect(short.maximum == 100 && short.selected == 100 && short.options.last == 100)
+        let extended = OledTimelineRates(spec: spec, seconds: 4.8, current: 60)
+        #expect(extended.maximum == 37 && extended.selected == 37 && extended.options.last == 37)
+        let custom = OledTimelineRates(spec: spec, seconds: 4.8, current: 17)
+        #expect(custom.selected == 17 && custom.options.contains(17))
+        spec.maxFrames = .max
+        #expect(OledTimelineRates(spec: spec, seconds: 0, current: nil).maximum == 100)
+    }
+
     @Test func draggingDownRevealsTheTopOfAnOverflowingImageAndMovesALetterboxDown() throws {
         let spec = DisplaySpec(width: 2, height: 2, maxFrames: 1, minFrameMs: 40)
         let source = OledAssetSummary(id: "test", name: "Top", frameCount: 1, durationMs: 100,
@@ -79,6 +91,75 @@ struct OledRenderPipelineTests {
         #expect(try #require(rendered.image.dataProvider?.data) as Data == Data(animation.frames[0].rgba))
         #expect(studio.isOledSynced(slot) && studio.selectedOledAsset?.recipe == latest)
         #expect(try await library.frame(assetID: id, index: 0) == frame)
+    }
+
+    @MainActor @Test func previewExportAndSlotUseTheSameResampledTimeline() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "OledTimeline.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let library = OledAssetRepository(directory: root)
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults, library: library)
+        let template = try #require(try TemplateRegistry(overrideDirectory: root).load().templates.first {
+            $0.id == "asus.rog.azoth-extreme-se.ansi"
+        })
+        let device = try SimulatedDevice(template: template, uploadStepDelay: .zero)
+        let choice = StudioModel.DeviceChoice(id: UUID(), device: device)
+        studio.demo = true
+        studio.choices = [choice]
+        studio.selection = choice.id
+        let spec = try #require(template.oled)
+        let slot = try #require(spec.slots.last?.id)
+        let frames = (0..<10).map { OledFrame(rgba: [UInt8($0 * 25), 0, 0, 255], delayMs: 40) }
+        let asset = try await library.save(.init(name: "补偿", frames: frames, recipe: .init(targetFPS: 30, playbackSpeed: 1.5),
+                                                 width: 1, height: 1))
+        studio.assets = [asset]
+        studio.assignAsset(asset.id, to: slot)
+        studio.syncOledSlots([(slot, asset)])
+        await studio.uploadTask?.value
+        studio.statusTask?.cancel()
+        let uploaded = try #require(await device.snapshot().oledSlots[slot])
+        let steps = asset.timeline(for: spec)
+        #expect(steps.map(\.sourceIndex) == [0, 1, 2, 3, 5, 6, 7, 8])
+        #expect(uploaded.frames.map(\.delayMs) == steps.map(\.delayMs))
+        #expect(uploaded.frames.reduce(0) { $0 + $1.delayMs } == 267)
+        for (step, frame) in zip(steps, uploaded.frames) {
+            let preview = try await studio.renderer.frame(asset, index: step.sourceIndex, spec: spec)
+            #expect(try #require(preview.image.dataProvider?.data) as Data == Data(frame.rgba))
+        }
+        let url = root.appendingPathComponent("clip.gif")
+        try await library.exportMedia(asset, spec: spec, to: url)
+        let decoded = try await OledMediaDecoder().decode(url, targetSpec: spec)
+        #expect(decoded.frames.count == steps.count)
+        #expect(decoded.frames.reduce(0) { $0 + $1.delayMs } == 270) // GIF rounds to 10 ms.
+        #expect(try await library.frames(assetID: asset.id) == frames)
+        #expect(studio.uploadedTiming(slot)?.frameCount == 8)
+        #expect(studio.uploadedCycleMs(slot) == 267)
+        let calibration = try #require(DisplaySlotCalibration(referenceFrames: 100, referenceDelayMs: 40, measuredDurationMs: 16000))
+        try await studio.setSlotCalibration(calibration, for: slot)
+        #expect(studio.uploadedCycleMs(slot) == 1280)
+        let corrected = asset.recipe.compensated(for: spec, calibration: calibration)
+        #expect(corrected.playbackSpeed == 4 && corrected.targetFPS == 25 && corrected.fpsOverride == nil)
+        #expect(corrected.compensated(for: spec, calibration: calibration) == corrected)
+        studio.assets[0].recipe = corrected
+        studio.previewOledAsset(asset.id)
+        #expect(studio.calibratedSlot(for: asset) == slot)
+        #expect(studio.uploadedCycleMs(slot) == 1280)
+        let other = try #require(spec.slots.first?.id)
+        studio.assignAsset(asset.id, to: other)
+        #expect(studio.calibratedSlot(for: asset) == nil)
+        studio.previewOledSlot(slot)
+        #expect(studio.calibratedSlot(for: asset) == slot)
+        let restored = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults, library: library)
+        restored.demo = true
+        restored.choices = [choice]
+        restored.selection = choice.id
+        #expect(restored.slotCalibrations == [slot: calibration])
+        try await restored.setSlotCalibration(nil, for: slot)
+        #expect(restored.slotCalibrations.isEmpty)
     }
 
     private func spec() throws -> OledSpec {
@@ -162,6 +243,10 @@ struct OledRenderPipelineTests {
         asset.recipeRevision += 1
         let same = try await cache.frame(asset, index: 0, spec: spec)
         #expect(first.image === same.image)
+        asset.recipe.targetFPS = 15
+        asset.recipe.playbackSpeed = 4
+        let accelerated = try await cache.frame(asset, index: 0, spec: spec)
+        #expect(first.image === accelerated.image)
         asset.recipe.trimStart = 2
         _ = try await cache.frame(asset, index: 2, spec: spec)
         #expect(await cache.renderCount == 7)

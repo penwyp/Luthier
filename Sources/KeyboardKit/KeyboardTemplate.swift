@@ -316,6 +316,85 @@ public struct OledSlotDescriptor: Codable, Sendable, Equatable {
 
 public typealias DisplaySlotDescriptor = OledSlotDescriptor
 
+public enum DisplayTimingModel: String, Codable, Sendable, CaseIterable {
+    case perFrameFloor, additiveOverhead, clockScale
+}
+
+public struct DisplaySlotCalibration: Codable, Sendable, Equatable {
+    public static let currentSchemaVersion = 1
+    public let schemaVersion: Int
+    public let referenceFrames: Int
+    public let referenceDelayMs: Int
+    public let measuredDurationMs: Int
+    public let timingModel: DisplayTimingModel
+
+    public init?(referenceFrames: Int, referenceDelayMs: Int, measuredDurationMs: Int,
+                 timingModel: DisplayTimingModel = .perFrameFloor) {
+        guard (1...600).contains(referenceFrames), (10...65_535).contains(referenceDelayMs),
+              (100...600_000).contains(measuredDurationMs) else { return nil }
+        self.schemaVersion = Self.currentSchemaVersion
+        self.referenceFrames = referenceFrames
+        self.referenceDelayMs = referenceDelayMs
+        self.measuredDurationMs = measuredDurationMs
+        self.timingModel = timingModel
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        guard try values.decode(Int.self, forKey: .schemaVersion) == Self.currentSchemaVersion,
+              let calibration = try Self(
+                referenceFrames: values.decode(Int.self, forKey: .referenceFrames),
+                referenceDelayMs: values.decode(Int.self, forKey: .referenceDelayMs),
+                measuredDurationMs: values.decode(Int.self, forKey: .measuredDurationMs),
+                timingModel: values.decode(DisplayTimingModel.self, forKey: .timingModel)
+              ) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid slot calibration"))
+        }
+        self = calibration
+    }
+
+    public var observedFramePeriodMs: Int { max(1, (measuredDurationMs + referenceFrames / 2) / referenceFrames) }
+    public var effectiveMaxFPS: Double { 1000 / Double(observedFramePeriodMs) }
+    public var perFrameOverheadMs: Int { max(0, observedFramePeriodMs - referenceDelayMs) }
+    public var clockScale: Double { Double(measuredDurationMs) / Double(referenceFrames * referenceDelayMs) }
+
+    // Apply clock scaling once to the full duration, including for mixed frame delays.
+    private func periodBeforeScaling(_ delay: Int) -> Double {
+        let d = Double(max(0, delay))
+        switch timingModel {
+        case .perFrameFloor: return max(d, Double(observedFramePeriodMs))
+        case .additiveOverhead: return d + Double(perFrameOverheadMs)
+        case .clockScale: return d
+        }
+    }
+
+    private func roundedDuration(_ total: Double) -> Int {
+        let ms = timingModel == .clockScale ? total * clockScale : total
+        return Int(exactly: ms.rounded()) ?? Int.max
+    }
+
+    public func estimatedPlaybackMs(delays: [Int]) -> Int {
+        roundedDuration(delays.reduce(0.0) { $0 + periodBeforeScaling($1) })
+    }
+
+    public func estimatedPlaybackMs(frameCount: Int, wireDelayMs: Int) -> Int {
+        roundedDuration(Double(max(0, frameCount)) * periodBeforeScaling(wireDelayMs))
+    }
+
+    public func recommendedCompensation(officialMinFrameMs: Int, wireMinFrameMs: Int)
+        -> (targetFPS: Int?, playbackSpeed: Double) {
+        let w = max(1, officialMinFrameMs)
+        let minimum = max(1, wireMinFrameMs)
+        // Size the output against the official frame period, never an already retimed recipe.
+        let speed = timingModel == .clockScale ? clockScale : periodBeforeScaling(w) / Double(w)
+        var fps = max(1, Int((1000 / Double(w)).rounded()))
+        if timingModel == .clockScale, speed > 1, Double(w) / speed >= Double(minimum) {
+            fps = max(1, min(1000 / minimum, Int((1000 * speed / Double(w)).rounded())))
+        }
+        return (fps, min(8, max(0.25, speed)))
+    }
+}
+
 public struct OledPresetDescriptor: Codable, Sendable, Equatable {
     public var id: Int
     public var title: String
@@ -364,6 +443,11 @@ public struct DisplaySpec: Codable, Sendable, Equatable {
     public var pixelFormat: DisplayPixelFormat
     public var spectrum: DisplaySpectrumSpec?
     public var supportsNativePresets: Bool?
+
+    /// The recommended device rate is independent of the protocol's timing resolution.
+    public var officialMaxFPS: Int { max(1, 1000 / max(1, minFrameMs)) }
+    public var wireMinFrameMs: Int { kind == .dotMatrix ? minFrameMs : min(minFrameMs, OledEncoder.wireMinDelayMs) }
+    public var wireMaxFPS: Int { max(1, 1000 / max(1, wireMinFrameMs)) }
 
     public init(width: Int, height: Int, maxFrames: Int, minFrameMs: Int, nativePresets: Int = 0,
                 nativePresetInfo: [OledPresetDescriptor]? = nil, slots: [DisplaySlotDescriptor] = [],

@@ -3,12 +3,6 @@ import OledStudio
 import SwiftUI
 import UniformTypeIdentifiers
 
-private extension RenderedFrame {
-    func playbackDelay(for asset: OledAssetSummary, spec: OledSpec) -> Duration {
-        .milliseconds(asset.recipe.playbackDelayMs(delayMs, minimum: spec.minFrameMs))
-    }
-}
-
 @MainActor @Observable
 final class OledPreviewPlayer {
     var matrixFrame: OledFrame?
@@ -44,6 +38,11 @@ final class OledPreviewPlayer {
             index = range.lowerBound
         }
         index = min(range.upperBound, max(range.lowerBound, index))
+        let steps = asset.timeline(for: spec)
+        guard !steps.isEmpty else { isLoading = false; return }
+        // A playhead is a source index. Multiple output steps can share the same source.
+        var position = steps.firstIndex { $0.sourceIndex >= index } ?? steps.count - 1
+        if playing && adjustment == nil { index = steps[position].sourceIndex }
         isLoading = image == nil
 
         // Edits and the playback clock wake the same renderer. Keeping only one
@@ -64,8 +63,10 @@ final class OledPreviewPlayer {
             for await _ in events {
                 guard !Task.isCancelled, token == generation else { return }
                 prefetch?.cancel()
+                let previousDeadline = deadline
                 if let due = deadline, due <= .now {
-                    index = index == range.upperBound ? range.lowerBound : index + 1
+                    position = (position + 1) % steps.count
+                    index = steps[position].sourceIndex
                     deadline = nil
                 }
                 if let latest = adjustment ?? currentRecipe?() { asset.recipe = latest }
@@ -75,9 +76,10 @@ final class OledPreviewPlayer {
                 image = result.image
                 isLoading = false
                 guard adjustment == nil else { return }
-                if playing && range.count > 1 {
+                if playing && steps.count > 1 {
                     if deadline == nil {
-                        let due = ContinuousClock.now.advanced(by: result.playbackDelay(for: asset, spec: spec))
+                        let delay = Duration.milliseconds(steps[position].delayMs)
+                        let due = max(.now, (previousDeadline ?? .now).advanced(by: delay))
                         deadline = due
                         tick = Task {
                             do { try await Task.sleep(until: due, clock: .continuous) } catch { return }
@@ -87,9 +89,10 @@ final class OledPreviewPlayer {
                 } else if currentRecipe == nil {
                     return
                 }
-                if range.count > 1 {
+                if steps.count > 1 {
+                    let wait = min(35, steps[position].delayMs / 3)
                     prefetch = Task(priority: .utility) { [asset] in
-                        do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
+                        do { try await Task.sleep(for: .milliseconds(wait)) } catch { return }
                         await renderer.prefetch(asset, after: current, spec: spec)
                     }
                 }
@@ -130,6 +133,8 @@ struct OledPreviewBinding: ViewModifier {
         let revision: UInt64?
         let range: ClosedRange<Int>?
         let fps: Int?
+        let targetFPS: Int?
+        let speed: Double?
         let spec: OledSpec
         let adjustment: OledRecipe?
         let playing: Bool
@@ -142,7 +147,8 @@ struct OledPreviewBinding: ViewModifier {
         let asset = studio.selectedOledAsset
         let key = PreviewKey(assetID: asset?.id, revision: asset?.contentRevision,
                              range: asset.flatMap { $0.recipe.frameRange(count: $0.frameCount) },
-                             fps: asset?.recipe.fpsOverride, spec: spec, adjustment: player.adjustment,
+                             fps: asset?.recipe.fpsOverride, targetFPS: asset?.recipe.targetFPS,
+                             speed: asset?.recipe.playbackSpeed, spec: spec, adjustment: player.adjustment,
                              playing: player.playing, seek: player.seekID, active: studio.shouldAnimateUI)
         content.task(id: key) {
             guard key.active else { return }
@@ -259,8 +265,6 @@ struct OledInspector: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let studio: StudioModel
     let spec: OledSpec
-    @State private var trigger = DualSlotInteractionEngine.Trigger.screen
-    @State private var duration = 3
     @State private var draggingBrightness = false
     @State private var hardwareBrightness: Double = 100
 
@@ -310,17 +314,16 @@ struct OledInspector: View {
             }
         }
         OledAssetGrid(studio: studio, spec: spec)
-        if supportsSlots && spec.slots.count >= 2 && hasEvents {
+        if supportsSlots, hasEvents, let roles = spec.dualSlotRoles(swapped: studio.dualSlotSwapped) {
             ThemedCollapsibleSection("双槽互动", icon: "arrow.triangle.2.circlepath",
                                      status: studio.isInteractionActive ? "运行中" : "未开启",
                                      active: studio.isInteractionActive) {
-                interaction
+                OledInteractionControls(studio: studio, spec: spec, idle: roles.idle, active: roles.active)
             }
-            .onChange(of: studio.oledMode, initial: true) {
-                if case let .dualSlot(_, _, interval, _, source) = studio.oledMode {
-                    trigger = source
-                    duration = Int(interval.components.seconds)
-                }
+        }
+        if supportsSlots, spec.kind != .dotMatrix, !spec.slots.isEmpty {
+            ThemedCollapsibleSection("槽位速度校准", icon: "speedometer") {
+                OledCalibrationRows(studio: studio, spec: spec).id(studio.selection)
             }
         }
         if studio.capability((any OledOverlays).self) != nil {
@@ -351,45 +354,6 @@ struct OledInspector: View {
         .disabled(studio.isUploading)
     }
 
-    private var interaction: some View {
-        let mode = spec.dualSlotMode(duration: duration, trigger: trigger, synced: studio.isOledSynced)
-        let triggers: [DualSlotInteractionEngine.Trigger] = studio.template?.layout.resolvedKnobs.isEmpty != false
-            ? [.screen, .enter] : [.screen, .enter, .knob]
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text("启用互动")
-                Spacer()
-                Toggle("双槽互动", isOn: Binding(get: { studio.isInteractionActive }, set: { enabled in
-                    studio.setInteraction(enabled ? mode : nil)
-                }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                .disabled(studio.isUploading || (!studio.isInteractionActive && mode == nil))
-            }
-            if studio.isInteractionActive {
-                Text("关闭互动后可修改触发方式与持续时间").font(.caption).foregroundStyle(theme.muted)
-            } else if mode == nil {
-                Text("请先为槽位 A 和 B 分配并同步素材").font(.caption).foregroundStyle(theme.accentText)
-            }
-            Text("触发方式").foregroundStyle(theme.muted)
-            SegmentedControlRow(options: triggers, selection: $trigger) {
-                switch $0 {
-                case .screen: "双击小屏"
-                case .enter: "Enter"
-                case .knob: "按下旋钮"
-                case .any: "全部"
-                }
-            }
-            .disabled(studio.isInteractionActive)
-            HStack {
-                Text("持续时间").foregroundStyle(theme.muted)
-                Spacer()
-                ThemedStepper("持续时间", value: $duration, in: 1...15) { "\($0) 秒" }
-                    .disabled(studio.isInteractionActive)
-            }
-        }
-        .font(.system(size: 12))
-    }
-
     private var hardwareControls: some View {
         InspectorFormGrid {
             FormRow("屏幕开关") {
@@ -417,7 +381,157 @@ struct OledInspector: View {
     }
 }
 
+struct OledCalibrationRows: View {
+    @Environment(\.studioTheme) private var theme
+    let studio: StudioModel
+    let spec: OledSpec
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(spec.slots, id: \.id) { slot in
+                if slot.id != spec.slots.first?.id { theme.line.frame(height: 1) }
+                OledSlotCalibrationView(studio: studio, slot: slot)
+            }
+            if studio.isInteractionActive {
+                Text("关闭互动后可修改校准").font(.caption).foregroundStyle(theme.muted)
+            }
+        }
+    }
+}
+
+struct OledInteractionControls: View {
+    @Environment(\.studioTheme) private var theme
+    let studio: StudioModel
+    let spec: OledSpec
+    let idle: String
+    let active: String
+
+    var body: some View {
+        @Bindable var studio = studio
+        let triggers: [DualSlotInteractionEngine.Trigger] = studio.template?.layout.resolvedKnobs.isEmpty != false
+            ? [.typing, .enter, .screen] : [.typing, .enter, .screen, .knob]
+        let trigger = studio.isInteractionActive || triggers.contains(studio.dualSlotTrigger) ? studio.dualSlotTrigger : .typing
+        let cycleMs = studio.uploadedCycleMs(active)
+        let options = DualSlotOptions(playbackMode: studio.dualSlotPlaybackMode, cycleDuration: cycleMs.map { .milliseconds($0) },
+                                      finishCycleBeforeReturn: studio.dualSlotFinishCycle,
+                                      oneShotRetrigger: studio.dualSlotOneShotRetrigger)
+        let mode = spec.dualSlotMode(durationSeconds: studio.dualSlotDurationSeconds, trigger: trigger,
+                                     swapped: studio.dualSlotSwapped, options: options, synced: studio.isOledSynced)
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("启用互动")
+                Spacer()
+                Toggle("双槽互动", isOn: Binding(get: { studio.isInteractionActive }, set: { enabled in
+                    studio.setInteraction(enabled ? mode : nil)
+                }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                .disabled(studio.busy || studio.isUploading || (!studio.isInteractionActive && mode == nil))
+            }
+            if studio.isInteractionActive {
+                Text("关闭互动后可修改设置").font(.caption).foregroundStyle(theme.muted)
+            } else if mode == nil {
+                Text("请先为两个槽位分配并同步素材").font(.caption).foregroundStyle(theme.accentText)
+            }
+            Group {
+                HStack {
+                    Text("待机 \(idle) → 触发 \(active)").lineLimit(1)
+                    Spacer()
+                    StudioChip(title: "互换", icon: "arrow.left.arrow.right", compact: true) {
+                        studio.dualSlotSwapped.toggle()
+                    }
+                    .accessibilityLabel("互换待机与触发槽")
+                }
+                SegmentedControlRow(options: DualSlotPlaybackMode.allCases, selection: $studio.dualSlotPlaybackMode) {
+                    $0 == .continuous ? "持续互动" : "单次播放"
+                }.accessibilityLabel("互动模式")
+                HStack {
+                    Text("触发方式").foregroundStyle(theme.muted)
+                    Spacer()
+                    ThemedSelectMenu("触发方式", options: triggers, selection: Binding(
+                        get: { trigger }, set: { studio.dualSlotTrigger = $0 }
+                    ), compact: true) {
+                        switch $0 {
+                        case .typing: "任意按键"
+                        case .enter: "Enter"
+                        case .screen: "双击小屏"
+                        case .knob: "按下旋钮"
+                        case .any: "全部"
+                        }
+                    }
+                }
+                playbackSettings(cycleMs: cycleMs)
+            }
+            .disabled(studio.isInteractionActive || studio.busy)
+            Text("固件无播完回执，轮次时长按活跃槽位快照与校准推算。")
+                .font(.caption).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: 12))
+    }
+
+    @ViewBuilder private func playbackSettings(cycleMs: Int?) -> some View {
+        @Bindable var studio = studio
+        let continuous = studio.dualSlotPlaybackMode == .continuous
+        let seconds = cycleMs.map { Double($0) / 1000 }
+        if !continuous {
+            HStack {
+                Text("再次触发").foregroundStyle(theme.muted)
+                Spacer()
+                ThemedSelectMenu("再次触发", options: OneShotRetriggerPolicy.allCases,
+                                 selection: $studio.dualSlotOneShotRetrigger, compact: true) {
+                    $0 == .ignore ? "忽略" : "排队多播 1 轮"
+                }
+            }
+        }
+        if !continuous, let seconds {
+            HStack {
+                Text("预计单轮时长").foregroundStyle(theme.muted)
+                Spacer()
+                Text("\(seconds.formatted(.number.precision(.fractionLength(1...3)))) 秒")
+                    .monospacedDigit().foregroundStyle(theme.accentText)
+            }
+        } else {
+            HStack(spacing: 6) {
+                Text(continuous ? "保持时长" : "单次时长").foregroundStyle(theme.muted)
+                Spacer()
+                TextField("持续时间", value: $studio.dualSlotDurationSeconds,
+                          format: .number.precision(.fractionLength(1...3)))
+                    .textFieldStyle(ThemedTextFieldStyle()).multilineTextAlignment(.trailing)
+                    .monospacedDigit().frame(width: 72)
+                Text("秒")
+                Stepper("持续时间", value: $studio.dualSlotDurationSeconds, in: OledSpec.dualSlotDurationRange, step: 0.5)
+                    .labelsHidden().controlSize(.small)
+            }
+        }
+        if continuous {
+            if let seconds, OledSpec.dualSlotDurationRange.contains(seconds) {
+                let label = seconds.formatted(.number.precision(.fractionLength(1...3)))
+                StudioChip(title: "匹配触发槽时长 · \(label) 秒", icon: "timer", compact: true) {
+                    studio.dualSlotDurationSeconds = seconds
+                }
+            }
+            Toggle("播完本轮再返回待机", isOn: $studio.dualSlotFinishCycle)
+                .toggleStyle(.switch).controlSize(.small).disabled(seconds == nil)
+        }
+    }
+}
+
 extension OledSpec {
+    static let dualSlotDurationRange = 0.5...30.0
+
+    fileprivate func dualSlotRoles(swapped: Bool) -> (idle: String, active: String)? {
+        guard slots.count >= 2 else { return nil }
+        return swapped ? (slots[1].id, slots[0].id) : (slots[0].id, slots[1].id)
+    }
+
+    func dualSlotMode(durationSeconds: Double, trigger: DualSlotInteractionEngine.Trigger, swapped: Bool = false,
+                      options: DualSlotOptions = .init(),
+                      synced: (String) -> Bool) -> DualSlotInteractionEngine.Mode? {
+        guard Self.dualSlotDurationRange.contains(durationSeconds), let roles = dualSlotRoles(swapped: swapped),
+              synced(roles.idle), synced(roles.active) else { return nil }
+        return .dualSlot(active: roles.active, idle: roles.idle,
+                         duration: .milliseconds(Int((durationSeconds * 1000).rounded())), trigger: trigger, options: options)
+    }
+
     func dualSlotMode(duration: Int, trigger: DualSlotInteractionEngine.Trigger,
                       synced: (String) -> Bool) -> DualSlotInteractionEngine.Mode? {
         guard slots.count >= 2, (1...15).contains(duration), synced(slots[0].id), synced(slots[1].id) else { return nil }
@@ -567,9 +681,9 @@ private struct OledSlotCard: View {
 
     private var title: String {
         let label = "槽位 \(slot)"
-        guard spec.slots.count >= 2 else { return label }
-        if slot == spec.slots[0].id { return label + " · 待机" }
-        if slot == spec.slots[1].id { return label + " · 互动" }
+        guard let roles = spec.dualSlotRoles(swapped: studio.dualSlotSwapped) else { return label }
+        if slot == roles.idle { return label + " · 待机" }
+        if slot == roles.active { return label + " · 触发" }
         return label
     }
 
@@ -622,7 +736,7 @@ private struct OledSlotCard: View {
             .contentShape(Rectangle())
             .onDrop(of: [.fileURL], isTargeted: nil) { providers in
                 guard !studio.isUploading else { return false }
-                return receiveMediaDrop(Array(providers.prefix(1)), studio: studio, crop: .cover, slot: slot)
+                return receiveMediaDrop(providers, studio: studio, crop: .cover, slot: slot)
             }
         }
     }
@@ -676,6 +790,7 @@ private struct OledAssetGrid: View {
     @State private var title = ""
 
     var body: some View {
+        @Bindable var studio = studio
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 StudioSectionTitle(title: "素材库", icon: "photo.on.rectangle")
@@ -686,7 +801,10 @@ private struct OledAssetGrid: View {
                     }
                     .help("导入时的缩放方式")
                 }
-                StudioChip(title: "导入", icon: "plus") { packagesOnly = false; importing = true }
+                StudioChip(title: studio.importMediaTask == nil ? "导入" : "导入中…", icon: "plus") {
+                    packagesOnly = false
+                    importing = true
+                }.disabled(studio.importMediaTask != nil)
                 Menu {
                     Button("导出全部素材包…", systemImage: "square.and.arrow.up") { studio.exportOledPackage() }
                         .disabled(studio.assets.isEmpty)
@@ -702,7 +820,7 @@ private struct OledAssetGrid: View {
                 Button { packagesOnly = false; importing = true } label: {
                     VStack(spacing: 8) {
                         Image(systemName: "photo.badge.plus").font(.title2).foregroundStyle(theme.accent)
-                        Text("支持 PNG / JPG / WebP / GIF / MP4 / MOV 或 .luthier-oled 素材包")
+                        Text("支持图片、GIF、APNG、MP4、MOV、M4V、WebM 或 .luthier-oled 素材包")
                             .font(.caption).foregroundStyle(theme.muted).multilineTextAlignment(.center)
                             .padding(.horizontal, 12)
                     }
@@ -741,7 +859,13 @@ private struct OledAssetGrid: View {
             Button("保存") { studio.renameAsset(id, to: title) }
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: packagesOnly ? [.oledPackage] : [.image, .movie, .oledPackage],
+        .sheet(item: $studio.videoImport) { batch in
+            OledVideoImportSheet(batch: batch) { studio.importVideos(batch, choice: $0, calibration: $1) }
+        }
+        .onChange(of: studio.selection, initial: true) {
+            if studio.videoImport?.device != studio.selection { studio.videoImport = nil }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: packagesOnly ? [.oledPackage] : UTType.oledMedia,
                       allowsMultipleSelection: true) { result in
             switch result {
             case let .success(urls): studio.importMedia(urls, crop: crop)
@@ -800,7 +924,9 @@ private struct OledAssetCard: View {
 
     var body: some View {
         let selected = studio.oledPreviewSlot == nil && studio.selectedOledAsset?.id == asset.id
-        let animating = asset.frameCount > 1 && (selected || hovered) && studio.shouldAnimateUI && !reduceMotion
+        let steps = asset.timeline(for: spec)
+        let durationMs = steps.reduce(0) { $0 + $1.delayMs }
+        let animating = steps.count > 1 && (selected || hovered) && studio.shouldAnimateUI && !reduceMotion
         VStack(spacing: 7) {
             Button {
                 studio.previewOledAsset(asset.id)
@@ -808,8 +934,8 @@ private struct OledAssetCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     OledAssetCover(studio: studio, asset: asset, spec: spec, animating: animating)
                         .overlay(alignment: .bottomLeading) {
-                            if asset.frameCount > 1 {
-                                Text("\(asset.frameCount) 帧")
+                            if steps.count > 1 {
+                                Text("\(steps.count) 帧")
                                     .font(.system(size: 10, weight: .medium).monospacedDigit()).foregroundStyle(.white)
                                     .padding(.horizontal, 6).padding(.vertical, 2)
                                     .background(.black.opacity(0.76), in: Capsule()).padding(4)
@@ -817,7 +943,7 @@ private struct OledAssetCard: View {
                         }
                     Text(asset.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                         .foregroundStyle(selected ? theme.accentText : theme.text).help(asset.name)
-                    Text(asset.frameCount > 1 ? String(format: "%.1fs", Double(asset.durationMs) / 1000) : "静态图片")
+                    Text(steps.count > 1 ? String(format: "%.1fs", Double(durationMs) / 1000) : "静态图片")
                         .font(.system(size: 11)).monospacedDigit().foregroundStyle(theme.muted)
                 }
                 .contentShape(Rectangle())
@@ -885,16 +1011,19 @@ private struct OledAssetCover: View {
             }
             .task(id: playback, priority: .utility) {
                 image = nil
-                guard playback != nil, let range = asset.recipe.frameRange(count: asset.frameCount) else { return }
-                var index = range.lowerBound
+                guard playback != nil else { return }
+                let steps = asset.timeline(for: spec)
+                guard steps.count > 1 else { return }
+                var deadline = ContinuousClock.now
                 do {
                     while !Task.isCancelled {
-                        let frame = try await studio.renderer.frame(asset, index: index, spec: spec)
-                        try Task.checkCancellation()
-                        image = frame.image
-                        if range.count == 1 { return }
-                        try await Task.sleep(for: frame.playbackDelay(for: asset, spec: spec))
-                        index = index == range.upperBound ? range.lowerBound : index + 1
+                        for step in steps {
+                            let frame = try await studio.renderer.frame(asset, index: step.sourceIndex, spec: spec)
+                            try Task.checkCancellation()
+                            image = frame.image
+                            deadline = max(.now, deadline.advanced(by: .milliseconds(step.delayMs)))
+                            try await Task.sleep(until: deadline, clock: .continuous)
+                        }
                     }
                 } catch {
                     if !Task.isCancelled { image = nil }

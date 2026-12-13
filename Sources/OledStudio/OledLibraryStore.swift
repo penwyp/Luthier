@@ -17,6 +17,7 @@ public struct OledAssetSummary: Identifiable, Equatable, Sendable {
     public var name: String
     public let frameCount: Int
     public let durationMs: Int
+    public let frameDelays: [Int]
     public let width: Int
     public let height: Int
     public let assetKind: DisplayAssetKind
@@ -30,17 +31,23 @@ public struct OledAssetSummary: Identifiable, Equatable, Sendable {
     public init(id: String, name: String, frameCount: Int, durationMs: Int, contentRevision: UInt64,
                 recipeRevision: UInt64 = 0, recipe: OledRecipe = .init(),
                 width: Int = OledEncoder.width, height: Int = OledEncoder.height,
-                assetKind: DisplayAssetKind = .rasterMedia) {
+                assetKind: DisplayAssetKind = .rasterMedia, frameDelays: [Int] = []) {
         self.id = id
         self.name = name
         self.frameCount = frameCount
         self.durationMs = durationMs
+        self.frameDelays = frameDelays.count == frameCount ? frameDelays
+            : Array(repeating: durationMs / max(1, frameCount), count: max(0, frameCount))
         self.width = width
         self.height = height
         self.assetKind = assetKind
         self.contentRevision = contentRevision
         self.recipeRevision = recipeRevision
         self.recipe = recipe
+    }
+
+    public func timeline(for spec: DisplaySpec) -> [OledTimelineStep] {
+        recipe.planTimeline(sourceDelays: frameDelays, spec: spec)
     }
 }
 
@@ -175,8 +182,7 @@ public actor OledAssetRepository {
         let root = try folder(id)
         let url = root.appendingPathComponent("manifest.json")
         if !fileManager.fileExists(atPath: url.path), let item = Self.allBuiltIns.first(where: { $0.id == id }) {
-            let delays = Self.dotMatrixFrames[id]?.map(\.delayMs) ?? Array(repeating: 85, count: item.frameCount)
-            let value = Manifest(id: id, name: item.name, revision: item.contentRevision, delays: delays,
+            let value = Manifest(id: id, name: item.name, revision: item.contentRevision, delays: item.frameDelays,
                                  width: item.width, height: item.height, assetKind: item.assetKind)
             manifests[id] = value
             return value
@@ -202,7 +208,7 @@ public actor OledAssetRepository {
             ? try JSONDecoder().decode(String.self, from: Data(contentsOf: nameURL)) : info.name
         return .init(id: id, name: name, frameCount: info.delays.count, durationMs: info.delays.reduce(0, +),
                      contentRevision: info.revision, recipeRevision: record.revision, recipe: record.recipe,
-                     width: info.width, height: info.height, assetKind: info.assetKind)
+                     width: info.width, height: info.height, assetKind: info.assetKind, frameDelays: info.delays)
     }
 
     @discardableResult
@@ -338,6 +344,14 @@ public actor OledAssetRepository {
         }
     }
 
+    package func animationForUpload(_ asset: OledAssetSummary, spec: DisplaySpec) throws -> OledAnimation {
+        let processed = try OledFrameProcessor.process(timeline: asset.timeline(for: spec), recipe: asset.recipe,
+                                                       width: spec.width, height: spec.height, format: spec.pixelFormat) { index in
+            try frame(assetID: asset.id, index: index, revision: asset.contentRevision, spec: spec, recipe: asset.recipe).rgba
+        }
+        return OledAnimation(frames: processed.frames, receipt: asset.receipt)
+    }
+
     private func writePoster(_ image: CGImage, at url: URL) throws {
         guard let writer = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
         else { throw OledMediaError.invalidImage }
@@ -377,7 +391,8 @@ public actor OledAssetRepository {
     public static let builtIns: [OledAssetSummary] = [
         ("badge", "Luthier Badge", 1), ("companion-idle", "Pixel Companion Idle", 1),
         ("companion-wave", "Pixel Companion Wave", 12), ("equalizer", "Neon Equalizer", 12)
-    ].map { .init(id: $0.0, name: $0.1, frameCount: $0.2, durationMs: $0.2 * 85, contentRevision: 1) }
+    ].map { .init(id: $0.0, name: $0.1, frameCount: $0.2, durationMs: $0.2 * 85, contentRevision: 1,
+                  frameDelays: Array(repeating: 85, count: $0.2)) }
 
     private static let allBuiltIns = builtIns + dotMatrixBuiltIns
 

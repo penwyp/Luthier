@@ -303,6 +303,42 @@ struct StudioModelTests {
         #expect(spec.dualSlotMode(duration: 1, trigger: .screen, synced: { _ in true }) == nil)
     }
 
+    @Test func dualSlotSupportsFractionalSecondsSwappedRolesAndSavedPreferences() throws {
+        let suite = "LuthierTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (studio, _) = try demoStudio(StudioModel(defaults: defaults))
+        let spec = try #require(studio.template?.oled)
+        let a = spec.slots[0].id, b = spec.slots[1].id
+        #expect(studio.dualSlotTrigger == .typing && studio.dualSlotDurationSeconds == 5 && !studio.dualSlotSwapped)
+        #expect(studio.dualSlotPlaybackMode == .continuous && studio.dualSlotFinishCycle && studio.dualSlotOneShotRetrigger == .ignore)
+        let options = DualSlotOptions(playbackMode: .oneShot, cycleDuration: .milliseconds(4800), oneShotRetrigger: .queueOne)
+        #expect(spec.dualSlotMode(durationSeconds: 5, trigger: .typing, swapped: true, options: options, synced: { _ in true }) ==
+            .dualSlot(active: a, idle: b, duration: .seconds(5), trigger: .typing, options: options))
+        #expect(spec.dualSlotMode(durationSeconds: 4.8, trigger: .typing, synced: { _ in true }) ==
+            .dualSlot(active: b, idle: a, duration: .milliseconds(4800), trigger: .typing))
+        #expect(spec.dualSlotMode(durationSeconds: 4.8016, trigger: .knob, swapped: true, synced: { _ in true }) ==
+            .dualSlot(active: a, idle: b, duration: .milliseconds(4802), trigger: .knob))
+        #expect(spec.dualSlotMode(durationSeconds: 4.8, trigger: .typing, swapped: true, synced: { $0 == a }) == nil)
+        for value in [0.5, 30] {
+            #expect(spec.dualSlotMode(durationSeconds: value, trigger: .typing, synced: { _ in true }) != nil)
+        }
+        for value in [0.49, 30.01, .nan, .infinity] {
+            #expect(spec.dualSlotMode(durationSeconds: value, trigger: .typing, synced: { _ in true }) == nil)
+        }
+        studio.dualSlotSwapped = true
+        studio.dualSlotDurationSeconds = 4.8
+        studio.dualSlotTrigger = .screen
+        studio.dualSlotPlaybackMode = .oneShot
+        studio.dualSlotFinishCycle = false
+        studio.dualSlotOneShotRetrigger = .queueOne
+        let restored = StudioModel(defaults: defaults)
+        #expect(restored.dualSlotPlaybackMode == .oneShot && !restored.dualSlotFinishCycle && restored.dualSlotOneShotRetrigger == .queueOne)
+        #expect(restored.dualSlotTrigger == .screen && restored.dualSlotDurationSeconds == 4.8 && restored.dualSlotSwapped)
+        restored.dualSlotDurationSeconds = 32
+        #expect(restored.dualSlotDurationSeconds == 30)
+    }
+
     @Test func oledSyncSelectionDefaultsToAllAndKeepsOneSlotSelected() {
         var selection = OledSyncSelection(["A", "B"])
         #expect(selection.selected == ["A", "B"])
@@ -360,6 +396,30 @@ struct StudioModelTests {
         #expect(poll.isCancelled && studio.statusTask?.isCancelled == false)
     }
 
+    @Test func legacyOledTimingRequiresAnUninterruptedMatchingReceipt() throws {
+        let suite = "LuthierTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (studio, _) = try demoStudio(StudioModel(defaults: defaults))
+        let slot = try #require(studio.template?.oled?.slots.last?.id)
+        let asset = OledAssetSummary(id: "56-B", name: "56-B", frameCount: 120, durationMs: 4800,
+                                     contentRevision: 1, recipe: .init(trimStart: 20), frameDelays: Array(repeating: 40, count: 120))
+        studio.assets = [asset]
+        studio.assignAsset(asset.id, to: slot)
+        studio.mirror = .init(serial: "LEGACY")
+        studio.mirror?.oledReceipts[slot] = asset.receipt
+        #expect(studio.uploadedTiming(slot) == OledSlotUploadTiming(frameCount: 100, totalDelayMs: 4000, averageDelayMs: 40))
+        #expect(studio.mirror?.oledSlotTimings.isEmpty == true)
+
+        studio.mirror?.interruptedOledSlots = [slot]
+        #expect(studio.uploadedTiming(slot) == nil)
+        studio.mirror?.interruptedOledSlots = []
+        #expect(studio.uploadedCycleMs(slot) == 4000)
+        studio.assets[0].recipe.playbackSpeed = 4
+        studio.assets[0].recipeRevision += 1
+        #expect(studio.uploadedTiming(slot) == nil)
+    }
+
     @Test func oledSyncKeepsFirstSlotWhenSecondIsCancelledAndRetried() async throws {
         let suite = "LuthierTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -367,7 +427,8 @@ struct StudioModelTests {
         let studio = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults)
         studio.demo = true
         let template = try studio.registry.demo().template
-        let simulator = try SimulatedDevice(template: template, uploadStepDelay: .milliseconds(50))
+        // Leave time for the main actor to observe partial progress during offscreen rendering.
+        let simulator = try SimulatedDevice(template: template, uploadStepDelay: .milliseconds(150))
         let id = UUID()
         studio.choices = [.init(id: id, device: simulator)]
         studio.selection = id
@@ -453,6 +514,7 @@ struct StudioModelTests {
             studio.previewOledSlot(a)
             studio.setInteraction(mode)
             try await wait { studio.isInteractionActive && !studio.busy }
+            #expect(studio.dualSlotTrigger == .enter && studio.dualSlotDurationSeconds == 2 && !studio.dualSlotSwapped)
             studio.unassignOledSlot(slot)
             try await wait { !studio.busy }
             #expect(studio.oledMode == nil)

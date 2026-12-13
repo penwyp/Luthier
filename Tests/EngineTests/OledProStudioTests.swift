@@ -7,8 +7,108 @@ import Testing
 import UniformTypeIdentifiers
 
 struct OledProStudioTests {
+    @Test func invalidCalibrationCannotBypassValidationThroughCodable() throws {
+        for (frames, delay, measured) in [(0, 40, 100), (-1, 40, 100), (601, 40, 100), (1, 9, 100),
+                                          (1, 65536, 100), (1, 40, 99), (1, 40, 600001)] {
+            #expect(DisplaySlotCalibration(referenceFrames: frames, referenceDelayMs: delay, measuredDurationMs: measured) == nil)
+        }
+        let valid = try #require(DisplaySlotCalibration(referenceFrames: 600, referenceDelayMs: 65535, measuredDurationMs: 600000))
+        let data = try JSONEncoder().encode(valid)
+        #expect(try JSONDecoder().decode(DisplaySlotCalibration.self, from: data) == valid)
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for (key, value) in [("schemaVersion", 2), ("referenceFrames", 0), ("measuredDurationMs", -1),
+                             ("referenceDelayMs", 65536), ("measuredDurationMs", "NaN" as Any)] {
+            object[key] = value
+            let corrupt = try JSONSerialization.data(withJSONObject: object)
+            #expect(throws: DecodingError.self) { try JSONDecoder().decode(DisplaySlotCalibration.self, from: corrupt) }
+            object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+    }
+
+    @Test(arguments: DisplayTimingModel.allCases)
+    func compensationUsesPhysicalModelOnce(_ model: DisplayTimingModel) throws {
+        let c = try #require(DisplaySlotCalibration(referenceFrames: 100, referenceDelayMs: 40,
+                                                   measuredDurationMs: 16000, timingModel: model))
+        #expect(c.observedFramePeriodMs == 160 && c.effectiveMaxFPS == 6.25)
+        #expect(c.perFrameOverheadMs == 120 && c.clockScale == 4)
+        #expect(c.estimatedPlaybackMs(frameCount: 100, wireDelayMs: 40) == 16000)
+        let mixed = c.estimatedPlaybackMs(delays: [20, 200])
+        #expect(mixed == (model == .clockScale ? 880 : model == .perFrameFloor ? 360 : 460))
+        let fix = c.recommendedCompensation(officialMinFrameMs: 40, wireMinFrameMs: 10)
+        let count = model == .clockScale ? 100 : 25
+        #expect(fix.playbackSpeed == 4 && fix.targetFPS == count)
+        let recipe = OledRecipe(targetFPS: fix.targetFPS, playbackSpeed: fix.playbackSpeed)
+        let steps = recipe.planTimeline(sourceDelays: Array(repeating: 40, count: 100), maxFrames: 180, minFrameMs: 10)
+        #expect(steps.map(\.delayMs) == Array(repeating: 1000 / count, count: count))
+        #expect(c.estimatedPlaybackMs(delays: steps.map(\.delayMs)) == 4000)
+    }
+
     private func gray(_ values: [UInt8]) -> OledFrame {
         OledFrame(rgba: values.flatMap { [$0, $0, $0, 255] }, delayMs: 75)
+    }
+
+    @Test func timelineResamplingPreservesDurationAndSelectsOnlyPlannedPixels() throws {
+        let recipe = OledRecipe(targetFPS: 10)
+        let delays = Array(repeating: 40, count: 100)
+        let steps = recipe.planTimeline(sourceDelays: delays, maxFrames: 180, minFrameMs: 10)
+        let indices = (0..<40).map { $0 * 5 / 2 }
+        #expect(steps.map(\.sourceIndex) == indices)
+        #expect(steps.map(\.delayMs) == Array(repeating: 100, count: 40))
+        var frames = delays.indices.map { OledFrame(rgba: [UInt8($0), 0, 0, 255], delayMs: delays[$0]) }
+        frames[1] = OledFrame(rgba: []) // Excluded frames must never be quantized.
+        let output = try OledFrameProcessor.process(frames, recipe: recipe, width: 1, height: 1,
+                                                     minFrameMs: 10, maxFrames: 180, format: .rgb888)
+        #expect(output.frames.map(\.rgba) == indices.map { frames[$0].rgba })
+        #expect(output.frames.map(\.delayMs) == steps.map(\.delayMs))
+    }
+
+    @Test func compensationRespectsWireTimingAndSlotCapacity() throws {
+        let delays = Array(repeating: 40, count: 100)
+        var recipe = OledRecipe(playbackSpeed: 4)
+        let regular = recipe.planTimeline(sourceDelays: delays, maxFrames: 180, minFrameMs: 40)
+        #expect(regular == (0..<25).map { OledTimelineStep(sourceIndex: $0 * 4, delayMs: 40) })
+        let spec = DisplaySpec(width: 1, height: 1, maxFrames: 180, minFrameMs: 40)
+        let frames = delays.map { OledFrame(rgba: [0, 0, 0, 255], delayMs: $0) }
+        let source = OledAsset(name: "56-A", frames: frames, recipe: recipe, width: 1, height: 1)
+        var asset = OledAssetSummary(id: source.id, name: source.name, frameCount: 100, durationMs: 4000,
+                                     contentRevision: 1, recipe: recipe, frameDelays: delays)
+        #expect(try source.processedAnimation(spec: spec).frames.map(\.delayMs) == regular.map(\.delayMs))
+        #expect(asset.timeline(for: spec) == regular)
+        #expect(recipe.minimumFrameMs(for: spec) == 40)
+        let highRate = recipe.planTimeline(sourceDelays: Array(repeating: 22, count: 100), spec: spec)
+        #expect(highRate.count == 25 && highRate.allSatisfy { $0.delayMs == 22 })
+        let fast = recipe.planTimeline(sourceDelays: delays, maxFrames: 180, minFrameMs: 10)
+        #expect(fast == (0..<100).map { OledTimelineStep(sourceIndex: $0, delayMs: 10) })
+        asset.recipe.targetFPS = 100
+        #expect(asset.timeline(for: spec) == fast)
+        var matrix = spec
+        matrix.kind = .dotMatrix
+        matrix.minFrameMs = 50
+        #expect(asset.recipe.minimumFrameMs(for: matrix, sourceMinDelayMs: 22) == 50)
+        recipe.targetFPS = 60
+        let limited = recipe.planTimeline(sourceDelays: delays, maxFrames: 15, minFrameMs: 10)
+        #expect(limited.count == 15 && limited.map(\.delayMs).reduce(0, +) == 1_000)
+        #expect(try JSONDecoder().decode(OledRecipe.self, from: JSONEncoder().encode(recipe)) == recipe)
+        recipe.playbackSpeed = .nan
+        #expect(recipe.playbackSpeed == 1)
+        #expect(OledRecipe(playbackSpeed: 0).playbackSpeed == 0.25)
+        #expect(OledRecipe(playbackSpeed: 20).playbackSpeed == 8)
+    }
+
+    @Test func timelineHandlesVariableDelaysTrimAndLegacyOverrides() {
+        let delays = [50, 200, 40, 760, 50]
+        var recipe = OledRecipe(trimStart: 1, trimEnd: 3)
+        func steps() -> [OledTimelineStep] {
+            recipe.planTimeline(sourceDelays: delays, maxFrames: 180, minFrameMs: 10)
+        }
+        #expect(steps().map(\.delayMs) == [200, 40, 760])
+        recipe.fpsOverride = 12
+        #expect(steps().map(\.delayMs) == [84, 84, 84])
+        recipe.targetFPS = 6
+        #expect(steps().map(\.sourceIndex) == [1, 1, 3, 3, 3, 3])
+        #expect(steps().map(\.delayMs) == [167, 166, 167, 167, 166, 167])
+        recipe.trimEnd = 1
+        #expect(steps() == [.init(sourceIndex: 1, delayMs: 200)])
     }
 
     @Test func recipeDecodesOlderFilesAndResetsSectionsIndependently() throws {

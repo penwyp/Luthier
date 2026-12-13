@@ -103,6 +103,7 @@ struct ProtocolTests {
         """
         let mirror = try JSONDecoder().decode(DeviceMirror.self, from: Data(json.utf8))
         #expect(mirror.serial == "LEGACY-1")
+        #expect(mirror.oledSlotTimings.isEmpty && mirror.oledSlotCalibrations.isEmpty)
         #expect(mirror.dirtyRAM(for: nil))
         #expect(mirror.mappings(for: nil) == [FirmwareMapping(keyID: "KeyA", layer: .fn, action: 110)])
         #expect(mirror.settings(for: nil) == ["oledBrightness": 80])
@@ -110,6 +111,29 @@ struct ProtocolTests {
         #expect(mirror.profiles.isEmpty && mirror.lastConfirmedProfile == nil)
         #expect(!mirror.dirtyRAM(for: 2))
         #expect(try JSONDecoder().decode(DeviceMirror.self, from: JSONEncoder().encode(mirror)) == mirror)
+        var updated = mirror
+        updated.oledSlotTimings["B"] = .init(delays: [20, 200])
+        updated.oledSlotCalibrations["B"] = .init(referenceFrames: 100, referenceDelayMs: 40, measuredDurationMs: 16000)
+        let saved = try JSONDecoder().decode(DeviceMirror.self, from: JSONEncoder().encode(updated))
+        #expect(saved == updated)
+        #expect(saved.oledSlotTimings["B"]?.playbackMs(calibration: saved.oledSlotCalibrations["B"]) == 360)
+    }
+
+    @Test func rogSlotEncodesHighFrameRatesWithoutChangingLegacyDefaults() throws {
+        var spec = DisplaySpec(width: 1, height: 1, maxFrames: 180, minFrameMs: 40,
+                               slots: [.init(id: "A", opcode: 0x61)])
+        #expect(spec.officialMaxFPS == 25 && spec.wireMaxFPS == 100 && spec.wireMinFrameMs == 10)
+        let fast = (10...39).map { OledFrame(rgba: [255, 0, 0, 255], delayMs: $0) }
+        let delays: [UInt8] = (10...39).flatMap { [UInt8($0), 0] }
+        let mixed = OledAnimation(frames: fast + [.init(rgba: [0, 0, 0, 255], delayMs: 300)])
+        let encoded = try RogDisplayEncoder.encode(mixed, spec: spec)
+        #expect(Array(encoded.prefix(64)) == [31, 0] + delays + [44, 1])
+        spec.slots = []
+        let slotless = try RogDisplayEncoder.encode(.init(frames: fast), spec: spec)
+        #expect(Array(slotless.prefix(62)) == [30, 0] + delays)
+        #expect(throws: DeviceError.self) { _ = try OledEncoder.encode(mixed, w: 1, h: 1, minDelayMs: 9) }
+        let matrix = DisplaySpec(width: 7, height: 7, maxFrames: 600, minFrameMs: 50, kind: .dotMatrix)
+        #expect(matrix.wireMinFrameMs == 50 && matrix.wireMaxFPS == 20)
     }
 
     @Test func oledUploadAndEncoderVectors() throws {
