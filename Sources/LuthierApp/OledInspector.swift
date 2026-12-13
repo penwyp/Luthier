@@ -428,6 +428,8 @@ struct OledInteractionControls: View {
                 let pending = [idle, active].filter { !studio.isOledSynced($0) }.joined(separator: "、")
                 Text("待同步槽位 \(pending)" + (studio.dualSlotEnabled ? " · 同步后自动开启" : ""))
                     .foregroundStyle(theme.muted)
+            } else if studio.dualSlotRecoveryPending {
+                Text("等待键盘恢复连接，连接后自动回到待机槽 \(idle)").foregroundStyle(theme.muted)
             } else if studio.dualSlotEnabled {
                 StudioChip(title: "已暂停 · 恢复互动", icon: "play.fill", compact: true) {
                     studio.setDualSlotEnabled(true)

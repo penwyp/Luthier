@@ -149,6 +149,8 @@ final class StudioModel {
     var postingDenied = false
     var lightingToken = UUID()
     var interactionToken = UUID()
+    var dualSlotRecoveryPending = false
+    var receiverRetryTask: Task<Void, Never>?
     var uploadToken = UUID()
 
     var showingIconPicker = false
@@ -546,6 +548,7 @@ final class StudioModel {
         permissionPoll?.cancel()
         permissionPoll = nil
         cancelRecording()
+        receiverRetryTask?.cancel()
         scanTask?.cancel()
         monitorTask?.cancel()
         monitor = nil
@@ -583,6 +586,7 @@ final class StudioModel {
         sleepTask?.cancel()
         wakeTask?.cancel()
         monitorTask?.cancel()
+        receiverRetryTask?.cancel()
         scanTask?.cancel()
         clipSaveTask?.cancel()
         pixelLoadTask?.cancel()

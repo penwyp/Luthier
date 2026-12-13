@@ -1,4 +1,5 @@
 import AppKit
+import HIDTransport
 import KeyboardKit
 import OledStudio
 import StateStore
@@ -152,6 +153,7 @@ extension StudioModel {
     func setDualSlotEnabled(_ enabled: Bool) {
         guard let key = dualSlotPreferenceKey, !busy, !isUploading else { return }
         dualSlotPreferences[key] = enabled
+        if !enabled { dualSlotRecoveryPending = false }
         if enabled, let mode = configuredDualSlotMode { setInteraction(mode) }
         if !enabled, isInteractionActive { setInteraction(nil) }
     }
@@ -161,7 +163,40 @@ extension StudioModel {
         guard dualSlotEnabled, oledMode == nil, !isDirect, !sleeping, !quitting, !Task.isCancelled,
               let mode = configuredDualSlotMode, let device else { return }
         do { try await startInteraction(mode, on: device) }
-        catch { present(error) }
+        catch {
+            if !scheduleDualSlotRecovery(after: error) { present(error) }
+        }
+    }
+
+    // A sleeping keyboard can leave its USB receiver attached. No hotplug event
+    // is guaranteed when the radio comes back.
+    func scheduleDualSlotRecovery(after error: any Error) -> Bool {
+        guard dualSlotEnabled, let failure = error as? TransportError else { return false }
+        switch failure {
+        case .nak, .disconnected, .timeout, .io:
+            dualSlotRecoveryPending = true
+            if !demo { startStatusPolling(choice: selection) }
+            return true
+        default: return false
+        }
+    }
+
+    func retryDualSlotIfNeeded() {
+        guard dualSlotRecoveryPending, dualSlotEnabled, !busy, hardwareActivity == .idle,
+              let device, configuredDualSlotMode != nil else { return }
+        perform {
+            do {
+                _ = try await device.readBasicStatus()
+            } catch TransportError.nak {
+                return
+            } catch {
+                // After a timeout the transport rejects further commands until reopened.
+                if !self.demo { self.requestRescan() }
+                return
+            }
+            self.dualSlotRecoveryPending = false
+            await self.restoreDualSlotIfReady()
+        }
     }
 
     func setInteraction(_ mode: DualSlotInteractionEngine.Mode?) {
@@ -175,22 +210,29 @@ extension StudioModel {
             guard let mode, let device = self.device else { return }
             try await flushPendingLiveEffect()
             guard !sleeping, !quitting else { return }
-            try await startInteraction(mode, on: device)
+            do { try await startInteraction(mode, on: device) }
+            catch {
+                if case .dualSlot = mode, scheduleDualSlotRecovery(after: error) { return }
+                throw error
+            }
         }
     }
 
     private func startInteraction(_ mode: DualSlotInteractionEngine.Mode, on device: any KeyboardDevice) async throws {
         let token = UUID()
         self.interactionToken = token
-        try await self.interaction.start(device: device, mode: mode, onLevels: { [weak self] values in
+        dualSlotRecoveryPending = false
+        try await self.interaction.startReportingFailure(device: device, mode: mode, onLevels: { [weak self] values in
             Task { @MainActor [weak self] in
                 if self?.interactionToken == token { self?.oledSpectrumLevels = values }
             }
-        }) { [weak self] reason in
+        }) { [weak self] error in
             Task { @MainActor in
                 guard self?.interactionToken == token else { return }
+                let reason = String(describing: error)
                 StudioLogger.shared.log("oled.interactionFailed", ["error": reason])
                 self?.oledMode = nil
+                if case .dualSlot = mode, self?.scheduleDualSlotRecovery(after: error) == true { return }
                 self?.errorMessage = reason
             }
         }
@@ -210,6 +252,7 @@ extension StudioModel {
 
     func stopInteraction() async throws {
         defer {
+            dualSlotRecoveryPending = false
             oledMode = nil
             oledSpectrumLevels = []
             interactionToken = UUID()

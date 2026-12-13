@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import DriverSimulated
+import HIDTransport
 import KeyboardKit
 import LightingEngine
 import MacRemap
@@ -552,9 +553,19 @@ struct StudioModelTests {
         await studio.uploadTask?.value
         #expect(studio.isInteractionActive)
         try await studio.stopInteraction()
-        await studio.restoreDualSlotIfReady()
-        #expect(studio.isInteractionActive)
+        // A radio drop can strand the display on B without a USB removal event.
+        try await simulator.showSlot(b)
+        #expect(studio.scheduleDualSlotRecovery(after: TransportError.nak))
+        studio.retryDualSlotIfNeeded()
+        await studio.operationTask?.value
+        #expect(studio.isInteractionActive && !studio.dualSlotRecoveryPending)
+        #expect(await simulator.snapshot().selectedSlot == a)
+        try await studio.stopInteraction()
+        #expect(studio.scheduleDualSlotRecovery(after: TransportError.disconnected))
         studio.setDualSlotEnabled(false)
+        studio.retryDualSlotIfNeeded()
+        #expect(!studio.dualSlotRecoveryPending && studio.operationTask == nil)
+        #expect(!studio.scheduleDualSlotRecovery(after: TransportError.nak))
         await studio.operationTask?.value
         studio.syncOledSlots([(b, asset)])
         await studio.uploadTask?.value

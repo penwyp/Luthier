@@ -101,6 +101,8 @@ extension StudioModel {
 
     func loadDevices(demo requestedDemo: Bool, reload: Bool = false, templateID: String? = nil,
                      hardware: DeviceIdentity? = nil) async {
+        receiverRetryTask?.cancel()
+        receiverRetryTask = nil
         let previous = requestedDemo == demo ? device.map(DeviceKey.init) : nil
         if !requestedDemo { reconnecting = true }
         defer { reconnecting = false }
@@ -179,10 +181,44 @@ extension StudioModel {
                 message = "检测到多个匹配版本，请在顶部选择键盘型号"
                 await activate(nil)
             } else {
-                if let matched, preferredDevice == nil || hardware != nil { preferredDevice = DeviceKey(matched.device) }
+                if let matched, preferredDevice == nil || hardware != nil || preferred?.matches(matched.device) == true {
+                    preferredDevice = DeviceKey(matched.device)
+                }
                 await activate(matched?.id)
+                if let preferred, hardware == nil { watchMissingReceiver(preferred) }
             }
         } catch { present(error) }
+    }
+
+    // A rescan while the keyboard sleeps can leave only the generic receiver.
+    // Probe the radio without repeatedly tearing down the fallback session.
+    private func watchMissingReceiver(_ preferred: DeviceKey) {
+        let id = preferred.fallback
+        guard id.link == .receiver, let serial = preferred.serial,
+              dualSlotPreferences[preferred.templateID + "." + serial] != false,
+              templates.first(where: { $0.id == preferred.templateID })?.oled?.slots.count == 2,
+              !choices.contains(where: { preferred.matches($0.device) }),
+              choices.contains(where: {
+                  let other = $0.device.identity
+                  guard other.vid == id.vid, other.pid == id.transportProductID else { return false }
+                  if let serial = id.transportSerial, let otherSerial = other.transportSerial {
+                      return serial == otherSerial
+                  }
+                  return other.locationID == id.locationID
+              }) else { return }
+        receiverRetryTask = Task { [weak self, registry] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard let self, !demo, !quitting, preferredDevice == preferred else { return }
+                guard !busy, hardwareActivity == .idle else { continue }
+                let result = try? await registry.discover(link: .receiver, includeGeneric: false)
+                guard !Task.isCancelled, preferredDevice == preferred else { return }
+                if result?.devices.contains(where: preferred.matches) == true {
+                    requestRescan()
+                    return
+                }
+            }
+        }
     }
 
     private func logDevice(_ event: String, _ id: DeviceIdentity) {
@@ -209,6 +245,7 @@ extension StudioModel {
         effectReadPending = false
         simulatedKnobs.removeAll()
         settings = SettingsState()
+        dualSlotRecoveryPending = false
         storageKey = nil
         brightnessBeforeOff.removeAll()
         draftEffect = nil
@@ -299,11 +336,13 @@ extension StudioModel {
         statusTask?.cancel()
         statusTask = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(10)) }
+                do { try await Task.sleep(for: .seconds(self?.dualSlotRecoveryPending == true ? 3 : 10)) }
                 catch { return }
                 // Let a pending HID read finish before a slot upload or device switch takes over.
                 await Task { [weak self] in
-                    if let self, selection == choiceID, !busy, hardwareActivity == .idle { await refreshStatus() }
+                    guard let self, selection == choiceID, !busy, hardwareActivity == .idle else { return }
+                    if dualSlotRecoveryPending && configuredDualSlotMode != nil { retryDualSlotIfNeeded() }
+                    else { await refreshStatus() }
                 }.value
             }
         }
@@ -548,7 +587,10 @@ extension StudioModel {
                 else { status.battery?.percent = percent }
             }
             if let charging { status.battery?.charging = charging }
-            if let link { status.linkStatus = link }
+            if let link {
+                status.linkStatus = link
+                if link == 1 { retryDualSlotIfNeeded() }
+            }
             summary = "电池状态更新"
         case let .oledPage(page):
             status.oledPage = page

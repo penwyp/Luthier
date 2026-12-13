@@ -123,12 +123,20 @@ public actor DualSlotInteractionEngine {
     private var restorePage: UInt8?
     private var runID: UUID?
     private var reportLevels: (@Sendable ([UInt8]) -> Void)?
-    private var reportError: (@Sendable (String) -> Void)?
+    private var reportError: (@Sendable (any Error) -> Void)?
 
     public init() {}
 
     public func start(device: any KeyboardDevice, mode: Mode,
                       onLevels: (@Sendable ([UInt8]) -> Void)? = nil, onError: (@Sendable (String) -> Void)? = nil) async throws {
+        try await startReportingFailure(device: device, mode: mode, onLevels: onLevels) { error in
+            onError?(String(describing: error))
+        }
+    }
+
+    package func startReportingFailure(device: any KeyboardDevice, mode: Mode,
+                                       onLevels: (@Sendable ([UInt8]) -> Void)?,
+                                       onError: @escaping @Sendable (any Error) -> Void) async throws {
         try await gate.perform { try await self.begin(device: device, mode: mode, onLevels: onLevels, onError: onError) }
     }
 
@@ -137,7 +145,7 @@ public actor DualSlotInteractionEngine {
     }
 
     private func begin(device: any KeyboardDevice, mode: Mode,
-                       onLevels: (@Sendable ([UInt8]) -> Void)?, onError: (@Sendable (String) -> Void)?) async throws {
+                       onLevels: (@Sendable ([UInt8]) -> Void)?, onError: (@Sendable (any Error) -> Void)?) async throws {
         try await finish()
         guard let source = device.capability((any KeyEventSource).self) else {
             throw DeviceError.unsupported("OLED interaction requires keyboard events")
@@ -253,16 +261,15 @@ public actor DualSlotInteractionEngine {
     private func failed(_ error: any Error, runID: UUID) {
         guard self.runID == runID else { return }
         let callback = reportError
-        let reason = String(describing: error)
         pump = nil
         Task {
             try? await gate.perform {
-                try await self.finishFailedRun(runID, report: callback, reason: reason)
+                try await self.finishFailedRun(runID, report: callback, reason: error)
             }
         }
     }
 
-    private func finishFailedRun(_ id: UUID, report: (@Sendable (String) -> Void)?, reason: String) async throws {
+    private func finishFailedRun(_ id: UUID, report: (@Sendable (any Error) -> Void)?, reason: any Error) async throws {
         guard runID == id else { return }
         defer { report?(reason) }
         try await finish()
