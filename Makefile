@@ -3,7 +3,7 @@ SWIFTPM := --disable-sandbox --cache-path .build/spm-cache \
            --config-path .build/spm-config --security-path .build/spm-security
 KBCTL := swift run $(SWIFTPM) kbctl
 
-.PHONY: build test check templates verify demo bundle clean help
+.PHONY: build test check templates verify demo bundle clean help credentials-check credentials-reset permissions cert probe-bt
 
 build:
 	swift build $(SWIFTPM)
@@ -25,6 +25,21 @@ demo:
 bundle:
 	./scripts/bundle.sh
 
+credentials-check:
+	@./scripts/credentials.sh check
+
+credentials-reset:
+	@./scripts/credentials.sh reset
+
+permissions:
+	@./scripts/credentials.sh settings
+
+cert:
+	@./scripts/setup-dev-cert.sh --open
+
+probe-bt:
+	@reports="$$($(KBCTL) probe)" && printf '%s\n' "$$reports" | awk '/^0B05:1CF2 / {print; found=1} END {if (!found) print "未检测到 Azoth Extreme SE 蓝牙接口，请确认连接后再试。"}'
+
 clean:
 	swift package clean
 
@@ -38,4 +53,9 @@ help:
 	  'make verify             执行驱动策略自检' \
 	  'make demo               启动演示模式' \
 	  'make bundle             打包签名并替换 dist/Luthier.app' \
+	  'make credentials-check  核对签名身份和当前包的系统权限' \
+	  'make credentials-reset  仅重置 Luthier 辅助功能和输入监控授权' \
+	  'make permissions        打开输入监控设置并显示授权指引' \
+	  'make cert               检查本地签名身份，缺失时打开钥匙串并显示指引' \
+	  'make probe-bt           只读列出 Azoth Extreme SE 蓝牙 HID 接口' \
 	  'make clean              清理 SwiftPM 构建产物'

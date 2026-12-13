@@ -235,6 +235,9 @@ final class StudioModel {
     var oledAssignments: [String: [String: String]] {
         didSet { defaults.set(oledAssignments, forKey: "luthier.oledAssignments") }
     }
+    var dualSlotPreferences: [String: Bool] {
+        didSet { defaults.set(dualSlotPreferences, forKey: "luthier.dualSlotEnabled") }
+    }
     var dualSlotTrigger: DualSlotInteractionEngine.Trigger {
         didSet { defaults.set(dualSlotTrigger.rawValue, forKey: "luthier.dualSlotTrigger") }
     }
@@ -321,10 +324,11 @@ final class StudioModel {
         } ?? [:]
         self.clipStore = clipStore
         self.remapStore = remapStore
+        appIcon = AppIcon.saved(in: defaults)
         theme = AppTheme(rawValue: defaults.string(forKey: "luthier.appearance") ?? "") ?? .obsidianPro
         oledAssignments = defaults.dictionary(forKey: "luthier.oledAssignments") as? [String: [String: String]] ?? [:]
+        dualSlotPreferences = defaults.dictionary(forKey: "luthier.dualSlotEnabled") as? [String: Bool] ?? [:]
         dualSlotTrigger = DualSlotInteractionEngine.Trigger(rawValue: defaults.string(forKey: "luthier.dualSlotTrigger") ?? "") ?? .typing
-        appIcon = AppIcon.saved(in: defaults)
         storedDualSlotDuration = Self.boundedDualSlotDuration(defaults.object(forKey: "luthier.dualSlotDurationSeconds") as? Double ?? 5)
         dualSlotSwapped = defaults.bool(forKey: "luthier.dualSlotSwapped")
         dualSlotPlaybackMode = DualSlotPlaybackMode(rawValue: defaults.string(forKey: "luthier.dualSlotPlaybackMode") ?? "") ?? .continuous

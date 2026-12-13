@@ -276,6 +276,8 @@ extension StudioModel {
         if template?.oled?.kind == .dotMatrix, let asset = displayAssets.first {
             previewOledAsset(asset.id)
         }
+        await restoreDualSlotIfReady()
+        guard selection == id, !Task.isCancelled, !quitting else { return }
         startStatusPolling(choice: id)
         if !demo, let target = hidutilTarget {
             let rules = storedSystemMappings

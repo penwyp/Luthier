@@ -10,6 +10,34 @@ import Testing
 @MainActor
 struct AdaptiveWorkspaceRenderTests {
     @Test(.serialized, arguments: AppTheme.allCases)
+    func quickSwitcher(theme: AppTheme) async throws {
+        _ = NSApplication.shared
+        let unused = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let template = try #require(TemplateRegistry(overrideDirectory: unused).load().templates.first {
+            $0.id == "asus.rog.azoth-extreme-se.ansi"
+        })
+        let suite = "MenuRender.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults, library: .init(directory: unused))
+        studio.theme = theme
+        let choice = StudioModel.DeviceChoice(id: UUID(), device: try SimulatedDevice(template: template))
+        studio.choices = [choice]
+        studio.selection = choice.id
+        studio.status.activeProfile = 6
+        studio.status.battery = .init(percent: 100, charging: true)
+        studio.status.oledPage = 0
+        let effect = try #require(studio.dynamicEffectDescriptors.first { $0.legacyKind == .starryNight })
+        studio.effectReadback = studio.quickDynamicEffect(effect)
+        studio.effectReadback?.brightness = 55
+        let view = MenuBarQuickSwitcher(studio: studio)
+        let size = NSHostingView(rootView: view).fittingSize
+        #expect(size.width <= 380 && size.height <= 520)
+        let bitmap = try await check(view, theme, "快捷面板", size.width, size.height, drawBackground: false)
+        #expect(bitmap.colorAt(x: 0, y: 0)?.alphaComponent == 0)
+    }
+
+    @Test(.serialized, arguments: AppTheme.allCases)
     func adaptiveWorkspaces(theme: AppTheme) async throws {
         _ = NSApplication.shared
         // Use only bundled templates and in-memory devices. Don't start discovery,
@@ -39,6 +67,7 @@ struct AdaptiveWorkspaceRenderTests {
         try await check(LightingWorkspace(studio: studio), theme, "点阵画板", 1110, 610)
         #expect(!studio.openOledWorkspace)
         try await check(DeviceSettingsPopover(studio: studio), theme, "设备设置", 376, 560)
+        try await check(AppIconPicker(studio: studio), theme, "应用图标", 660, 560)
         try await check(DevicePickerPopover(studio: studio), theme, "设备选择器", 440, 548)
 
         studio.endPixelEditing()
@@ -67,7 +96,6 @@ struct AdaptiveWorkspaceRenderTests {
                                  library: .init(directory: unused))
         studio.demo = true
         studio.theme = theme
-        try await check(AppIconPicker(studio: studio), theme, "应用图标", 660, 560)
         let device = try SimulatedDevice(template: template)
         let choice = StudioModel.DeviceChoice(id: UUID(), device: device)
         studio.choices = [choice]
@@ -244,11 +272,11 @@ struct AdaptiveWorkspaceRenderTests {
 
     @discardableResult
     private func check(_ view: some View, _ theme: AppTheme, _ name: String,
-                       _ width: CGFloat, _ height: CGFloat) async throws -> NSBitmapImageRep {
+                       _ width: CGFloat, _ height: CGFloat, drawBackground: Bool = true) async throws -> NSBitmapImageRep {
         // Yield the main RunLoop between AppKit renders so concurrent main-actor timers run on time.
         try await Task.sleep(for: .milliseconds(20))
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
-        let content = view.frame(width: width, height: height).background(theme.background)
+        let content = view.frame(width: width, height: height).background { if drawBackground { theme.background } }
             .environment(\.studioTheme, theme).environment(\.colorScheme, theme.scheme).tint(theme.accent)
         let host = NSHostingView(rootView: content)
         // Keep the search field off-window so it cannot acquire keyboard focus.

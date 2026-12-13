@@ -313,14 +313,12 @@ struct OledInspector: View {
                 }
             }
         }
-        OledAssetGrid(studio: studio, spec: spec)
-        if supportsSlots, hasEvents, let roles = spec.dualSlotRoles(swapped: studio.dualSlotSwapped) {
-            ThemedCollapsibleSection("双槽互动", icon: "arrow.triangle.2.circlepath",
-                                     status: studio.isInteractionActive ? "运行中" : "未开启",
-                                     active: studio.isInteractionActive) {
+        if supportsSlots, let roles = spec.dualSlotRoles(swapped: studio.dualSlotSwapped) {
+            InspectorSection("双槽互动", icon: "arrow.triangle.2.circlepath") {
                 OledInteractionControls(studio: studio, spec: spec, idle: roles.idle, active: roles.active)
             }
         }
+        OledAssetGrid(studio: studio, spec: spec)
         if supportsSlots, spec.kind != .dotMatrix, !spec.slots.isEmpty {
             ThemedCollapsibleSection("槽位速度校准", icon: "speedometer") {
                 OledCalibrationRows(studio: studio, spec: spec).id(studio.selection)
@@ -408,29 +406,32 @@ struct OledInteractionControls: View {
 
     var body: some View {
         @Bindable var studio = studio
-        let triggers: [DualSlotInteractionEngine.Trigger] = studio.template?.layout.resolvedKnobs.isEmpty != false
-            ? [.typing, .enter, .screen] : [.typing, .enter, .screen, .knob]
-        let trigger = studio.isInteractionActive || triggers.contains(studio.dualSlotTrigger) ? studio.dualSlotTrigger : .typing
+        let triggers = studio.availableDualSlotTriggers
+        let trigger = studio.effectiveDualSlotTrigger
         let cycleMs = studio.uploadedCycleMs(active)
-        let options = DualSlotOptions(playbackMode: studio.dualSlotPlaybackMode, cycleDuration: cycleMs.map { .milliseconds($0) },
-                                      finishCycleBeforeReturn: studio.dualSlotFinishCycle,
-                                      oneShotRetrigger: studio.dualSlotOneShotRetrigger)
-        let mode = spec.dualSlotMode(durationSeconds: studio.dualSlotDurationSeconds, trigger: trigger,
-                                     swapped: studio.dualSlotSwapped, options: options, synced: studio.isOledSynced)
+        let hasEvents = studio.capability((any KeyEventSource).self) != nil
+        let mode = studio.configuredDualSlotMode
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("启用互动")
+                Text(studio.isInteractionActive ? "运行中" : "自动启用")
                 Spacer()
-                Toggle("双槽互动", isOn: Binding(get: { studio.isInteractionActive }, set: { enabled in
-                    studio.setInteraction(enabled ? mode : nil)
-                }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                .disabled(studio.busy || studio.isUploading || (!studio.isInteractionActive && mode == nil))
+                Toggle("双槽互动", isOn: Binding(get: { studio.dualSlotEnabled }, set: studio.setDualSlotEnabled))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    .disabled(studio.busy || studio.isUploading)
             }
-            if studio.isInteractionActive {
-                Text("关闭互动后可修改设置").font(.caption).foregroundStyle(theme.muted)
+            if !hasEvents {
+                Text("按键事件通道不可用。请检查输入监控权限并重新连接键盘。")
+                    .foregroundStyle(theme.accentText)
+            } else if studio.isInteractionActive {
+                Text("关闭互动后可修改设置").foregroundStyle(theme.muted)
             } else if mode == nil {
-                Text("请先为两个槽位分配并同步素材").font(.caption).foregroundStyle(theme.accentText)
+                let pending = [idle, active].filter { !studio.isOledSynced($0) }.joined(separator: "、")
+                Text("待同步槽位 \(pending)" + (studio.dualSlotEnabled ? " · 同步后自动开启" : ""))
+                    .foregroundStyle(theme.muted)
+            } else if studio.dualSlotEnabled {
+                StudioChip(title: "已暂停 · 恢复互动", icon: "play.fill", compact: true) {
+                    studio.setDualSlotEnabled(true)
+                }.disabled(studio.busy || studio.isUploading)
             }
             Group {
                 HStack {
@@ -518,7 +519,7 @@ struct OledInteractionControls: View {
 extension OledSpec {
     static let dualSlotDurationRange = 0.5...30.0
 
-    fileprivate func dualSlotRoles(swapped: Bool) -> (idle: String, active: String)? {
+    func dualSlotRoles(swapped: Bool) -> (idle: String, active: String)? {
         guard slots.count >= 2 else { return nil }
         return swapped ? (slots[1].id, slots[0].id) : (slots[0].id, slots[1].id)
     }

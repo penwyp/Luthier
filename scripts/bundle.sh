@@ -55,6 +55,8 @@ cat > "$contents/Info.plist" <<'PLIST'
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>LuthierPermissionProbe</key>
+    <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

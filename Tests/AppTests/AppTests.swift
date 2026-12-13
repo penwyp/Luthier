@@ -490,6 +490,56 @@ struct StudioModelTests {
         #expect(!studio.isOledSynced(second))
     }
 
+    @Test func dualSlotAutoStartsRestoresAndHonorsExplicitOptOut() async throws {
+        let suite = "LuthierTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (studio, simulator) = try demoStudio(StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults))
+        let spec = try #require(studio.template?.oled)
+        let a = spec.slots[0].id, b = spec.slots[1].id
+        let asset = try #require(OledLibraryStore.builtIns.first)
+        studio.assets = [asset]
+        studio.assignAsset(asset.id, to: a)
+        studio.assignAsset(asset.id, to: b)
+        studio.syncOledSlots([(a, asset)])
+        await studio.uploadTask?.value
+        #expect(!studio.isInteractionActive)
+        studio.syncOledSlots([(b, asset)])
+        await studio.uploadTask?.value
+        try #require(studio.isInteractionActive)
+        #expect(await simulator.snapshot().selectedSlot == a)
+        let key = try #require(studio.template?.layout.keys.first?.id)
+        try await simulator.emit(.keys(layer: .base, pressed: [key]))
+        for _ in 0..<100 {
+            if await simulator.snapshot().selectedSlot == b { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await simulator.snapshot().selectedSlot == b)
+        studio.syncOledSlots([(a, asset)], showAfterSync: false)
+        await studio.uploadTask?.value
+        #expect(studio.isInteractionActive)
+        try await studio.stopInteraction()
+        await studio.restoreDualSlotIfReady()
+        #expect(studio.isInteractionActive)
+        studio.setDualSlotEnabled(false)
+        await studio.operationTask?.value
+        studio.syncOledSlots([(b, asset)])
+        await studio.uploadTask?.value
+        #expect(!studio.isInteractionActive)
+        let restored = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults)
+        restored.demo = true
+        restored.choices = studio.choices
+        restored.selection = studio.selection
+        restored.assets = studio.assets
+        await restored.refreshMirror()
+        await restored.restoreDualSlotIfReady()
+        #expect(!restored.dualSlotEnabled && !restored.isInteractionActive)
+        restored.setDualSlotEnabled(true)
+        await restored.operationTask?.value
+        #expect(restored.isInteractionActive)
+        try await restored.stopInteraction()
+    }
+
     @Test func dualSlotRequiresSyncedAssetsAndStopsWhenEitherIsUnassigned() async throws {
         let suite = "LuthierTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -119,6 +119,51 @@ extension StudioModel {
         return slot.flatMap { slotCalibrations[$0] == nil ? nil : $0 }
     }
 
+    private var dualSlotPreferenceKey: String? {
+        guard let id = template?.id else { return nil }
+        if demo { return "demo." + id }
+        guard let key = storageKey, !key.canonicalID.isEmpty else { return nil }
+        return id + "." + key.canonicalID
+    }
+
+    var dualSlotEnabled: Bool {
+        guard let key = dualSlotPreferenceKey else { return false }
+        return dualSlotPreferences[key] ?? true
+    }
+
+    var availableDualSlotTriggers: [DualSlotInteractionEngine.Trigger] {
+        template?.layout.resolvedKnobs.isEmpty != false ? [.typing, .enter, .screen] : [.typing, .enter, .screen, .knob]
+    }
+
+    var effectiveDualSlotTrigger: DualSlotInteractionEngine.Trigger {
+        availableDualSlotTriggers.contains(dualSlotTrigger) ? dualSlotTrigger : .typing
+    }
+
+    var configuredDualSlotMode: DualSlotInteractionEngine.Mode? {
+        guard let spec = template?.oled, let roles = spec.dualSlotRoles(swapped: dualSlotSwapped),
+              capability((any OledSlots).self) != nil, capability((any KeyEventSource).self) != nil else { return nil }
+        let options = DualSlotOptions(playbackMode: dualSlotPlaybackMode,
+                                      cycleDuration: uploadedCycleMs(roles.active).map { .milliseconds($0) },
+                                      finishCycleBeforeReturn: dualSlotFinishCycle, oneShotRetrigger: dualSlotOneShotRetrigger)
+        return spec.dualSlotMode(durationSeconds: dualSlotDurationSeconds, trigger: effectiveDualSlotTrigger,
+                                 swapped: dualSlotSwapped, options: options, synced: isOledSynced)
+    }
+
+    func setDualSlotEnabled(_ enabled: Bool) {
+        guard let key = dualSlotPreferenceKey, !busy, !isUploading else { return }
+        dualSlotPreferences[key] = enabled
+        if enabled, let mode = configuredDualSlotMode { setInteraction(mode) }
+        if !enabled, isInteractionActive { setInteraction(nil) }
+    }
+
+    // Called inside activation or upload, which already owns the device operation.
+    func restoreDualSlotIfReady() async {
+        guard dualSlotEnabled, oledMode == nil, !isDirect, !sleeping, !quitting, !Task.isCancelled,
+              let mode = configuredDualSlotMode, let device else { return }
+        do { try await startInteraction(mode, on: device) }
+        catch { present(error) }
+    }
+
     func setInteraction(_ mode: DualSlotInteractionEngine.Mode?) {
         if case let .dualSlot(active, idle, _, _, _, _) = mode,
            active == idle || !isOledSynced(active) || !isOledSynced(idle) {
@@ -130,32 +175,37 @@ extension StudioModel {
             guard let mode, let device = self.device else { return }
             try await flushPendingLiveEffect()
             guard !sleeping, !quitting else { return }
-            let token = UUID()
-            self.interactionToken = token
-            try await self.interaction.start(device: device, mode: mode, onLevels: { [weak self] values in
-                Task { @MainActor [weak self] in
-                    if self?.interactionToken == token { self?.oledSpectrumLevels = values }
-                }
-            }) { [weak self] reason in
-                Task { @MainActor in
-                    guard self?.interactionToken == token else { return }
-                    StudioLogger.shared.log("oled.interactionFailed", ["error": reason])
-                    self?.oledMode = nil
-                    self?.errorMessage = reason
-                }
+            try await startInteraction(mode, on: device)
+        }
+    }
+
+    private func startInteraction(_ mode: DualSlotInteractionEngine.Mode, on device: any KeyboardDevice) async throws {
+        let token = UUID()
+        self.interactionToken = token
+        try await self.interaction.start(device: device, mode: mode, onLevels: { [weak self] values in
+            Task { @MainActor [weak self] in
+                if self?.interactionToken == token { self?.oledSpectrumLevels = values }
             }
-            self.oledMode = mode
-            if case let .dualSlot(active, idle, duration, _, trigger, options) = mode {
-                didDisplaySlot(idle)
-                dualSlotTrigger = trigger
-                let parts = duration.components
-                dualSlotDurationSeconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
-                dualSlotSwapped = active == template?.oled?.slots.first?.id
-                dualSlotPlaybackMode = options.playbackMode
-                dualSlotFinishCycle = options.finishCycleBeforeReturn
-                dualSlotOneShotRetrigger = options.oneShotRetrigger
+        }) { [weak self] reason in
+            Task { @MainActor in
+                guard self?.interactionToken == token else { return }
+                StudioLogger.shared.log("oled.interactionFailed", ["error": reason])
+                self?.oledMode = nil
+                self?.errorMessage = reason
             }
         }
+        self.oledMode = mode
+        if case let .dualSlot(active, idle, duration, _, trigger, options) = mode {
+            didDisplaySlot(idle)
+            dualSlotTrigger = trigger
+            let parts = duration.components
+            dualSlotDurationSeconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+            dualSlotSwapped = active == template?.oled?.slots.first?.id
+            dualSlotPlaybackMode = options.playbackMode
+            dualSlotFinishCycle = options.finishCycleBeforeReturn
+            dualSlotOneShotRetrigger = options.oneShotRetrigger
+        }
+        StudioLogger.shared.log("oled.interactionStarted", ["mode": isInteractionActive ? "dualSlot" : "spectrum"])
     }
 
     func stopInteraction() async throws {
@@ -280,6 +330,7 @@ extension StudioModel {
             message = "请等画板保存完成后再同步"
             return
         }
+        let resumeInteraction = isInteractionActive || showAfterSync
         let previousPreset = activeNativePreset
         let previousSlot = activeOledSlot
         let previousPage = status.oledPage
@@ -361,6 +412,10 @@ extension StudioModel {
             }
             guard uploadToken == token else { return }
             await Task { await self.refreshStatus() }.value
+            guard uploadToken == token else { return }
+            if selected == selection, resumeInteraction, requested.allSatisfy({ syncState($0.slot) == .succeeded }) {
+                await restoreDualSlotIfReady()
+            }
             guard uploadToken == token else { return }
             uploadToken = UUID()
             uploadTask = nil

@@ -11,6 +11,13 @@ struct LuthierApplication: App {
     @NSApplicationDelegateAdaptor(StudioLifecycle.self) private var lifecycle
     private var studio: StudioModel { lifecycle.studio }
 
+    init() {
+        if CommandLine.arguments.contains("--check-permissions") {
+            print("Accessibility=\(accessibilityTrusted()) ListenEvent=\(inputMonitoringTrusted()) PostEvent=\(CGPreflightPostEventAccess())")
+            exit(0)
+        }
+    }
+
     var body: some Scene {
         Window("Luthier", id: "studio") {
             StudioWindow(studio: studio)
@@ -47,6 +54,7 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
     private var terminating = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let image = studio.appIcon.image { NSApp.applicationIconImage = image }
         let bundle = Bundle.main
         StudioLogger.shared.log("app.launched", [
             "executable": bundle.executableURL?.path ?? CommandLine.arguments[0],
@@ -54,7 +62,6 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
             "build": bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "",
             "pid": String(ProcessInfo.processInfo.processIdentifier),
             "axTrusted": String(accessibilityTrusted()), "listenAccess": String(inputMonitoringTrusted()),
-        if let image = studio.appIcon.image { NSApp.applicationIconImage = image }
             "postAccess": String(CGPreflightPostEventAccess()),
             "debugEvents": String(StudioLogger.debugEvents)
         ])
@@ -212,6 +219,11 @@ private struct StudioWindow: View {
             if studio.device == nil { Button("重新发现设备") { studio.reload() } }
             Button("好", role: .cancel) { studio.errorMessage = nil }
         } message: { Text(studio.errorMessage ?? "") }
+        .sheet(isPresented: $studio.showingIconPicker) {
+            AppIconPicker(studio: studio)
+                .environment(\.studioTheme, studio.theme)
+                .preferredColorScheme(studio.theme.scheme)
+        }
         .modifier(ProfileSwitchDialog(studio: studio))
         .onChange(of: studio.localFileAction) {
             guard let action = studio.localFileAction else { return }
@@ -219,11 +231,6 @@ private struct StudioWindow: View {
             settings = false
             switch action {
             case .importConfig: importing = true
-        .sheet(isPresented: $studio.showingIconPicker) {
-            AppIconPicker(studio: studio)
-                .environment(\.studioTheme, studio.theme)
-                .preferredColorScheme(studio.theme.scheme)
-        }
             case .exportConfig:
                 exportDocument = studio.exportConfig()
                 exporting = true
