@@ -960,6 +960,7 @@ struct OledAssetGrid: View {
                                      icon: "arrow.up.arrow.down", compact: true) { $0.title }
                     if !spec.slots.isEmpty, studio.capability((any OledSlots).self) != nil {
                         OledPlaylistButton(studio: studio, spec: spec, compact: true)
+                        if studio.matrixSlots != nil { OledMatrixButton(studio: studio, spec: spec) }
                     }
                     Spacer(minLength: 0)
                     Toggle("缩略图动画", isOn: $playAll)

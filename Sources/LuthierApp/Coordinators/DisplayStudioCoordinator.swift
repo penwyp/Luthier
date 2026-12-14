@@ -365,6 +365,8 @@ extension StudioModel {
             let kind: DisplayAssetKind = spec.kind == .dotMatrix ? .pixelMatrix : .rasterMedia
             var saved = [OledAssetSummary]()
             var reused = 0
+            var importedPairs = [OledAssetPair]()
+            var namedMedia = [(name: String, id: String, directory: String)]()
             var preview: OledAssetSummary?
             for (index, url) in inputs.enumerated() {
                 guard !Task.isCancelled, selection == selected else { break }
@@ -373,12 +375,21 @@ extension StudioModel {
                 do {
                     let imported: [OledImportItem]
                     if url.pathExtension.lowercased() == OledAssetExchange.packageExtension {
-                        imported = try await library.importPackageItems(from: url)
+                        let package = try await library.importMatrixPackage(from: url)
+                        imported = package.items
+                        importedPairs.append(contentsOf: package.pairs.map { row in
+                            OledAssetPair(name: row.name, a: package.items[row.a].asset.id, b: package.items[row.b].asset.id)
+                        })
                     } else {
                         let asset = try await decoder.decode(url, targetSpec: spec, crop: crop, videoFPS: fps,
                                                              calibration: calibration)
                         try Task.checkCancellation()
-                        imported = [try await library.importAsset(asset)]
+                        let item = try await library.importAsset(asset)
+                        imported = [item]
+                        if slot == nil, asset.assetKind == .rasterMedia {
+                            namedMedia.append((url.deletingPathExtension().lastPathComponent, item.asset.id,
+                                               url.deletingLastPathComponent().standardizedFileURL.path))
+                        }
                     }
                     for item in imported {
                         if item.inserted { saved.append(item.asset) } else { reused += 1 }
@@ -398,6 +409,7 @@ extension StudioModel {
                 return
             }
             if !saved.isEmpty { assets.append(contentsOf: saved) }
+            let pairsAdded = addMatrixPairs(importedPairs + OledMatrixSelection.suggestions(namedMedia))
             if let preview, let slot {
                 assignAsset(preview.id, to: slot)
                 if oledPreviewSlot != slot, assignedAsset(slot)?.id == preview.id { previewOledSlot(slot) }
@@ -405,13 +417,14 @@ extension StudioModel {
                 previewOledAsset(preview.id)
             }
             let summary = "已导入 \(saved.count) 个素材" + (reused > 0 ? "，复用 \(reused) 个重复素材" : "")
+                + (pairsAdded > 0 ? "，建立 \(pairsAdded) 组 A/B 配对" : "")
             if !failures.isEmpty {
                 let details = inputs.lazy.compactMap { url in failures[url].map { "\(url.lastPathComponent) · \($0)" } }
                 errorMessage = (["\(summary)，\(failures.count) 个文件失败"] + details.prefix(5)).joined(separator: "\n")
             } else if preview == nil && !saved.contains(where: { $0.assetKind == kind }) {
                 message = summary + "，请切换到对应屏幕类型查看"
             } else {
-                message = saved.count == 1 && reused == 0 ? "已导入 \(saved[0].name)" : summary
+                message = saved.count == 1 && reused == 0 && pairsAdded == 0 ? "已导入 \(saved[0].name)" : summary
             }
         }
     }
@@ -424,9 +437,30 @@ extension StudioModel {
     }
 
     func exportOledPackage(_ asset: OledAssetSummary? = nil) {
-        exportOled(name: asset?.name ?? "Luthier 素材库", type: .oledPackage,
-                   items: asset.map { [$0] } ?? assets) { items, url in
-            try await self.library.exportPackage(items, to: url)
+        if let asset {
+            exportOled(name: asset.name, type: .oledPackage, items: [asset]) { items, url in
+                try await self.library.exportPackage(items, to: url)
+            }
+        } else {
+            exportMatrixPackage(oledAssetPairs, includeUnpaired: true)
+        }
+    }
+
+    func exportMatrixPackage(_ rows: [OledAssetPair], includeUnpaired: Bool = false) {
+        let selected = Set(rows.flatMap { [$0.a, $0.b] })
+        let items = includeUnpaired ? assets : assets.filter { selected.contains($0.id) }
+        let index = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
+        let pairs = rows.compactMap { row -> OledAssetExchange.Pair? in
+            guard let a = index[row.a], let b = index[row.b] else { return nil }
+            return .init(name: row.name, a: a, b: b)
+        }
+        guard pairs.count == rows.count else {
+            message = "有配对缺少素材，请先修复或删除空行，再导出"
+            return
+        }
+        exportOled(name: rows.count == 1 && !includeUnpaired ? rows[0].name : "Luthier 素材库",
+                   type: .oledPackage, items: items) { items, url in
+            try await self.library.exportPackage(items, pairs: pairs, to: url)
         }
     }
 
@@ -463,12 +497,14 @@ extension StudioModel {
         let plan = playbackPlan(for: spec)
         guard plan.excess == 0 else { message = "播放列表超出 \(plan.excess) 帧，请缩短动画或移除素材"; return }
         guard plan.receipt != nil else { message = "请先加入播放素材"; return }
+        stopMatrixRotation()
         startOledSync([(oledPlaylist.slot, plan)], showAfterSync: true, playingPlaylist: true)
     }
 
     func resetInterruptedSlot(_ slot: String) {
         guard interruptedSlots.contains(slot) else { return }
         // A full one-frame transfer lets the driver clear its marker only after the final ACK.
+        stopMatrixRotation()
         startOledSync([(slot, nil)], showAfterSync: false)
     }
 
@@ -682,6 +718,7 @@ extension StudioModel {
     func assignAsset(_ id: String, to slot: String) {
         guard !isUploading, let template, template.oled?.slots.contains(where: { $0.id == slot }) == true,
               assets.contains(where: { $0.id == id }) else { return }
+        stopMatrixRotation()
         slotAssignments[slot] = id
         if isRotating, !isOledSynced(slot) { setInteraction(nil) }
         if oledPreviewSlot == slot { previewOledSlot(slot) }
@@ -697,6 +734,7 @@ extension StudioModel {
             guard !busy else { showBusy(); return }
             setInteraction(nil)
         }
+        stopMatrixRotation()
         slotAssignments[slot] = nil
         if stop || oledPreviewSlot == slot { oledPreviewSlot = nil }
     }

@@ -23,6 +23,7 @@ extension StudioModel {
         if !replacements.isEmpty {
             // Keep every playlist occurrence, including deliberate repeats. Hardware receipts
             // still describe the IDs last uploaded and must not be rewritten here.
+            oledAssetPairs = oledAssetPairs.map { $0.remapping(replacements) }
             oledAssignments = oledAssignments.mapValues { $0.mapValues { replacements[$0] ?? $0 } }
             oledPlaylists = oledPlaylists.mapValues { playlist in
                 var updated = playlist
@@ -62,7 +63,7 @@ struct OledDuplicateCleanup: View {
                 if duplicates.isEmpty {
                     Text("当前素材库没有重复素材。")
                 } else {
-                    Text("找到 \(duplicates.count) 个重复素材。每组保留最早导入的一份，槽位和播放列表将自动改用保留的素材。")
+                    Text("找到 \(duplicates.count) 个重复素材。每组保留最早导入的一份，槽位、配对和播放列表将自动改用保留的素材。")
                         .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Text("删除选中项").frame(maxWidth: .infinity, alignment: .leading)

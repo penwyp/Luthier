@@ -1,0 +1,88 @@
+import DriverSimulated
+import Foundation
+import KeyboardKit
+import OledStudio
+import Testing
+@testable import LuthierApp
+
+@MainActor
+struct OledAssetMatrixTests {
+    @Test func pairsOnlyUniqueSidesInEachFolder() {
+        let rows = OledMatrixSelection.suggestions([
+            ("02-A", "a", "/one"), ("02-b", "b", "/one"),
+            ("02-A", "otherA", "/two"), ("02-B", "otherB", "/two"),
+            ("03-A", "x", "/one"), ("03-A", "y", "/one"), ("03-B", "z", "/one"),
+            ("04-A", "orphanA", "/one"), ("04-B", "orphanB", "/two"),
+            ("05-A preview", "preview", "/one"), ("05-B", "single", "/one")
+        ])
+        #expect(rows.map(\.name) == ["02", "02"])
+        #expect(rows.map(\.a) == ["a", "otherA"])
+        #expect(rows.map(\.b) == ["b", "otherB"])
+        #expect(rows[0].remapping(["a": "retained"]).a == "retained")
+        #expect(rows[0].remapping(["a": "retained"]).id == rows[0].id)
+    }
+
+    @Test func columnsUseUniqueMediaAndOrderedTraversalWraps() {
+        let first = OledAssetPair(name: "one", a: "a1", b: "b1")
+        let second = OledAssetPair(name: "two", a: "a1", b: "b2")
+        let third = OledAssetPair(name: "three", a: "a2", b: "b2")
+        let rows = [first, second, third]
+        #expect(OledMatrixSelection.candidates(rows, for: .pair) == rows)
+        #expect(OledMatrixSelection.candidates(rows, for: .a) == [first, third])
+        #expect(OledMatrixSelection.candidates(rows, for: .b) == [first, second])
+        let ids = rows.map(\.id)
+        #expect(OledMatrixSelection.next(ids, after: nil) == first.id)
+        #expect(OledMatrixSelection.next(ids, after: first.id) == second.id)
+        #expect(OledMatrixSelection.next(ids, after: third.id) == first.id)
+        var rng = SystemRandomNumberGenerator()
+        #expect(OledMatrixSelection.random([], using: &rng) == nil)
+        #expect(OledMatrixSelection.random([first.id], using: &rng) == first.id)
+    }
+
+    @Test func appliesAndRotatesSlotContentWithoutChangingOtherColumn() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "Matrix.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let template = try #require(TemplateRegistry(overrideDirectory: root).load().templates.first {
+            $0.id == "asus.rog.azoth-extreme-se.ansi"
+        })
+        let device = try SimulatedDevice(template: template, uploadStepDelay: .zero)
+        let library = OledAssetRepository(directory: root)
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults, library: library)
+        studio.demo = true
+        studio.choices = [.init(id: UUID(), device: device)]
+        studio.selection = studio.choices.first?.id
+        studio.assets = OledAssetRepository.builtIns
+        defer { studio.statusTask?.cancel(); studio.stopMatrixRotation() }
+
+        let a = studio.assets[0], b = studio.assets[1], other = studio.assets[2]
+        let first = OledAssetPair(name: "First", a: a.id, b: b.id)
+        let second = OledAssetPair(name: "Second", a: other.id, b: a.id)
+        #expect(studio.addMatrixPairs([first, second, first]) == 2)
+        studio.applyMatrixPair(first, scope: .pair)
+        await studio.matrixRotationTask?.value
+        let initial = await device.snapshot()
+        #expect(initial.oledSlots["A"]?.receipt == a.receipt)
+        #expect(initial.oledSlots["B"]?.receipt == b.receipt)
+        #expect(studio.matrixLastRow[.pair] == first.id)
+
+        studio.applyMatrixPair(second, scope: .a)
+        await studio.matrixRotationTask?.value
+        let changed = await device.snapshot()
+        #expect(changed.oledSlots["A"]?.receipt == other.receipt)
+        #expect(changed.oledSlots["B"] == initial.oledSlots["B"])
+
+        let missing = OledAssetPair(name: "Missing", a: a.id, b: "deleted")
+        studio.applyMatrixPair(missing, scope: .pair)
+        await studio.matrixRotationTask?.value
+        #expect(await device.snapshot().oledSlots == changed.oledSlots)
+        #expect(studio.matrixLastRow[.pair] == first.id)
+        let restored = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults, library: library)
+        #expect(restored.oledAssetPairs == [first, second])
+        #expect(!restored.matrixRotating)
+    }
+}

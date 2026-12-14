@@ -49,6 +49,35 @@ struct OledAssetExchangeTests {
         #expect(single == [matrix])
     }
 
+    @Test func portablePairsPreserveOrderAndRemapDeduplicatedAssetIDs() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = OledAssetRepository(directory: root.appendingPathComponent("source"))
+        let destination = OledAssetRepository(directory: root.appendingPathComponent("destination"))
+        let a = OledAsset(name: "Series-A", frames: frames, width: 2, height: 1)
+        let b = OledAsset(name: "Series-B", frames: frames, recipe: .init(brightness: 0.8), width: 2, height: 1)
+        let left = try await source.save(a)
+        let right = try await source.save(b)
+        let known = try await destination.importAsset(.init(name: "Existing", frames: frames, width: 2, height: 1))
+        let url = root.appendingPathComponent("pair.luthier-oled")
+        try await source.exportPackage([left, right], pairs: [.init(name: "Series", a: 0, b: 1)], to: url)
+        let manifest = try JSONDecoder().decode(OledAssetExchange.self, from: Data(contentsOf: url))
+        #expect(manifest.version == 2)
+        let imported = try await destination.importMatrixPackage(from: url)
+        let pair = try #require(imported.pairs.first)
+        #expect(pair.name == "Series")
+        #expect(imported.items[pair.a].asset.id == known.asset.id)
+        #expect(imported.items[pair.b].asset.recipe == right.recipe)
+        #expect(imported.items[pair.b].asset.id != right.id)
+        let repeated = try await destination.importMatrixPackage(from: url)
+        #expect(repeated.items.allSatisfy { !$0.inserted })
+        let before = try await destination.summaries()
+        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json["pairs"] = [["name": "Broken", "a": 0, "b": 42]]
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        await #expect(throws: (any Error).self) { try await destination.importMatrixPackage(from: url) }
+        #expect(try await destination.summaries() == before)
+    }
+
     @Test func reimportRespectsTimingAndTheCurrentSavedRecipe() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let library = OledAssetRepository(directory: root)

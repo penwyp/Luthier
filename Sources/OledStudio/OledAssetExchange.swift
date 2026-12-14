@@ -20,9 +20,33 @@ private enum ExchangeError: LocalizedError {
 /// A portable snapshot. Repository identifiers and upload receipts stay local.
 public struct OledAssetExchange: Codable, Sendable {
     public static let packageExtension = "luthier-oled"
-    fileprivate static let currentVersion = 1
+    fileprivate static let currentVersion = 2
     public let version: Int
     public let assets: [Asset]
+    /// Package-local indexes, never library identifiers or device receipts.
+    package let pairs: [Pair]?
+
+    package struct Pair: Codable, Equatable, Sendable {
+        package let name: String
+        package let a: Int
+        package let b: Int
+
+        package init(name: String, a: Int, b: Int) {
+            self.name = name
+            self.a = a
+            self.b = b
+        }
+    }
+
+    fileprivate func validatePairs() throws {
+        for pair in pairs ?? [] {
+            guard !pair.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  assets.indices.contains(pair.a), assets.indices.contains(pair.b),
+                  assets[pair.a].assetKind == .rasterMedia, assets[pair.b].assetKind == .rasterMedia else {
+                throw ExchangeError.invalidPackage
+            }
+        }
+    }
 
     public struct Asset: Codable, Sendable {
         public let name: String
@@ -72,6 +96,10 @@ public extension OledAssetSummary {
 
 public extension OledAssetRepository {
     func exportPackage(_ assets: [OledAssetSummary], to url: URL) throws {
+        try exportPackage(assets, pairs: [], to: url)
+    }
+
+    package func exportPackage(_ assets: [OledAssetSummary], pairs: [OledAssetExchange.Pair], to url: URL) throws {
         guard !assets.isEmpty else { throw OledMediaError.invalidAsset }
         let entries = try assets.map { asset -> OledAssetExchange.Asset in
             try Task.checkCancellation()
@@ -89,7 +117,10 @@ public extension OledAssetRepository {
             return .init(name: asset.name, width: asset.width, height: asset.height, assetKind: asset.assetKind,
                          delays: delays, recipe: asset.recipe, rgbaLZFSE: compressed)
         }
-        let data = try JSONEncoder().encode(OledAssetExchange(version: OledAssetExchange.currentVersion, assets: entries))
+        let package = OledAssetExchange(version: pairs.isEmpty ? 1 : OledAssetExchange.currentVersion,
+                                        assets: entries, pairs: pairs.isEmpty ? nil : pairs)
+        try package.validatePairs()
+        let data = try JSONEncoder().encode(package)
         try Task.checkCancellation()
         try data.write(to: url, options: .atomic)
     }
@@ -100,19 +131,26 @@ public extension OledAssetRepository {
     }
 
     package func importPackageItems(from url: URL) throws -> [OledImportItem] {
+        try importMatrixPackage(from: url).items
+    }
+
+    package func importMatrixPackage(from url: URL) throws -> (items: [OledImportItem], pairs: [OledAssetExchange.Pair]) {
         try Task.checkCancellation()
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         guard let package = try? JSONDecoder().decode(OledAssetExchange.self, from: data), !package.assets.isEmpty else {
             throw ExchangeError.invalidPackage
         }
-        guard package.version == OledAssetExchange.currentVersion else { throw ExchangeError.unsupportedVersion(package.version) }
+        guard (1...OledAssetExchange.currentVersion).contains(package.version) else {
+            throw ExchangeError.unsupportedVersion(package.version)
+        }
+        try package.validatePairs()
         var imported = [OledImportItem]()
         do {
             for entry in package.assets {
                 try Task.checkCancellation()
                 imported.append(try importAsset(entry.unpack()))
             }
-            return imported
+            return (imported, package.pairs ?? [])
         } catch {
             // Unpack one asset at a time. Roll back only the fresh IDs created by this import.
             for item in imported where item.inserted { try? delete(id: item.asset.id) }

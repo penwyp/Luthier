@@ -229,6 +229,8 @@ extension StudioModel {
     }
 
     private func activate(_ id: UUID?) async {
+        stopMatrixRotation()
+        matrixLastRow.removeAll()
         let previousUpload = uploadTask
         uploadTask?.cancel()
         importMediaTask?.cancel()

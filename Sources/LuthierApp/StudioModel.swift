@@ -240,6 +240,17 @@ final class StudioModel {
     var oledAssignments: [String: [String: String]] {
         didSet { defaults.set(oledAssignments, forKey: "luthier.oledAssignments") }
     }
+    var oledAssetPairs: [OledAssetPair] {
+        didSet {
+            if let data = try? JSONEncoder().encode(oledAssetPairs) {
+                defaults.set(data, forKey: "luthier.oledAssetMatrix")
+            }
+        }
+    }
+    var matrixLastRow: [OledMatrixScope: UUID] = [:]
+    var matrixRotationSettings: OledMatrixRotationSettings?
+    var matrixRotating: Bool { matrixRotationSettings != nil }
+    var matrixRotationTask: Task<Void, Never>?
     var oledPlaylists: [String: OledPlaylist] {
         didSet { defaults.set(try? JSONEncoder().encode(oledPlaylists), forKey: "luthier.oledPlaylists") }
     }
@@ -333,6 +344,9 @@ final class StudioModel {
         self.workspaceNotifications = workspaceNotifications
         self.defaults = defaults
         dockVisibility = DockVisibility(rawValue: defaults.string(forKey: "luthier.dockVisibility") ?? "") ?? .window
+        oledAssetPairs = defaults.data(forKey: "luthier.oledAssetMatrix").flatMap {
+            try? JSONDecoder().decode([OledAssetPair].self, from: $0)
+        } ?? []
         oledPlaylists = defaults.data(forKey: "luthier.oledPlaylists").flatMap {
             try? JSONDecoder().decode([String: OledPlaylist].self, from: $0)
         } ?? [:]
@@ -583,6 +597,7 @@ final class StudioModel {
     }
 
     private func stopForLifecycle() -> Task<Void, Never> {
+        stopMatrixRotation()
         if let liveCleanupTask { return liveCleanupTask }
         cancelEffectPreview()
         cancelLiveEffect()
