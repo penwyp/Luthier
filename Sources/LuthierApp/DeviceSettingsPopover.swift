@@ -9,6 +9,8 @@ struct DeviceSettingsPopover: View {
     @State private var showEvents = false
     @State private var endpoints = ""
     @State private var copyStatus: String?
+    @AppStorage("luthier.menuBattery") private var menuBattery = true
+    @AppStorage("luthier.startInBackground") private var startInBackground = false
 
     var body: some View {
         ScrollView {
@@ -46,8 +48,18 @@ struct DeviceSettingsPopover: View {
                     }
                 }
                 Divider()
-                Toggle("开机自启", isOn: Binding(get: { studio.launchAtLogin }, set: studio.setLaunchAtLogin))
-                    .toggleStyle(.switch).controlSize(.small)
+                VStack(alignment: .leading, spacing: 8) {
+                    @Bindable var studio = studio
+                    Picker("Dock 图标", selection: $studio.dockVisibility) {
+                        ForEach(DockVisibility.allCases, id: \.self) { Text($0.rawValue) }
+                    }
+                    Toggle("菜单栏显示电量", isOn: $menuBattery)
+                    Toggle("开机自启", isOn: Binding(get: { studio.launchAtLogin }, set: studio.setLaunchAtLogin))
+                    Toggle("启动时不打开主窗口", isOn: $startInBackground)
+                    Text("关闭窗口后继续运行。从右上角菜单栏可重新打开或退出。")
+                        .font(.caption).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+                }
+                .toggleStyle(.switch).controlSize(.small)
                 HStack {
                     ThemedSecondaryButton("导出本机配置…", icon: "square.and.arrow.up", fullWidth: true) {
                         studio.localFileAction = .exportConfig

@@ -359,6 +359,28 @@ public actor OledAssetRepository {
         guard CGImageDestinationFinalize(writer) else { throw OledMediaError.invalidImage }
     }
 
+    /// Flatten edits at display resolution, leaving the originals and slot assignments intact.
+    package func merge(_ assets: [OledAssetSummary], name: String, spec: DisplaySpec) throws -> OledAssetSummary {
+        let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard spec.kind == .oled, !title.isEmpty, assets.count >= 2,
+              assets.allSatisfy({ $0.assetKind == .rasterMedia }),
+              assets.reduce(0, { $0 + $1.timeline(for: spec).count }) <= spec.maxFrames else {
+            throw OledMediaError.invalidAsset
+        }
+        var frames: [OledFrame] = []
+        for asset in assets {
+            try Task.checkCancellation()
+            guard try summary(asset.id).receipt.matches(asset.receipt) else { throw OledMediaError.invalidAsset }
+            let part = try animationForUpload(asset, spec: spec)
+            if let still = part.frames.first, part.frames.count == 1 {
+                frames.append(OledFrame(rgba: still.rgba, delayMs: 1_000))
+            } else {
+                frames.append(contentsOf: part.frames)
+            }
+        }
+        return try save(OledAsset(name: title, frames: frames, width: spec.width, height: spec.height))
+    }
+
     public func poster(assetID id: String, spec: OledSpec) throws -> CGImage {
         let root = try folder(id)
         let url = root.appendingPathComponent("poster.png")

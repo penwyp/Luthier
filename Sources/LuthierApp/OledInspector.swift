@@ -233,7 +233,7 @@ private struct OledThumbnail: View {
     }
 }
 
-private struct OledPoster: View {
+struct OledPoster: View {
     let cache: PosterCache
     let asset: OledAssetSummary
     let spec: OledSpec
@@ -314,7 +314,7 @@ struct OledInspector: View {
             }
         }
         if supportsSlots, let roles = spec.dualSlotRoles(swapped: studio.dualSlotSwapped) {
-            InspectorSection("双槽互动", icon: "arrow.triangle.2.circlepath") {
+            InspectorSection("双槽播放", icon: "arrow.triangle.2.circlepath") {
                 OledInteractionControls(studio: studio, spec: spec, idle: roles.idle, active: roles.active)
             }
         }
@@ -412,29 +412,65 @@ struct OledInteractionControls: View {
         let hasEvents = studio.capability((any KeyEventSource).self) != nil
         let mode = studio.configuredDualSlotMode
         return VStack(alignment: .leading, spacing: 9) {
+            SegmentedControlRow(options: [false, true], selection: $studio.rotation.selected) {
+                $0 ? "自动轮播" : "双槽互动"
+            }
+            .accessibilityLabel("双槽播放方式")
+            .disabled(studio.busy || studio.isUploading)
             HStack {
-                Text(studio.isInteractionActive ? "运行中" : "自动启用")
+                Text(studio.isRotating ? "正在播放 · \(studio.activeOledSlot ?? "…")" :
+                     studio.isInteractionActive ? "运行中" : "自动启用")
                 Spacer()
-                Toggle("双槽互动", isOn: Binding(get: { studio.dualSlotEnabled }, set: studio.setDualSlotEnabled))
+                Toggle(studio.rotation.selected ? "自动轮播" : "双槽互动",
+                       isOn: Binding(get: { studio.dualSlotEnabled }, set: studio.setDualSlotEnabled))
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     .disabled(studio.busy || studio.isUploading)
             }
-            if !hasEvents {
+            if !hasEvents && !studio.rotation.selected {
                 Text("按键事件通道不可用。请检查输入监控权限并重新连接键盘。")
                     .foregroundStyle(theme.accentText)
-            } else if studio.isInteractionActive {
-                Text("关闭互动后可修改设置").foregroundStyle(theme.muted)
+            } else if studio.isInteractionActive || studio.isRotating {
+                Text("关闭后可修改设置").foregroundStyle(theme.muted)
             } else if mode == nil {
                 let pending = [idle, active].filter { !studio.isOledSynced($0) }.joined(separator: "、")
                 Text("待同步槽位 \(pending)" + (studio.dualSlotEnabled ? " · 同步后自动开启" : ""))
                     .foregroundStyle(theme.muted)
             } else if studio.dualSlotRecoveryPending {
-                Text("等待键盘恢复连接，连接后自动回到待机槽 \(idle)").foregroundStyle(theme.muted)
+                Text("等待键盘连接后自动恢复").foregroundStyle(theme.muted)
             } else if studio.dualSlotEnabled {
-                StudioChip(title: "已暂停 · 恢复互动", icon: "play.fill", compact: true) {
+                StudioChip(title: "已暂停 · 恢复播放", icon: "play.fill", compact: true) {
                     studio.setDualSlotEnabled(true)
                 }.disabled(studio.busy || studio.isUploading)
             }
+            if studio.rotation.selected {
+                VStack(spacing: 9) {
+                    SegmentedControlRow(options: [false, true], selection: $studio.rotation.random) {
+                        $0 ? "随机" : "顺序循环"
+                    }
+                    HStack {
+                        Text("切换间隔").foregroundStyle(theme.muted)
+                        Spacer()
+                        ThemedSelectMenu("切换间隔", options: SlotRotationSettings.intervals,
+                                         selection: $studio.rotation.seconds, compact: true) {
+                            $0 < 60 ? "\($0) 秒" : "\($0 / 60) 分钟"
+                        }
+                    }
+                }
+                .disabled(studio.isRotating || studio.busy || studio.isUploading)
+                Text(studio.rotation.random ? "每次随机选 A 或 B，抽到当前槽就继续播放。只切换已同步的槽位。" :
+                     "按 A → B → A 循环。只切换已同步的槽位，后台运行时也会播放。")
+                    .font(.caption).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+            } else {
+                interactionSettings(trigger: trigger, triggers: triggers, cycleMs: cycleMs)
+            }
+        }
+        .font(.system(size: 12))
+    }
+
+    private func interactionSettings(trigger: DualSlotInteractionEngine.Trigger,
+                                     triggers: [DualSlotInteractionEngine.Trigger], cycleMs: Int?) -> some View {
+        @Bindable var studio = studio
+        return VStack(alignment: .leading, spacing: 9) {
             Group {
                 HStack {
                     Text("待机 \(idle) → 触发 \(active)").lineLimit(1)
@@ -468,7 +504,6 @@ struct OledInteractionControls: View {
             Text("固件无播完回执，轮次时长按活跃槽位快照与校准推算。")
                 .font(.caption).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
         }
-        .font(.system(size: 12))
     }
 
     @ViewBuilder private func playbackSettings(cycleMs: Int?) -> some View {
@@ -684,7 +719,7 @@ private struct OledSlotCard: View {
 
     private var title: String {
         let label = "槽位 \(slot)"
-        guard let roles = spec.dualSlotRoles(swapped: studio.dualSlotSwapped) else { return label }
+        guard !studio.rotation.selected, let roles = spec.dualSlotRoles(swapped: studio.dualSlotSwapped) else { return label }
         if slot == roles.idle { return label + " · 待机" }
         if slot == roles.active { return label + " · 触发" }
         return label
@@ -786,6 +821,7 @@ private struct OledAssetGrid: View {
     let spec: OledSpec
     @State private var importing = false
     @State private var packagesOnly = false
+    @State private var merging = false
     @State private var targetDrop = false
     @State private var crop = OledCropMode.cover
 
@@ -798,6 +834,11 @@ private struct OledAssetGrid: View {
             HStack {
                 StudioSectionTitle(title: "素材库", icon: "photo.on.rectangle")
                 Spacer()
+                if spec.kind == .oled {
+                    StudioChip(title: "合并", icon: "rectangle.stack.badge.plus", compact: true) {
+                        merging = true
+                    }.disabled(studio.displayAssets.isEmpty || studio.importMediaTask != nil)
+                }
                 if spec.kind == .dotMatrix {
                     ThemedSelectMenu("缩放", options: OledCropMode.allCases, selection: $crop, compact: true) {
                         $0.fitTitle
@@ -862,9 +903,11 @@ private struct OledAssetGrid: View {
             Button("保存") { studio.renameAsset(id, to: title) }
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
+        .sheet(isPresented: $merging) { OledMergeSheet(studio: studio, spec: spec) }
         .sheet(item: $studio.videoImport) { batch in
             OledVideoImportSheet(batch: batch) { studio.importVideos(batch, choice: $0, calibration: $1) }
         }
+        .onChange(of: studio.selection) { merging = false }
         .onChange(of: studio.selection, initial: true) {
             if studio.videoImport?.device != studio.selection { studio.videoImport = nil }
         }
@@ -1165,6 +1208,10 @@ private struct OledPendingSyncBar: View {
             }
             Toggle("同步后立即显示", isOn: $showAfterSync)
                 .font(.caption).toggleStyle(.switch).controlSize(.mini)
+            if !studio.demo, studio.template?.oled?.kind == .oled {
+                Text("上传期间键灯可能持续闪烁，屏幕播放可能暂停。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             ThemedPrimaryButton(selection.title,
                                 icon: "arrow.up.circle", fullWidth: true) {
                 let queue = selection.pending.compactMap { id -> (String, OledAssetSummary)? in

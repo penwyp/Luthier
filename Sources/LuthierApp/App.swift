@@ -11,6 +11,7 @@ struct LuthierApplication: App {
     @NSApplicationDelegateAdaptor(StudioLifecycle.self) private var lifecycle
     private var studio: StudioModel { lifecycle.studio }
     @Environment(\.openWindow) private var openWindow
+    @AppStorage("luthier.menuBattery") private var menuBattery = true
 
     init() {
         if CommandLine.arguments.contains("--check-permissions") {
@@ -20,8 +21,22 @@ struct LuthierApplication: App {
     }
 
     var body: some Scene {
+        workspace
+        MenuBarExtra {
+            MenuBarQuickSwitcher(studio: studio)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: studio.isRotating ? "repeat" : "keyboard")
+                if menuBattery, let battery = studio.status.battery { Text("\(battery.percent)%") }
+            }
+            .accessibilityLabel("Luthier · \(studio.connectionTitle)")
+        }
+        .menuBarExtraStyle(.window)
+    }
+
+    private var workspace: some Scene {
         Window("Luthier", id: "studio") {
-            StudioWindow(studio: studio)
+            StudioWindow(lifecycle: lifecycle, studio: studio)
                 .frame(minWidth: 1110, minHeight: 660)
         }
         .defaultSize(width: 1330, height: 820)
@@ -35,18 +50,11 @@ struct LuthierApplication: App {
                     .disabled(!studio.isBoardDirty && studio.interruptedSlots.isEmpty)
             }
         }
-
-        MenuBarExtra {
-            MenuBarQuickSwitcher(studio: studio)
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "keyboard")
-                if let battery = studio.status.battery { Text("\(battery.percent)%") }
-            }
-            .accessibilityLabel("Luthier · \(studio.connectionTitle)")
-        }
-        .menuBarExtraStyle(.window)
     }
+}
+
+enum DockVisibility: String, CaseIterable {
+    case window = "主窗口打开时", always = "始终显示", never = "始终隐藏"
 }
 
 @MainActor
@@ -55,8 +63,27 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
         .appendingPathComponent("DemoKeymaps", isDirectory: true))
     private var signals: [any DispatchSourceSignal] = []
     private var terminating = false
+    var startInBackground = UserDefaults.standard.bool(forKey: "luthier.startInBackground")
+    var windowOpen = false { didSet { updateDock() } }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func updateDock() {
+        let visible = studio.dockVisibility == .always || (studio.dockVisibility == .window && windowOpen)
+        let policy: NSApplication.ActivationPolicy = visible ? .regular : .accessory
+        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+    }
+
+    // terminateLater runs a nested AppKit loop. Enter it outside the main dispatch
+    // queue so prepareToQuit can still resume on the main actor.
+    static func requestQuit() {
+        RunLoop.main.perform {
+            MainActor.assumeIsolated { NSApp.terminate(nil) }
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        updateDock()
         if let image = studio.appIcon.image { NSApp.applicationIconImage = image }
         let bundle = Bundle.main
         StudioLogger.shared.log("app.launched", [
@@ -71,7 +98,7 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
         for number in [SIGTERM, SIGINT] {
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { Task { @MainActor in NSApp.terminate(nil) } }
+            source.setEventHandler { Self.requestQuit() }
             source.resume()
             signals.append(source)
         }
@@ -126,15 +153,19 @@ enum KeyEventPolicy {
 
 private struct WindowVisibilityObserver: NSViewRepresentable {
     let studio: StudioModel
+    let lifecycle: StudioLifecycle
 
     final class Host: NSView {
         weak var studio: StudioModel?
+        weak var lifecycle: StudioLifecycle?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             let center = NotificationCenter.default
             center.removeObserver(self)
             if let window {
+                center.addObserver(self, selector: #selector(windowClosed), name: NSWindow.willCloseNotification, object: window)
+                center.addObserver(self, selector: #selector(windowOpened), name: NSWindow.didBecomeKeyNotification, object: window)
                 for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
                              NSWindow.didDeminiaturizeNotification] {
                     center.addObserver(self, selector: #selector(updateVisibility(_:)), name: name, object: window)
@@ -148,6 +179,15 @@ private struct WindowVisibilityObserver: NSViewRepresentable {
             Task { @MainActor [weak self] in self?.updateVisibility() }
         }
 
+        @objc private func windowClosed() {
+            lifecycle?.windowOpen = false
+            studio?.isWindowVisible = false
+        }
+
+        @objc private func windowOpened() {
+            lifecycle?.windowOpen = true
+        }
+
         @objc private func updateVisibility(_ notification: Notification? = nil) {
             guard let studio else { return }
             studio.isAppActive = NSApp.isActive
@@ -159,6 +199,7 @@ private struct WindowVisibilityObserver: NSViewRepresentable {
     func makeNSView(context: Context) -> Host {
         let view = Host()
         view.studio = studio
+        view.lifecycle = lifecycle
         return view
     }
 
@@ -166,6 +207,8 @@ private struct WindowVisibilityObserver: NSViewRepresentable {
 }
 
 private struct StudioWindow: View {
+    let lifecycle: StudioLifecycle
+    @Environment(\.dismiss) private var dismiss
     @Bindable var studio: StudioModel
     @State private var page: StudioPage = .lighting
     @State private var settings = false
@@ -202,7 +245,16 @@ private struct StudioWindow: View {
         }
         .overlay(alignment: .bottom) { notice }
         .background { studio.theme.background.ignoresSafeArea() }
-        .background { WindowVisibilityObserver(studio: studio) }
+        .background { WindowVisibilityObserver(studio: studio, lifecycle: lifecycle) }
+        .onAppear {
+            if lifecycle.startInBackground {
+                lifecycle.startInBackground = false
+                Task { @MainActor in dismiss() }
+            } else {
+                lifecycle.windowOpen = true
+            }
+        }
+        .onChange(of: studio.dockVisibility) { lifecycle.updateDock() }
         .onChange(of: studio.openOledWorkspace, initial: true) {
             if studio.openOledWorkspace { page = .lighting }
         }

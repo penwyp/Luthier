@@ -98,6 +98,18 @@ struct MenuBarQuickSwitcher: View {
                     .buttonStyle(PanelButton(selected: studio.activeOledSlot == slot.id, width: 66))
             }
         }
+        if studio.rotation.selected {
+            HStack {
+                Text(studio.isRotating ? "轮播中 · \(studio.activeOledSlot ?? "…")" :
+                     studio.configuredDualSlotMode == nil ? "轮播 · 等待同步" : "轮播已暂停")
+                Spacer()
+                Button(studio.isRotating ? "暂停轮播" : "开始轮播") {
+                    studio.setDualSlotEnabled(!studio.isRotating)
+                }
+                .buttonStyle(PanelButton(selected: studio.isRotating, width: 88))
+                .disabled(!studio.canWriteHardware || (!studio.isRotating && studio.configuredDualSlotMode == nil))
+            }
+        }
         if oled.nativePresets > 0 {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
                 ForEach(0..<oled.nativePresets, id: \.self) { index in
@@ -131,7 +143,7 @@ struct MenuBarQuickSwitcher: View {
                     Label("打开主窗口", systemImage: "macwindow")
                 }
                 .buttonStyle(PanelButton(selected: false, height: 34))
-                Button { NSApp.terminate(nil) } label: {
+                Button { StudioLifecycle.requestQuit() } label: {
                     Label("退出 Luthier", systemImage: "power")
                 }
                 .buttonStyle(PanelButton(selected: false, height: 34))

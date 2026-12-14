@@ -195,7 +195,7 @@ struct LightingWorkspace: View {
         case .restoringLighting: return studio.lightingRestoreHint ?? "正在恢复键盘灯效…"
         case .oledSyncing: return "\(studio.displayTitle) 正在同步"
         case .oledSpectrum: return "\(studio.displayTitle) · 实时频谱"
-        case .oledInteraction: return "\(studio.displayTitle) · 双槽互动"
+        case .oledInteraction: return "\(studio.displayTitle) · " + (studio.isRotating ? "双槽轮播" : "双槽互动")
         case .idle: break
         }
         if page == .onboard {

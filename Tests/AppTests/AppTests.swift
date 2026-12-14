@@ -524,6 +524,37 @@ struct StudioModelTests {
         #expect(!studio.isOledSynced(second))
     }
 
+    @Test func rotationRespectsInterruptedSlotsAndRestoresPerDevice() async throws {
+        let suite = "LuthierTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (studio, simulator) = try demoStudio(StudioModel(defaults: defaults))
+        let asset = try #require(OledLibraryStore.builtIns.first)
+        studio.assets = [asset]
+        studio.assignAsset(asset.id, to: "A")
+        studio.assignAsset(asset.id, to: "B")
+        studio.rotation = .init(selected: true, random: false, seconds: 30)
+        #expect(studio.configuredDualSlotMode == nil)
+        studio.syncOledSlots([("A", asset), ("B", asset)])
+        await studio.uploadTask?.value
+        #expect(studio.isRotating && !studio.isInteractionActive)
+        #expect(await simulator.snapshot().selectedSlot == "A")
+        try await studio.stopInteraction()
+        studio.mirror?.interruptedOledSlots = ["B"]
+        await studio.restoreDualSlotIfReady()
+        #expect(!studio.isRotating && studio.configuredDualSlotMode == nil)
+        studio.mirror?.interruptedOledSlots = []
+        #expect(studio.scheduleDualSlotRecovery(after: TransportError.nak))
+        studio.retryDualSlotIfNeeded()
+        await studio.operationTask?.value
+        #expect(studio.isRotating)
+        studio.setDualSlotEnabled(false)
+        await studio.operationTask?.value
+        #expect(!studio.isRotating)
+        let (restored, _) = try demoStudio(StudioModel(defaults: defaults))
+        #expect(restored.rotation.selected && restored.rotation.seconds == 30 && !restored.dualSlotEnabled)
+    }
+
     @Test func dualSlotAutoStartsRestoresAndHonorsExplicitOptOut() async throws {
         let suite = "LuthierTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))

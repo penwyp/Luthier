@@ -5,6 +5,13 @@ import OledStudio
 import StateStore
 import UniformTypeIdentifiers
 
+struct SlotRotationSettings: Codable, Equatable {
+    static let intervals = [10, 30, 60, 120, 300, 600, 900, 1800, 3600]
+    var selected = false
+    var random = false
+    var seconds = 60
+}
+
 @MainActor
 extension StudioModel {
     // The first custom slot can share its page with the factory presets.
@@ -32,6 +39,7 @@ extension StudioModel {
     }
     var isSpectrumActive: Bool { if case .spectrum = oledMode { true } else { false } }
     var isInteractionActive: Bool { if case .dualSlot = oledMode { true } else { false } }
+    var isRotating: Bool { if case .rotation = oledMode { true } else { false } }
 
     var displayAssets: [OledAssetSummary] {
         let kind: DisplayAssetKind = template?.oled?.kind == .dotMatrix ? .pixelMatrix : .rasterMedia
@@ -132,6 +140,21 @@ extension StudioModel {
         return dualSlotPreferences[key] ?? true
     }
 
+    var rotation: SlotRotationSettings {
+        get {
+            guard let key = dualSlotPreferenceKey, let saved = rotationPreferences[key],
+                  SlotRotationSettings.intervals.contains(saved.seconds) else { return .init() }
+            return saved
+        }
+        set {
+            guard let key = dualSlotPreferenceKey, !busy, !isUploading else { return }
+            rotationPreferences[key] = newValue
+            dualSlotRecoveryPending = false
+            if dualSlotEnabled, let mode = configuredDualSlotMode { setInteraction(mode) }
+            else if isInteractionActive || isRotating { setInteraction(nil) }
+        }
+    }
+
     var availableDualSlotTriggers: [DualSlotInteractionEngine.Trigger] {
         template?.layout.resolvedKnobs.isEmpty != false ? [.typing, .enter, .screen] : [.typing, .enter, .screen, .knob]
     }
@@ -141,8 +164,15 @@ extension StudioModel {
     }
 
     var configuredDualSlotMode: DualSlotInteractionEngine.Mode? {
-        guard let spec = template?.oled, let roles = spec.dualSlotRoles(swapped: dualSlotSwapped),
-              capability((any OledSlots).self) != nil, capability((any KeyEventSource).self) != nil else { return nil }
+        guard let spec = template?.oled, capability((any OledSlots).self) != nil else { return nil }
+        if rotation.selected {
+            guard let pair = spec.dualSlotRoles(swapped: false),
+                  isOledSynced(pair.idle), isOledSynced(pair.active) else { return nil }
+            return .rotation(first: pair.idle, second: pair.active,
+                             interval: .seconds(rotation.seconds), random: rotation.random)
+        }
+        guard let roles = spec.dualSlotRoles(swapped: dualSlotSwapped),
+              capability((any KeyEventSource).self) != nil else { return nil }
         let options = DualSlotOptions(playbackMode: dualSlotPlaybackMode,
                                       cycleDuration: uploadedCycleMs(roles.active).map { .milliseconds($0) },
                                       finishCycleBeforeReturn: dualSlotFinishCycle, oneShotRetrigger: dualSlotOneShotRetrigger)
@@ -155,7 +185,7 @@ extension StudioModel {
         dualSlotPreferences[key] = enabled
         if !enabled { dualSlotRecoveryPending = false }
         if enabled, let mode = configuredDualSlotMode { setInteraction(mode) }
-        if !enabled, isInteractionActive { setInteraction(nil) }
+        if !enabled, isInteractionActive || isRotating { setInteraction(nil) }
     }
 
     // Called inside activation or upload, which already owns the device operation.
@@ -200,6 +230,10 @@ extension StudioModel {
     }
 
     func setInteraction(_ mode: DualSlotInteractionEngine.Mode?) {
+        if case .rotation = mode, mode != configuredDualSlotMode {
+            message = "请先同步两个槽位再开启轮播"
+            return
+        }
         if case let .dualSlot(active, idle, _, _, _, _) = mode,
            active == idle || !isOledSynced(active) || !isOledSynced(idle) {
             message = "请先为槽位 A 和 B 分配并同步素材"
@@ -212,7 +246,8 @@ extension StudioModel {
             guard !sleeping, !quitting else { return }
             do { try await startInteraction(mode, on: device) }
             catch {
-                if case .dualSlot = mode, scheduleDualSlotRecovery(after: error) { return }
+                if case .spectrum = mode { throw error }
+                if scheduleDualSlotRecovery(after: error) { return }
                 throw error
             }
         }
@@ -226,13 +261,19 @@ extension StudioModel {
             Task { @MainActor [weak self] in
                 if self?.interactionToken == token { self?.oledSpectrumLevels = values }
             }
+        }, onSlot: { [weak self] slot in
+            Task { @MainActor [weak self] in
+                guard let self, interactionToken == token else { return }
+                didDisplaySlot(slot)
+            }
         }) { [weak self] error in
             Task { @MainActor in
                 guard self?.interactionToken == token else { return }
                 let reason = String(describing: error)
                 StudioLogger.shared.log("oled.interactionFailed", ["error": reason])
                 self?.oledMode = nil
-                if case .dualSlot = mode, self?.scheduleDualSlotRecovery(after: error) == true { return }
+                if case .spectrum = mode { self?.errorMessage = reason; return }
+                if self?.scheduleDualSlotRecovery(after: error) == true { return }
                 self?.errorMessage = reason
             }
         }
@@ -247,7 +288,7 @@ extension StudioModel {
             dualSlotFinishCycle = options.finishCycleBeforeReturn
             dualSlotOneShotRetrigger = options.oneShotRetrigger
         }
-        StudioLogger.shared.log("oled.interactionStarted", ["mode": isInteractionActive ? "dualSlot" : "spectrum"])
+        StudioLogger.shared.log("oled.interactionStarted", ["mode": isRotating ? "rotation" : isInteractionActive ? "dualSlot" : "spectrum"])
     }
 
     func stopInteraction() async throws {
@@ -392,7 +433,7 @@ extension StudioModel {
             message = "请等画板保存完成后再同步"
             return
         }
-        let resumeInteraction = isInteractionActive || showAfterSync
+        let resumeInteraction = isInteractionActive || isRotating || showAfterSync
         let previousPreset = activeNativePreset
         let previousSlot = activeOledSlot
         let previousPage = status.oledPage
@@ -450,7 +491,6 @@ extension StudioModel {
                             }
                         }
                         lastSynced = slot
-                        didDisplaySlot(slot)
                         updateSyncItem(slot, .succeeded)
                         if asset == nil { message = "槽位 \(slot) 已重置为黑屏，本地素材已保留" }
                     } catch is CancellationError {
@@ -460,6 +500,11 @@ extension StudioModel {
                         StudioLogger.shared.log("oled.uploadFailed", ["slot": slot, "error": String(describing: error)])
                         updateSyncItem(slot, .failed(error.localizedDescription))
                         message = "槽位 \(slot) 同步失败 · \(error.localizedDescription)"
+                        // A failed transfer can leave the device in an unknown state.
+                        // Do not risk the other copy or issue a playback command.
+                        for item in next where syncState(item.id) == .pending { updateSyncItem(item.id, .cancelled) }
+                        lastSynced = nil
+                        break
                     }
                 }
                 try Task.checkCancellation()
@@ -566,12 +611,13 @@ extension StudioModel {
         guard !isUploading, let template, template.oled?.slots.contains(where: { $0.id == slot }) == true,
               assets.contains(where: { $0.id == id }) else { return }
         oledAssignments[template.id, default: [:]][slot] = id
+        if isRotating, !isOledSynced(slot) { setInteraction(nil) }
         if oledPreviewSlot == slot { previewOledSlot(slot) }
     }
 
     func unassignOledSlot(_ slot: String) {
         guard !isUploading, let template, oledAssignments[template.id]?[slot] != nil else { return }
-        var stop = activeOledSlot == slot
+        var stop = activeOledSlot == slot || isRotating
         if case let .dualSlot(active, idle, _, _, _, _) = oledMode {
             stop = stop || slot == active || slot == idle
         }
@@ -612,6 +658,7 @@ extension StudioModel {
     func editRecipe(_ recipe: OledRecipe, for id: String) {
         guard let index = assets.firstIndex(where: { $0.id == id }), assets[index].recipe != recipe else { return }
         guard assets[index].recipeRevision < .max else { present(OledMediaError.invalidAsset); return }
+        pauseRotationIfAssigned(id)
         assets[index].recipe = recipe
         // Until the first pixel save creates the manifest there is no recipe file to update.
         if assets[index].contentRevision == 0, let draft = unsavedPixels[id] {
@@ -667,7 +714,14 @@ extension StudioModel {
         }
     }
 
+    private func pauseRotationIfAssigned(_ id: String) {
+        if isRotating, let template, oledAssignments[template.id]?.values.contains(id) == true {
+            setInteraction(nil)
+        }
+    }
+
     func deleteAsset(_ id: String) {
+        pauseRotationIfAssigned(id)
         let saving = pixelSaveTasks.removeValue(forKey: id)
         saving?.cancel()
         unsavedPixels[id] = nil

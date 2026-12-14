@@ -17,7 +17,7 @@ enum HardwareActivity: Equatable {
         switch self {
         case .idle: "正在处理键盘操作"
         case .directLighting: "Mac 动画正在播放"
-        case .oledInteraction: "OLED 双槽互动正在运行"
+        case .oledInteraction: "OLED 双槽播放正在运行"
         case .oledSpectrum: "OLED 实时频谱正在运行"
         case .oledSyncing: "OLED 正在同步中"
         case .restoringLighting: "正在恢复键盘灯效…"
@@ -46,6 +46,9 @@ final class StudioModel {
     let store: StateStore
     private let workspaceNotifications: NotificationCenter
     let defaults: UserDefaults
+    var dockVisibility: DockVisibility {
+        didSet { defaults.set(dockVisibility.rawValue, forKey: "luthier.dockVisibility") }
+    }
     let demoKeymapDirectory: URL?
     let registry: DriverRegistry
     let library: OledAssetRepository
@@ -211,7 +214,7 @@ final class StudioModel {
         if directState == .restoring { return .restoringLighting }
         if isDirect { return .directLighting }
         switch oledMode {
-        case .dualSlot: return .oledInteraction
+        case .dualSlot, .rotation: return .oledInteraction
         case .spectrum: return .oledSpectrum
         case nil: return .idle
         }
@@ -239,6 +242,9 @@ final class StudioModel {
     }
     var dualSlotPreferences: [String: Bool] {
         didSet { defaults.set(dualSlotPreferences, forKey: "luthier.dualSlotEnabled") }
+    }
+    var rotationPreferences: [String: SlotRotationSettings] {
+        didSet { defaults.set(try? JSONEncoder().encode(rotationPreferences), forKey: "luthier.slotRotation") }
     }
     var dualSlotTrigger: DualSlotInteractionEngine.Trigger {
         didSet { defaults.set(dualSlotTrigger.rawValue, forKey: "luthier.dualSlotTrigger") }
@@ -321,6 +327,10 @@ final class StudioModel {
         self.store = store
         self.workspaceNotifications = workspaceNotifications
         self.defaults = defaults
+        dockVisibility = DockVisibility(rawValue: defaults.string(forKey: "luthier.dockVisibility") ?? "") ?? .window
+        rotationPreferences = defaults.data(forKey: "luthier.slotRotation").flatMap {
+            try? JSONDecoder().decode([String: SlotRotationSettings].self, from: $0)
+        } ?? [:]
         effectPresets = defaults.data(forKey: Self.effectPresetsKey).flatMap {
             try? JSONDecoder().decode([String: DynamicEffectValue].self, from: $0)
         } ?? [:]
@@ -400,7 +410,10 @@ final class StudioModel {
                 guard let self else { return }
                 sleeping = false
                 await liveCleanupTask?.value
-                if demo { await syncClock(on: device) }
+                if demo {
+                    await syncClock(on: device)
+                    await restoreDualSlotIfReady()
+                }
                 else { requestRescan() }
             }
         }
@@ -533,7 +546,7 @@ final class StudioModel {
             configuration.createsNewApplicationInstance = true
             do {
                 _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-                NSApp.terminate(nil)
+                StudioLifecycle.requestQuit()
             } catch {
                 relaunching = false
                 present(error)

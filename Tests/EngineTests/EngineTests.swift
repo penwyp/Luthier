@@ -170,6 +170,45 @@ struct OledStudioTests {
         OledFrame(rgba: Array(repeating: pixel, count: 8).flatMap { $0 }, delayMs: delay)
     }
 
+    @Test func mergeFlattensEditsInOrderAndRejectsOverflow() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = OledAssetRepository(directory: directory)
+        let spec = try smallOledSpec()
+        let red = oledFrame([255, 0, 0, 255], delay: 110)
+        let blue = oledFrame([0, 0, 255, 255], delay: 90)
+        var edit = OledRecipe()
+        edit.trimStart = 1
+        edit.brightness = 0.5
+        let a = try await library.save(.init(name: "A", frames: [red, blue, red], recipe: edit, width: 4, height: 2))
+        let b = try await library.save(.init(name: "B", frames: [red], width: 4, height: 2))
+        let merged = try await library.merge([b, a, b], name: "BAB", spec: spec)
+        let result = try await library.animationForUpload(merged, spec: spec)
+        let original = try await library.animationForUpload(a, spec: spec)
+        #expect(result.frames.map(\.delayMs) == [1000, 90, 110, 1000])
+        #expect(Array(result.frames[1...2]) == original.frames)
+        #expect(merged.id != a.id && merged.id != b.id)
+        await #expect(throws: OledMediaError.self) {
+            try await library.merge([a, b, a], name: "too many", spec: spec)
+        }
+    }
+
+    @Test func rotationOnlyChangesTheDisplayedSlotAndStopsCleanly() async throws {
+        let template = try #require(try isolatedTemplates().load().templates.first { $0.id == "asus.rog.azoth-extreme-se.ansi" })
+        let simulator = try SimulatedDevice(template: template)
+        let engine = DualSlotInteractionEngine()
+        try await engine.start(device: simulator, mode: .rotation(first: "A", second: "B", interval: .milliseconds(200), random: false))
+        #expect(await simulator.snapshot().selectedSlot == "A")
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await simulator.snapshot().selectedSlot != "B", ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await engine.stop()
+        try await Task.sleep(for: .milliseconds(250))
+        let state = await simulator.snapshot()
+        #expect(state.selectedSlot == "B" && state.oledSlots.isEmpty)
+    }
+
     @Test func quantizedPreviewAndEncoding() throws {
         let pixel: [UInt8] = [255, 127, 26, 255]
         let rgba = Array(repeating: pixel, count: OledEncoder.width * OledEncoder.height).flatMap { $0 }

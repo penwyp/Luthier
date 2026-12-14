@@ -400,10 +400,7 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
     public func showSlot(_ slotID: String) async throws {
         let (_, slot) = try oledSlot(slotID)
         try await mutate("oledSlot", markDirty: false, change: { $0.settings["oledPage"] = slot.page }) { device in
-            let mirror = try await device.store.load(serial: device.serial())
-            guard mirror.interruptedOledSlots?.contains(slotID) != true else {
-                throw DeviceError.invalidArgument("Upload a complete animation before playing this slot")
-            }
+            try await device.checkPageReady(slot.page)
             try await device.ack(RogFrame.enablePage(slot.page, enabled: true))
             try await device.ack(RogFrame.showPage(slot.page))
             try await device.ack(RogFrame.playSlot(opcode: slot.opcode))
@@ -427,14 +424,30 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
     public func setOledPage(_ page: UInt8, enabled: Bool) async throws {
         try require(template.capabilities.oledSlots, "OLED slots")
         guard page <= 4 else { throw DeviceError.invalidArgument("OLED page") }
-        try await setting("oledPageEnabled.\(page)", enabled ? 1 : 0, RogFrame.enablePage(page, enabled: enabled),
-                          profileScoped: false)
+        let key = "oledPageEnabled.\(page)"
+        try await mutate(key, change: { $0.settings[key] = enabled ? 1 : 0 }) { device in
+            if enabled { try await device.checkPageReady(page) }
+            try await device.ack(RogFrame.enablePage(page, enabled: enabled))
+        }
     }
 
     public func showOledPage(_ page: UInt8) async throws {
         try require(template.capabilities.oledSlots, "OLED slots")
         guard page <= 4 else { throw DeviceError.invalidArgument("OLED page") }
-        try await setting("oledPage", page, RogFrame.showPage(page), markDirty: false, profileScoped: false)
+        try await mutate("oledPage", markDirty: false, change: { $0.settings["oledPage"] = page }) { device in
+            try await device.checkPageReady(page)
+            try await device.ack(RogFrame.showPage(page))
+        }
+    }
+
+    // Page restoration (e.g. on leaving spectrum mode) must respect interrupted uploads too.
+    private func checkPageReady(_ page: UInt8) async throws {
+        let mirror = try await store.load(serial: serial())
+        if template.oled?.slots.contains(where: {
+            $0.page == page && mirror.interruptedOledSlots?.contains($0.id) == true
+        }) == true {
+            throw DeviceError.invalidArgument("请先完成中断的 OLED 上传")
+        }
     }
 
     public func configureSpectrum(layout: UInt8, style: UInt8) async throws {

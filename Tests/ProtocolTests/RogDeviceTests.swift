@@ -104,6 +104,9 @@ struct RogDeviceTests {
         #expect(try await store.load(serial: "TEST-1").oledReceipts.isEmpty)
         #expect(try await store.load(serial: "TEST-1").oledSlotTimings.isEmpty)
         await #expect(throws: DeviceError.self) { try await device.showSlot("B") }
+        await #expect(throws: DeviceError.self) { try await device.showOledPage(4) }
+        await #expect(throws: DeviceError.self) { try await device.setOledPage(4, enabled: true) }
+        await #expect(throws: DeviceError.self) { try await device.commitToFlash() }
         #expect(probe.withLock { $0.completedSlots }.isEmpty)
         try await device.upload(still, to: "B")
         #expect(probe.withLock { $0.completedSlots } == [0x6b])

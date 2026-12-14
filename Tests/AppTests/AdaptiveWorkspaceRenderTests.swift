@@ -56,6 +56,12 @@ struct AdaptiveWorkspaceRenderTests {
         studio.assets = [asset]
         studio.assignAsset(asset.id, to: "A")
         try await check(OledSyncFooter(studio: studio), theme, "中断恢复", 344, 120)
+        let spec = try #require(template.oled)
+        studio.assets = OledAssetRepository.builtIns
+        studio.rotation = .init(selected: true)
+        try await check(OledInteractionControls(studio: studio, spec: spec, idle: "A", active: "B"),
+                        theme, "自动轮播", 306, 216)
+        try await check(OledMergeSheet(studio: studio, spec: spec), theme, "合并动画", 716, 460)
     }
 
     @Test(.serialized, arguments: AppTheme.allCases)

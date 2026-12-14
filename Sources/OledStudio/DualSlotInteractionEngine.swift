@@ -106,6 +106,7 @@ public actor DualSlotInteractionEngine {
     public enum Mode: Sendable, Equatable {
         case dualSlot(active: String, idle: String, duration: Duration, knobPress: UInt8 = 2, trigger: Trigger = .any,
                       options: DualSlotOptions = .init())
+        case rotation(first: String, second: String, interval: Duration, random: Bool)
         case spectrum(style: UInt8)
     }
 
@@ -136,8 +137,11 @@ public actor DualSlotInteractionEngine {
 
     package func startReportingFailure(device: any KeyboardDevice, mode: Mode,
                                        onLevels: (@Sendable ([UInt8]) -> Void)?,
+                                       onSlot: (@Sendable (String) -> Void)? = nil,
                                        onError: @escaping @Sendable (any Error) -> Void) async throws {
-        try await gate.perform { try await self.begin(device: device, mode: mode, onLevels: onLevels, onError: onError) }
+        try await gate.perform {
+            try await self.begin(device: device, mode: mode, onLevels: onLevels, onSlot: onSlot, onError: onError)
+        }
     }
 
     public func stop() async throws {
@@ -145,15 +149,23 @@ public actor DualSlotInteractionEngine {
     }
 
     private func begin(device: any KeyboardDevice, mode: Mode,
-                       onLevels: (@Sendable ([UInt8]) -> Void)?, onError: (@Sendable (any Error) -> Void)?) async throws {
+                       onLevels: (@Sendable ([UInt8]) -> Void)?, onSlot: (@Sendable (String) -> Void)?,
+                       onError: (@Sendable (any Error) -> Void)?) async throws {
         try await finish()
-        guard let source = device.capability((any KeyEventSource).self) else {
-            throw DeviceError.unsupported("OLED interaction requires keyboard events")
-        }
         let slots = device.capability((any OledSlots).self)
+        let id = UUID()
+        let source: any KeyEventSource
         let spectrum = device.capability((any OledSpectrum).self)
         switch mode {
+        case let .rotation(first, second, interval, random):
+            try await beginRotation(device: device, first: first, second: second, interval: interval,
+                                    random: random, id: id, onSlot: onSlot)
+            self.mode = mode
+            runID = id
+            reportError = onError
+            return
         case let .dualSlot(active, idle, duration, _, _, options):
+            source = try eventSource(for: device)
             guard let slots, active != idle, duration > .zero else {
                 throw DeviceError.invalidArgument("dual-slot configuration")
             }
@@ -163,6 +175,7 @@ public actor DualSlotInteractionEngine {
             // The firmware enters stream mode from the current screen. Remember it for exit.
             let spec = device.template.oled?.spectrum
             let barCount = spec?.barCount ?? 32
+            source = try eventSource(for: device)
             guard let spectrum, barCount > 0, (spec?.styles ?? [1, 2, 3]).contains(style),
                   let layout = (spec?.layouts ?? [1]).first else {
                 throw DeviceError.invalidArgument("spectrum configuration")
@@ -172,7 +185,6 @@ public actor DualSlotInteractionEngine {
             levels = Array(repeating: 0, count: barCount)
         }
         self.mode = mode
-        let id = UUID()
         runID = id
         self.slots = slots
         self.spectrum = spectrum
@@ -197,6 +209,53 @@ public actor DualSlotInteractionEngine {
                     let next = ContinuousClock.now + .milliseconds(50)
                     let deadline = try await self?.tick() ?? next
                     try await Task.sleep(until: min(next, deadline), clock: .continuous)
+                }
+            } catch {
+                if !Task.isCancelled { await self?.failed(error, runID: id) }
+            }
+        }
+    }
+
+    private func eventSource(for device: any KeyboardDevice) throws -> any KeyEventSource {
+        guard let source = device.capability((any KeyEventSource).self) else {
+            throw DeviceError.unsupported("OLED interaction requires keyboard events")
+        }
+        return source
+    }
+
+    private func beginRotation(device: any KeyboardDevice, first: String, second: String,
+                               interval: Duration, random: Bool, id: UUID,
+                               onSlot: (@Sendable (String) -> Void)?) async throws {
+        guard let slots = device.capability((any OledSlots).self),
+              let spec = device.template.oled, first != second, interval > .zero,
+              let a = spec.slots.first(where: { $0.id == first }),
+              let b = spec.slots.first(where: { $0.id == second }), a.page != b.page else {
+            throw DeviceError.invalidArgument("OLED rotation configuration")
+        }
+        let initial = random && Bool.random() ? b : a
+        @Sendable func display(_ name: String, page: UInt8) async throws {
+            try await slots.showSlot(name)
+            let status = try await device.readStatus()
+            guard status.oledPage == page,
+                  page != slots.nativePage || spec.nativePresets == 0 ||
+                  status.oledSlot.map({ Int($0) >= spec.nativePresets }) == true else {
+                throw DeviceError.invalidArgument("未能确认 OLED 槽位 \(name)，轮播已暂停")
+            }
+            onSlot?(name)
+        }
+        try await display(initial.id, page: initial.page)
+        // Only switch complete resident slots. No key listener, uploads or periodic polling.
+        pump = Task { [weak self] in
+            var current = initial
+            do {
+                while !Task.isCancelled {
+                    try await Task.sleep(for: interval)
+                    // Random selection with replacement. Keep playing on a repeat.
+                    if random && Bool.random() { continue }
+                    let next = current.id == a.id ? b : a
+                    try Task.checkCancellation()
+                    try await Task { try await display(next.id, page: next.page) }.value
+                    current = next
                 }
             } catch {
                 if !Task.isCancelled { await self?.failed(error, runID: id) }
@@ -252,7 +311,7 @@ public actor DualSlotInteractionEngine {
             levels = levels.map { max(0, $0 * 0.73 - 0.6) }
             try await spectrum.sendSpectrum(frame)
             reportLevels?(frame)
-        case nil:
+        case .rotation, nil:
             break
         }
         return nil
