@@ -65,6 +65,32 @@ struct AdaptiveWorkspaceRenderTests {
     }
 
     @Test(.serialized, arguments: AppTheme.allCases)
+    func screenPlayback(theme: AppTheme) async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "PlaybackRender.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults, library: .init(directory: root))
+        studio.demo = true
+        studio.theme = theme
+        studio.assets = OledAssetRepository.builtIns + OledAssetRepository.dotMatrixBuiltIns
+        let templates = try TemplateRegistry(overrideDirectory: root).load().templates
+        for (id, title) in [("sim.qmk-8layer-mono", "单槽"), ("asus.rog.azoth-extreme.ansi", "OLED"),
+                            ("vgn.v98pro-v4-1k.ansi", "点阵")] {
+            let template = try #require(templates.first { $0.id == id })
+            let choice = StudioModel.DeviceChoice(id: UUID(), device: try SimulatedDevice(template: template))
+            studio.choices = [choice]
+            studio.selection = choice.id
+            let spec = try #require(template.oled)
+            studio.oledPlaylist.assetIDs = studio.displayAssets.prefix(3).reversed().map(\.id)
+            for asset in studio.displayAssets { _ = try await studio.posters.poster(asset, spec: spec) }
+            try await check(OledPlaybackSection(studio: studio, spec: spec), theme, "屏幕播放-\(title)", 306, 296)
+            try await check(OledPlaylistSheet(studio: studio, spec: spec), theme, "播放列表-\(title)", 708, 524)
+        }
+    }
+
+    @Test(.serialized, arguments: AppTheme.allCases)
     func adaptiveWorkspaces(theme: AppTheme) async throws {
         _ = NSApplication.shared
         // Use only bundled templates and in-memory devices. Don't start discovery,
@@ -229,14 +255,23 @@ struct AdaptiveWorkspaceRenderTests {
                 try await check(LightingWorkspace(studio: studio, initialPage: .oled), theme, "compact-\(tab.rawValue)", 1110, 590)
             }
         }
+        let paths = ["城市/夜景/街灯.mp4", "城市/夜景/霓虹.mp4", "城市/晨光.png", "城市/车站.png",
+                     "表情/挥手.gif", "表情/眨眼.apng", "表情/跳跃.mov", "收藏.luthier-oled"]
+        let folder = OledFolderImport(slot: "A", files: paths.map { path in
+            let url = unused.appendingPathComponent(path)
+            return .init(url: url, path: path, type: url.pathExtension)
+        }, unreadable: 1)
+        try await check(OledFolderImportSheet(batch: folder) { _ in }, theme, "oled-批量导入", 540, 464)
+        try await check(OledAssetGrid(studio: studio, spec: spec).defaultAppStorage(defaults).padding(12),
+                        theme, "oled-素材库", 330, 460)
         let videos = [4.0, 4.8].map { seconds in
             OledVideoImportBatch.Video(url: unused.appendingPathComponent("样片-\(seconds).mp4"),
                                        metadata: .init(durationSeconds: seconds, nominalFPS: 25, width: 1472, height: 776))
         }
-        let batch = OledVideoImportBatch(videos: videos, spec: spec, crop: .cover, slot: nil, device: choice.id)
+        let batch = OledVideoImportBatch(videos: videos, spec: spec, slot: nil)
         try await check(OledVideoImportSheet(batch: batch) { _, _ in }, theme, "oled-视频导入", 492, 460)
         let calibration = try #require(DisplaySlotCalibration(referenceFrames: 100, referenceDelayMs: 40, measuredDurationMs: 16000))
-        let calibrated = OledVideoImportBatch(videos: videos, spec: spec, crop: .cover, slot: "B", device: choice.id,
+        let calibrated = OledVideoImportBatch(videos: videos, spec: spec, slot: "B",
                                               calibrations: ["B": calibration])
         try await check(OledVideoImportSheet(batch: calibrated) { _, _ in }, theme, "oled-校准导入", 492, 500)
         studio.assignAsset(asset.id, to: "B")

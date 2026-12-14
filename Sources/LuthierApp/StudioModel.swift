@@ -240,6 +240,9 @@ final class StudioModel {
     var oledAssignments: [String: [String: String]] {
         didSet { defaults.set(oledAssignments, forKey: "luthier.oledAssignments") }
     }
+    var oledPlaylists: [String: OledPlaylist] {
+        didSet { defaults.set(try? JSONEncoder().encode(oledPlaylists), forKey: "luthier.oledPlaylists") }
+    }
     var dualSlotPreferences: [String: Bool] {
         didSet { defaults.set(dualSlotPreferences, forKey: "luthier.dualSlotEnabled") }
     }
@@ -298,7 +301,9 @@ final class StudioModel {
     var reconnecting = false
     var localFileAction: LocalFileAction?
     var importMediaTask: Task<Void, Never>?
-    var videoImport: OledVideoImportBatch?
+    var importProgress: String?
+    let folderImport = OledImportPrompt<OledFolderImport, [URL]>()
+    let videoImport = OledImportPrompt<OledVideoImportBatch, (OledImportFPSChoice, DisplaySlotCalibration?)>()
 
     enum LocalFileAction { case importConfig, exportConfig }
 
@@ -328,6 +333,9 @@ final class StudioModel {
         self.workspaceNotifications = workspaceNotifications
         self.defaults = defaults
         dockVisibility = DockVisibility(rawValue: defaults.string(forKey: "luthier.dockVisibility") ?? "") ?? .window
+        oledPlaylists = defaults.data(forKey: "luthier.oledPlaylists").flatMap {
+            try? JSONDecoder().decode([String: OledPlaylist].self, from: $0)
+        } ?? [:]
         rotationPreferences = defaults.data(forKey: "luthier.slotRotation").flatMap {
             try? JSONDecoder().decode([String: SlotRotationSettings].self, from: $0)
         } ?? [:]

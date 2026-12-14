@@ -6,20 +6,20 @@ bundle_id=com.penwyp.luthier
 case "${1:-}" in
     reset)
         if pgrep -x Luthier >/dev/null; then
-            echo '请用 ⌘Q 退出 Luthier 后再执行 make credentials-reset。' >&2
+            echo '请用 ⌘Q 退出 Luthier 后再执行 make reset-permission。' >&2
             exit 1
         fi
         for service in Accessibility ListenEvent; do
             tccutil reset "$service" "$bundle_id"
         done
-        echo '已重置 Luthier 的辅助功能与输入监控。用 make permissions 打开设置，重新添加 dist/Luthier.app 后重启。'
+        echo '已重置 Luthier 的辅助功能与输入监控。用 make permission 打开设置，重新添加 dist/Luthier.app 后重启。'
         exit 0 ;;
     settings)
-        open 'x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent'
-        echo '请在「输入监控」及「辅助功能」中都检查 dist/Luthier.app，授权后用 ⌘Q 退出并重开。'
+        swift scripts/open-permissions.swift
+        echo '请在「输入监控」和「辅助功能」（部分系统显示为「设备控制和数据访问」）中检查 dist/Luthier.app，授权后用 ⌘Q 退出并重开。'
         exit 0 ;;
     check) ;;
-    *) echo '用法：credentials.sh check|reset|settings' >&2; exit 2 ;;
+    *) echo '用法：permission.sh check|reset|settings' >&2; exit 2 ;;
 esac
 
 if [[ ! -d "$app" ]] || ! codesign --verify --deep --strict "$app" ||
@@ -51,12 +51,20 @@ if [[ $(plutil -extract LuthierPermissionProbe raw "$app/Contents/Info.plist" 2>
     exit 1
 fi
 # Use Launch Services so the packaged app checks its own permissions.
+# The probe can exit before open -W has registered its process watcher.
 touch "$tmp/result"
-open -n -g -W --stdout "$tmp/result" "$app" --args --check-permissions
-result=$(cat "$tmp/result")
+open -n -g --stdout "$tmp/result" "$app" --args --check-permissions
+for ((attempt = 0; attempt < 100; attempt++)); do
+    if IFS= read -r result < "$tmp/result"; then break; fi
+    sleep 0.1
+done
+if [[ -z "$result" ]]; then
+    echo '未收到 Luthier 的权限检查结果，请重试 make check-permission。' >&2
+    exit 1
+fi
 echo "当前包权限（辅助功能、输入监控、发送事件）：$result"
 if [[ "$result" != 'Accessibility=true ListenEvent=true PostEvent=true' ]]; then
-    echo '如需 Mac 键位增强，请用 make permissions 检查授权。若系统已勾选但检查仍失败，退出应用后执行 make credentials-reset，重新授权并重启。'
+    echo '如需 Mac 键位增强，请用 make permission 检查授权。若系统已勾选但检查仍失败，退出应用后执行 make reset-permission，重新授权并重启。'
     status=1
 fi
 exit "$status"

@@ -11,11 +11,9 @@ struct OledVideoImportBatch: Identifiable {
     let id = UUID()
     let videos: [Video]
     let spec: DisplaySpec
-    let crop: OledCropMode
     let slot: String?
-    let device: UUID?
-    var referenceSlot: String?
     var calibrations: [String: DisplaySlotCalibration] = [:]
+    var otherFiles = 0
 }
 
 extension OledImportFPSChoice {
@@ -41,11 +39,12 @@ struct OledVideoImportSheet: View {
     init(batch: OledVideoImportBatch, confirm: @escaping (OledImportFPSChoice, DisplaySlotCalibration?) -> Void) {
         self.batch = batch
         self.confirm = confirm
-        _referenceSlot = State(initialValue: batch.referenceSlot ?? batch.slot ??
+        _referenceSlot = State(initialValue: batch.slot ??
                                (batch.spec.slots.count == 1 ? batch.spec.slots.first?.id : nil))
     }
 
     var body: some View {
+        let singleFile = batch.videos.count == 1 && batch.otherFiles == 0
         let calibration = referenceSlot.flatMap { batch.calibrations[$0] }
         let plans = batch.videos.map {
             OledMediaDecoder.planVideoImport(metadata: $0.metadata, spec: batch.spec, choice: choice, calibration: calibration)
@@ -71,6 +70,9 @@ struct OledVideoImportSheet: View {
                     }.frame(width: 104)
                 }
             }
+            if batch.otherFiles > 0 {
+                Text("确认帧率后将一并导入另外 \(batch.otherFiles) 个文件。").foregroundStyle(theme.muted)
+            }
             if let referenceSlot, let calibration {
                 Text("槽位 \(referenceSlot) 实测约 \(calibration.fpsLabel) FPS（约 \(calibration.observedFramePeriodMs) ms/帧）")
                     .foregroundStyle(calibration.effectiveMaxFPS < 8 ? theme.emphasisText : theme.muted)
@@ -79,7 +81,7 @@ struct OledVideoImportSheet: View {
                 details(batch.videos[0], plan: plans[0])
             } else {
                 ScrollView {
-                    VStack(spacing: 10) {
+                    LazyVStack(spacing: 10) {
                         ForEach(plans.indices, id: \.self) { index in
                             details(batch.videos[index], plan: plans[index])
                         }
@@ -95,9 +97,9 @@ struct OledVideoImportSheet: View {
                 ThemedSecondaryButton("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if let slot = batch.slot {
-                    Text(plans.count == 1 ? "放入槽位 \(slot)" : "首个视频放入槽位 \(slot)").foregroundStyle(theme.muted)
+                    Text(singleFile ? "放入槽位 \(slot)" : "首个文件放入槽位 \(slot)").foregroundStyle(theme.muted)
                 }
-                ThemedPrimaryButton(plans.count == 1 ? "导入" : "全部导入", icon: "square.and.arrow.down") {
+                ThemedPrimaryButton(singleFile ? "导入" : "全部导入", icon: "square.and.arrow.down") {
                     confirm(choice, calibration)
                 }.keyboardShortcut(.defaultAction)
             }

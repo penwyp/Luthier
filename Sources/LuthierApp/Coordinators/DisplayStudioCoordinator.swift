@@ -1,4 +1,5 @@
 import AppKit
+import DriverSimulated
 import HIDTransport
 import KeyboardKit
 import OledStudio
@@ -65,12 +66,17 @@ extension StudioModel {
     }
 
     func showSlot(_ slot: String) {
-        guard let slots = capability((any OledSlots).self) else { return }
+        showSlot(slot, playlist: nil)
+    }
+
+    private func showSlot(_ slot: String, playlist: OledPlaybackPlan?) {
+        guard !interruptedSlots.contains(slot), let slots = capability((any OledSlots).self) else { return }
         perform(allowed: Self.switchable) {
             try await self.stopLiveModesForBoardWrite()
             try await slots.showSlot(slot)
             self.didDisplaySlot(slot)
-            if self.isOledSynced(slot) { self.previewOledSlot(slot) }
+            if let playlist { self.recordPlaylist(playlist, slot: slot) }
+            else if self.assignedAsset(slot) != nil, self.isOledSynced(slot) { self.previewOledSlot(slot) }
             await self.refreshStatus()
         }
     }
@@ -128,26 +134,26 @@ extension StudioModel {
         return slot.flatMap { slotCalibrations[$0] == nil ? nil : $0 }
     }
 
-    private var dualSlotPreferenceKey: String? {
+    var displayPreferenceKey: String? {
         guard let id = template?.id else { return nil }
-        if demo { return "demo." + id }
+        if demo || (storageKey == nil && device is SimulatedDevice) { return "demo." + id }
         guard let key = storageKey, !key.canonicalID.isEmpty else { return nil }
         return id + "." + key.canonicalID
     }
 
     var dualSlotEnabled: Bool {
-        guard let key = dualSlotPreferenceKey else { return false }
+        guard let key = displayPreferenceKey else { return false }
         return dualSlotPreferences[key] ?? true
     }
 
     var rotation: SlotRotationSettings {
         get {
-            guard let key = dualSlotPreferenceKey, let saved = rotationPreferences[key],
+            guard let key = displayPreferenceKey, let saved = rotationPreferences[key],
                   SlotRotationSettings.intervals.contains(saved.seconds) else { return .init() }
             return saved
         }
         set {
-            guard let key = dualSlotPreferenceKey, !busy, !isUploading else { return }
+            guard let key = displayPreferenceKey, !busy, !isUploading else { return }
             rotationPreferences[key] = newValue
             dualSlotRecoveryPending = false
             if dualSlotEnabled, let mode = configuredDualSlotMode { setInteraction(mode) }
@@ -181,7 +187,7 @@ extension StudioModel {
     }
 
     func setDualSlotEnabled(_ enabled: Bool) {
-        guard let key = dualSlotPreferenceKey, !busy, !isUploading else { return }
+        guard let key = displayPreferenceKey, !busy, !isUploading else { return }
         dualSlotPreferences[key] = enabled
         if !enabled { dualSlotRecoveryPending = false }
         if enabled, let mode = configuredDualSlotMode { setInteraction(mode) }
@@ -305,64 +311,102 @@ extension StudioModel {
         importMedia([url], crop: crop)
     }
 
-    func importVideos(_ batch: OledVideoImportBatch, choice: OledImportFPSChoice, calibration: DisplaySlotCalibration?) {
-        guard videoImport?.id == batch.id else { return }
-        videoImport = nil
-        guard selection == batch.device, template?.oled == batch.spec else { return }
-        importMedia(batch.videos.map(\.url), crop: batch.crop, assigning: batch.slot, videoFPS: choice, calibration: calibration)
-    }
-
-    func importMedia(_ urls: [URL], crop: OledCropMode, assigning slot: String? = nil,
-                     videoFPS: OledImportFPSChoice? = nil, calibration: DisplaySlotCalibration? = nil) {
-        guard importMediaTask == nil, videoImport == nil else { message = "正在导入屏幕素材"; return }
-        guard let spec = template?.oled else { return }
+    func importMedia(_ urls: [URL], crop: OledCropMode, assigning slot: String? = nil) {
+        guard importMediaTask == nil else { message = "正在导入屏幕素材"; return }
+        guard !urls.isEmpty, let spec = template?.oled else { return }
         let selected = selection
         importMediaTask = Task { [weak self] in
             guard let self else { return }
-            defer { importMediaTask = nil }
-            var videos = [OledVideoImportBatch.Video]()
+            let access = urls.filter { $0.startAccessingSecurityScopedResource() }
+            defer {
+                access.forEach { $0.stopAccessingSecurityScopedResource() }
+                importMediaTask = nil
+                importProgress = nil
+            }
+            var inputs = urls
+            importProgress = "正在扫描素材…"
+            do {
+                if let batch = try await OledFolderImport.scan(urls, slot: slot) {
+                    guard !Task.isCancelled, selection == selected,
+                          let chosen = await folderImport.ask(batch), !chosen.isEmpty else { return }
+                    inputs = chosen
+                }
+            } catch {
+                if !Task.isCancelled { present(error) }
+                return
+            }
+
             let decoder = OledMediaDecoder()
-            for url in urls {
+            var failures: [URL: String] = [:]
+            var videos = [OledVideoImportBatch.Video]()
+            let candidates = inputs.filter(OledMediaDecoder.isVideo)
+            for (index, url) in candidates.enumerated() {
                 guard !Task.isCancelled, selection == selected else { return }
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                importProgress = "正在读取视频 \(index + 1)/\(candidates.count)"
                 do {
-                    if videoFPS == nil, OledMediaDecoder.isVideo(url) {
-                        let metadata = try await decoder.probeVideo(url)
-                        videos.append(.init(url: url, metadata: metadata))
-                        continue
-                    }
+                    let metadata = try await decoder.probeVideo(url)
+                    videos.append(.init(url: url, metadata: metadata))
+                } catch { failures[url] = error.localizedDescription }
+            }
+            var fps = OledImportFPSChoice.auto
+            var calibration: DisplaySlotCalibration?
+            if !videos.isEmpty {
+                let batch = OledVideoImportBatch(videos: videos, spec: spec, slot: slot,
+                                                 calibrations: slotCalibrations, otherFiles: inputs.count - candidates.count)
+                guard !Task.isCancelled, selection == selected, let settings = await videoImport.ask(batch) else { return }
+                (fps, calibration) = settings
+            }
+
+            // Publish the new summaries together. Until then only this task owns their fresh IDs.
+            let kind: DisplayAssetKind = spec.kind == .dotMatrix ? .pixelMatrix : .rasterMedia
+            var saved = [OledAssetSummary]()
+            var preview: OledAssetSummary?
+            for (index, url) in inputs.enumerated() {
+                guard !Task.isCancelled, selection == selected else { break }
+                if failures[url] != nil { continue }
+                importProgress = "正在导入 \(index + 1)/\(inputs.count)"
+                do {
                     let imported: [OledAssetSummary]
                     if url.pathExtension.lowercased() == OledAssetExchange.packageExtension {
                         imported = try await library.importPackage(from: url)
                     } else {
-                        let asset = try await decoder.decode(url, targetSpec: spec, crop: crop, videoFPS: videoFPS ?? .auto,
+                        let asset = try await decoder.decode(url, targetSpec: spec, crop: crop, videoFPS: fps,
                                                              calibration: calibration)
                         try Task.checkCancellation()
                         imported = [try await library.save(asset)]
                     }
-                    assets.append(contentsOf: imported)
-                    guard !Task.isCancelled, selection == selected else { return }
-                    let kind: DisplayAssetKind = spec.kind == .dotMatrix ? .pixelMatrix : .rasterMedia
-                    guard let asset = imported.first(where: { $0.assetKind == kind }) else {
-                        message = "已导入 \(imported.count) 个素材，请切换到对应屏幕类型查看"
-                        continue
+                    saved.append(contentsOf: imported)
+                    if slot == nil || index == 0, let item = imported.first(where: { $0.assetKind == kind }) {
+                        preview = item
                     }
-                    if let slot, url == urls.first {
-                        assignAsset(asset.id, to: slot)
-                        previewOledSlot(slot)
-                    } else if slot == nil { previewOledAsset(asset.id) }
-                    message = imported.count == 1 ? "已导入 \(asset.name)" : "已导入 \(imported.count) 个素材"
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    present(error)
+                } catch { failures[url] = error.localizedDescription }
+            }
+            guard !Task.isCancelled, selection == selected else {
+                var remaining = 0
+                for item in saved {
+                    do { try await library.delete(id: item.id) }
+                    catch { remaining += 1 }
+                }
+                if remaining > 0 { errorMessage = "已取消导入，有 \(remaining) 个新素材未能清理" }
+                return
+            }
+            if !saved.isEmpty {
+                assets.append(contentsOf: saved)
+                if let preview, let slot {
+                    assignAsset(preview.id, to: slot)
+                    if oledPreviewSlot != slot, assignedAsset(slot)?.id == preview.id { previewOledSlot(slot) }
+                } else if let preview {
+                    previewOledAsset(preview.id)
                 }
             }
-            if !videos.isEmpty, !Task.isCancelled, selection == selected {
-                // A slot drop assigns the first file and retains the rest in the library.
-                let destination = videos.first?.url == urls.first ? slot : nil
-                videoImport = .init(videos: videos, spec: spec, crop: crop, slot: destination, device: selected,
-                                    referenceSlot: slot, calibrations: slotCalibrations)
+            let summary = "已导入 \(saved.count) 个素材"
+            if !failures.isEmpty {
+                let details = inputs.lazy.compactMap { url in failures[url].map { "\(url.lastPathComponent) · \($0)" } }
+                errorMessage = (["\(summary)，\(failures.count) 个文件失败"] + details.prefix(5)).joined(separator: "\n")
+            } else if !saved.contains(where: { $0.assetKind == kind }) {
+                message = summary + "，请切换到对应屏幕类型查看"
+            } else {
+                message = saved.count == 1 ? "已导入 \(saved[0].name)" : summary
             }
         }
     }
@@ -405,7 +449,16 @@ extension StudioModel {
     }
 
     func syncOledSlots(_ items: [(slot: String, asset: OledAssetSummary)], showAfterSync: Bool = true) {
-        startOledSync(items.map { ($0.slot, $0.asset) }, showAfterSync: showAfterSync)
+        guard let spec = template?.oled else { return }
+        startOledSync(items.map { ($0.slot, OledPlaybackPlan([$0.asset], spec: spec)) }, showAfterSync: showAfterSync)
+    }
+
+    func syncOledPlaylist() {
+        guard let spec = template?.oled, displayPreferenceKey != nil else { return }
+        let plan = playbackPlan(for: spec)
+        guard plan.excess == 0 else { message = "播放列表超出 \(plan.excess) 帧，请缩短动画或移除素材"; return }
+        guard plan.receipt != nil else { message = "请先加入播放素材"; return }
+        startOledSync([(oledPlaylist.slot, plan)], showAfterSync: true, playingPlaylist: true)
     }
 
     func resetInterruptedSlot(_ slot: String) {
@@ -414,26 +467,27 @@ extension StudioModel {
         startOledSync([(slot, nil)], showAfterSync: false)
     }
 
-    private func startOledSync(_ items: [(slot: String, asset: OledAssetSummary?)], showAfterSync: Bool) {
+    private func startOledSync(_ items: [(slot: String, plan: OledPlaybackPlan?)], showAfterSync: Bool,
+                               playingPlaylist: Bool = false) {
         guard uploadTask == nil else { message = "正在同步，请先取消"; return }
         guard !items.isEmpty, admit(Self.switchable),
               let spec = template?.oled, let slots = capability((any OledSlots).self) else { return }
         let ordered = spec.slots.compactMap { slot in items.first { $0.slot == slot.id } }
         guard !ordered.isEmpty else { return }
         let requested = ordered.filter { item in
-            guard let asset = item.asset else { return true }
-            return !hasUploadReceipt(for: asset, in: item.slot)
+            guard let plan = item.plan else { return true }
+            return !hasUploadReceipt(for: plan, in: item.slot)
         }
         guard !requested.isEmpty else {
             message = "槽位内容与上次同步一致，已跳过上传"
-            if showAfterSync, let last = ordered.last { showSlot(last.slot) }
+            if showAfterSync, let last = ordered.last { showSlot(last.slot, playlist: playingPlaylist ? last.plan : nil) }
             return
         }
-        guard !requested.compactMap(\.asset).contains(where: { unsavedPixels[$0.id] != nil }) else {
+        guard !requested.flatMap({ $0.plan?.assets ?? [] }).contains(where: { unsavedPixels[$0.id] != nil }) else {
             message = "请等画板保存完成后再同步"
             return
         }
-        let resumeInteraction = isInteractionActive || isRotating || showAfterSync
+        let resumeInteraction = !playingPlaylist && (isInteractionActive || isRotating || showAfterSync)
         let previousPreset = activeNativePreset
         let previousSlot = activeOledSlot
         let previousPage = status.oledPage
@@ -442,7 +496,8 @@ extension StudioModel {
         uploadToken = token
         let previous = syncJob?.items ?? []
         let next = requested.map {
-            OledSlotSyncItem(slotID: $0.slot, assetID: $0.asset?.id ?? "", assetName: $0.asset?.name ?? "黑屏")
+            OledSlotSyncItem(slotID: $0.slot, assetID: $0.plan?.receipt?.assetID ?? "",
+                             assetName: playingPlaylist ? "播放列表" : $0.plan?.assets.first?.name ?? "黑屏")
         }
         syncJob = OledSyncJob(id: token, items: previous.filter { prior in !next.contains { $0.id == prior.id } } + next)
         let poll = statusTask
@@ -456,30 +511,35 @@ extension StudioModel {
                 try await returnLighting()
                 try await stopInteraction()
                 var lastSynced: String?
-                for (slot, asset) in requested {
+                for (slot, plan) in requested {
                     try Task.checkCancellation()
                     updateSyncItem(slot, .uploading(.init(completedPackets: 0, totalPackets: 0, packetsPerSecond: 0), etaSeconds: nil))
                     do {
                         let animation: OledAnimation
-                        if let asset {
-                            await recipeSaveTasks[asset.id]?.value
+                        if let plan {
+                            for asset in plan.assets { await recipeSaveTasks[asset.id]?.value }
                             try Task.checkCancellation()
                             // A coalesced save may replace the provisional recipe revision.
-                            let saved = assets.first { $0.id == asset.id } ?? asset
-                            guard saved.contentRevision == asset.contentRevision, saved.recipe == asset.recipe else {
-                                throw OledMediaError.invalidAsset
+                            let current = try plan.assets.map { asset in
+                                let saved = assets.first { $0.id == asset.id } ?? asset
+                                guard saved.receipt.matches(asset.receipt), unsavedPixels[asset.id] == nil,
+                                      recipeSaveTasks[asset.id] == nil else { throw OledMediaError.invalidAsset }
+                                return saved
                             }
-                            if hasUploadReceipt(for: saved, in: slot) {
+                            let upload = current.count == 1 ? OledPlaybackPlan(current, spec: spec) : plan
+                            if hasUploadReceipt(for: upload, in: slot) {
                                 updateSyncItem(slot, .succeeded)
+                                if playingPlaylist { lastSynced = slot; recordPlaylist(upload, slot: slot) }
                                 continue
                             }
-                            animation = try await library.animationForUpload(saved, spec: spec)
+                            animation = try await library.animationForUpload(upload)
                         } else {
                             var black = [UInt8](repeating: 0, count: spec.width * spec.height * 4)
                             for i in stride(from: 3, to: black.count, by: 4) { black[i] = 255 }
                             animation = OledAnimation(frames: [OledFrame(rgba: black)])
                         }
                         try Task.checkCancellation()
+                        guard uploadToken == token, selection == selected, !quitting, !sleeping else { throw CancellationError() }
                         try await slots.upload(animation, to: slot) { [weak self] progress in
                             Task { @MainActor [weak self] in
                                 guard let self, uploadToken == token, case let .uploading(old, _) = syncState(slot),
@@ -490,9 +550,12 @@ extension StudioModel {
                                 updateSyncItem(slot, .uploading(progress, etaSeconds: eta))
                             }
                         }
+                        if playingPlaylist, let plan, uploadToken == token, selected == selection {
+                            recordPlaylist(plan, slot: slot)
+                        }
                         lastSynced = slot
                         updateSyncItem(slot, .succeeded)
-                        if asset == nil { message = "槽位 \(slot) 已重置为黑屏，本地素材已保留" }
+                        if plan == nil { message = "槽位 \(slot) 已重置为黑屏，本地素材已保留" }
                     } catch is CancellationError {
                         updateSyncItem(slot, .cancelled)
                         throw CancellationError()
@@ -513,7 +576,7 @@ extension StudioModel {
                     if showAfterSync {
                         try await slots.showSlot(lastSynced)
                         didDisplaySlot(lastSynced)
-                        previewOledSlot(lastSynced)
+                        if !playingPlaylist { previewOledSlot(lastSynced) }
                     } else if let previousPreset {
                         try await slots.showNativePreset(UInt8(previousPreset))
                     } else if let previousSlot, previousSlot != lastSynced, !interruptedSlots.contains(previousSlot) {
@@ -535,6 +598,10 @@ extension StudioModel {
             guard uploadToken == token else { return }
             await Task { await self.refreshStatus() }.value
             guard uploadToken == token else { return }
+            if playingPlaylist, selected == selection, let item = next.first, interruptedSlots.contains(item.id) {
+                slotAssignments[item.id] = item.assetID
+                if oledPreviewSlot == item.id { oledPreviewSlot = nil }
+            }
             if selected == selection, resumeInteraction, requested.allSatisfy({ syncState($0.slot) == .succeeded }) {
                 await restoreDualSlotIfReady()
             }
@@ -610,13 +677,13 @@ extension StudioModel {
     func assignAsset(_ id: String, to slot: String) {
         guard !isUploading, let template, template.oled?.slots.contains(where: { $0.id == slot }) == true,
               assets.contains(where: { $0.id == id }) else { return }
-        oledAssignments[template.id, default: [:]][slot] = id
+        slotAssignments[slot] = id
         if isRotating, !isOledSynced(slot) { setInteraction(nil) }
         if oledPreviewSlot == slot { previewOledSlot(slot) }
     }
 
     func unassignOledSlot(_ slot: String) {
-        guard !isUploading, let template, oledAssignments[template.id]?[slot] != nil else { return }
+        guard !isUploading, slotAssignments[slot] != nil else { return }
         var stop = activeOledSlot == slot || isRotating
         if case let .dualSlot(active, idle, _, _, _, _) = oledMode {
             stop = stop || slot == active || slot == idle
@@ -625,7 +692,7 @@ extension StudioModel {
             guard !busy else { showBusy(); return }
             setInteraction(nil)
         }
-        oledAssignments[template.id]?[slot] = nil
+        slotAssignments[slot] = nil
         if stop || oledPreviewSlot == slot { oledPreviewSlot = nil }
     }
 
@@ -640,13 +707,15 @@ extension StudioModel {
     }
 
     func assignedAsset(_ slot: String) -> OledAssetSummary? {
-        guard let template, let id = oledAssignments[template.id]?[slot] else { return nil }
+        guard let id = slotAssignments[slot] else { return nil }
         return assets.first { $0.id == id }
     }
 
     func isOledSynced(_ slot: String) -> Bool {
-        guard let asset = assignedAsset(slot) else { return false }
-        return hasUploadReceipt(for: asset, in: slot)
+        if let asset = assignedAsset(slot) { return hasUploadReceipt(for: asset, in: slot) }
+        guard isPlaylistSlot(slot), slotAssignments[slot] == mirror?.oledReceipts[slot]?.assetID,
+              let spec = template?.oled else { return false }
+        return hasUploadReceipt(for: playbackPlan(for: spec), in: slot)
     }
 
     private func hasUploadReceipt(for asset: OledAssetSummary, in slot: String) -> Bool {
@@ -715,9 +784,9 @@ extension StudioModel {
     }
 
     private func pauseRotationIfAssigned(_ id: String) {
-        if isRotating, let template, oledAssignments[template.id]?.values.contains(id) == true {
-            setInteraction(nil)
-        }
+        guard isRotating else { return }
+        let inPlaylist = slotAssignments.keys.contains(where: isPlaylistSlot) && oledPlaylist.assetIDs.contains(id)
+        if slotAssignments.values.contains(id) || inPlaylist { setInteraction(nil) }
     }
 
     func deleteAsset(_ id: String) {
@@ -743,6 +812,11 @@ extension StudioModel {
                 assets.removeAll { $0.id == id }
                 if template?.oled?.kind == .dotMatrix, selectedOledAssetID == nil, let next = displayAssets.first {
                     previewOledAsset(next.id)
+                }
+                oledPlaylists = oledPlaylists.mapValues { playlist in
+                    var updated = playlist
+                    updated.assetIDs.removeAll { $0 == id }
+                    return updated
                 }
                 oledAssignments = oledAssignments.mapValues { $0.filter { $0.value != id } }
             } catch { present(error) }
