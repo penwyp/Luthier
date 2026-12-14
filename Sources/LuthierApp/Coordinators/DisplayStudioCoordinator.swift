@@ -357,27 +357,34 @@ extension StudioModel {
                 (fps, calibration) = settings
             }
 
+            // Compare against the latest edits even when import starts during the save debounce.
+            for task in recipeSaveTasks.values { await task.value }
+            for task in pixelSaveTasks.values { await task.value }
+
             // Publish the new summaries together. Until then only this task owns their fresh IDs.
             let kind: DisplayAssetKind = spec.kind == .dotMatrix ? .pixelMatrix : .rasterMedia
             var saved = [OledAssetSummary]()
+            var reused = 0
             var preview: OledAssetSummary?
             for (index, url) in inputs.enumerated() {
                 guard !Task.isCancelled, selection == selected else { break }
                 if failures[url] != nil { continue }
                 importProgress = "正在导入 \(index + 1)/\(inputs.count)"
                 do {
-                    let imported: [OledAssetSummary]
+                    let imported: [OledImportItem]
                     if url.pathExtension.lowercased() == OledAssetExchange.packageExtension {
-                        imported = try await library.importPackage(from: url)
+                        imported = try await library.importPackageItems(from: url)
                     } else {
                         let asset = try await decoder.decode(url, targetSpec: spec, crop: crop, videoFPS: fps,
                                                              calibration: calibration)
                         try Task.checkCancellation()
-                        imported = [try await library.save(asset)]
+                        imported = [try await library.importAsset(asset)]
                     }
-                    saved.append(contentsOf: imported)
-                    if slot == nil || index == 0, let item = imported.first(where: { $0.assetKind == kind }) {
-                        preview = item
+                    for item in imported {
+                        if item.inserted { saved.append(item.asset) } else { reused += 1 }
+                    }
+                    if slot == nil || index == 0, let item = imported.first(where: { $0.asset.assetKind == kind }) {
+                        preview = item.asset
                     }
                 } catch { failures[url] = error.localizedDescription }
             }
@@ -390,23 +397,21 @@ extension StudioModel {
                 if remaining > 0 { errorMessage = "已取消导入，有 \(remaining) 个新素材未能清理" }
                 return
             }
-            if !saved.isEmpty {
-                assets.append(contentsOf: saved)
-                if let preview, let slot {
-                    assignAsset(preview.id, to: slot)
-                    if oledPreviewSlot != slot, assignedAsset(slot)?.id == preview.id { previewOledSlot(slot) }
-                } else if let preview {
-                    previewOledAsset(preview.id)
-                }
+            if !saved.isEmpty { assets.append(contentsOf: saved) }
+            if let preview, let slot {
+                assignAsset(preview.id, to: slot)
+                if oledPreviewSlot != slot, assignedAsset(slot)?.id == preview.id { previewOledSlot(slot) }
+            } else if let preview {
+                previewOledAsset(preview.id)
             }
-            let summary = "已导入 \(saved.count) 个素材"
+            let summary = "已导入 \(saved.count) 个素材" + (reused > 0 ? "，复用 \(reused) 个重复素材" : "")
             if !failures.isEmpty {
                 let details = inputs.lazy.compactMap { url in failures[url].map { "\(url.lastPathComponent) · \($0)" } }
                 errorMessage = (["\(summary)，\(failures.count) 个文件失败"] + details.prefix(5)).joined(separator: "\n")
-            } else if !saved.contains(where: { $0.assetKind == kind }) {
+            } else if preview == nil && !saved.contains(where: { $0.assetKind == kind }) {
                 message = summary + "，请切换到对应屏幕类型查看"
             } else {
-                message = saved.count == 1 ? "已导入 \(saved[0].name)" : summary
+                message = saved.count == 1 && reused == 0 ? "已导入 \(saved[0].name)" : summary
             }
         }
     }

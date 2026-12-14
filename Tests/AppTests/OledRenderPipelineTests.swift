@@ -75,10 +75,11 @@ struct OledRenderPipelineTests {
         let source = try await library.save(.init(name: "双色", frames: [frame], width: 2, height: 1))
         let package = root.appendingPathComponent("test.luthier-oled")
         try await library.exportPackage([source], to: package)
+        studio.assets = [source]
         studio.importMedia([package], crop: .cover, assigning: slot)
         await studio.importMediaTask?.value
         let id = try #require(studio.assignedAsset(slot)?.id)
-        #expect(id != source.id)
+        #expect(id == source.id && studio.assets == [source])
         studio.editRecipe(.init(zoom: 1.5), for: id)
         let latest = OledRecipe(temperature: 0.5, zoom: 2, panX: 1, flipHorizontal: true)
         studio.editRecipe(latest, for: id)

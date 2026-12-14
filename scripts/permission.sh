@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-app="$PWD/dist/Luthier.app"
+app="${LUTHIER_APP:-dist/Luthier.app}"
 bundle_id=com.penwyp.luthier
 case "${1:-}" in
     reset)
@@ -12,11 +12,11 @@ case "${1:-}" in
         for service in Accessibility ListenEvent; do
             tccutil reset "$service" "$bundle_id"
         done
-        echo '已重置 Luthier 的辅助功能与输入监控。用 make permission 打开设置，重新添加 dist/Luthier.app 后重启。'
+        echo "已重置 Luthier 的辅助功能与输入监控。用 make permission 打开设置，重新添加 $app 后重启。"
         exit 0 ;;
     settings)
         swift scripts/open-permissions.swift
-        echo '请在「输入监控」和「辅助功能」（部分系统显示为「设备控制和数据访问」）中检查 dist/Luthier.app，授权后用 ⌘Q 退出并重开。'
+        echo "请在「输入监控」和「辅助功能」（部分系统显示为「设备控制和数据访问」）中检查 $app，授权后重新打开应用。"
         exit 0 ;;
     check) ;;
     *) echo '用法：permission.sh check|reset|settings' >&2; exit 2 ;;

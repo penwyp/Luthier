@@ -96,22 +96,26 @@ public extension OledAssetRepository {
 
     @discardableResult
     func importPackage(from url: URL) throws -> [OledAssetSummary] {
+        try importPackageItems(from: url).map(\.asset)
+    }
+
+    package func importPackageItems(from url: URL) throws -> [OledImportItem] {
         try Task.checkCancellation()
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         guard let package = try? JSONDecoder().decode(OledAssetExchange.self, from: data), !package.assets.isEmpty else {
             throw ExchangeError.invalidPackage
         }
         guard package.version == OledAssetExchange.currentVersion else { throw ExchangeError.unsupportedVersion(package.version) }
-        var imported = [OledAssetSummary]()
+        var imported = [OledImportItem]()
         do {
             for entry in package.assets {
                 try Task.checkCancellation()
-                imported.append(try save(entry.unpack()))
+                imported.append(try importAsset(entry.unpack()))
             }
             return imported
         } catch {
             // Unpack one asset at a time. Roll back only the fresh IDs created by this import.
-            for item in imported { try? delete(id: item.id) }
+            for item in imported where item.inserted { try? delete(id: item.asset.id) }
             throw error
         }
     }

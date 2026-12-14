@@ -14,7 +14,7 @@ struct OledAssetExchangeTests {
         OledFrame(rgba: [0, 0, 240, 255, 0, 0, 0, 255], delayMs: 170)
     ]
 
-    @Test func packageRoundTripsUntrimmedSourcesWithFreshIDs() async throws {
+    @Test func packageReusesMatchingUserAssetsAndPreservesUntrimmedSources() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let repository = OledAssetRepository(directory: root)
         let recipe = OledRecipe(trimStart: 1, trimEnd: 2, fpsOverride: 10, brightness: 0.8, contrast: 1.4, dither: true,
@@ -38,7 +38,7 @@ struct OledAssetExchangeTests {
         #expect(imported.map(\.assetKind) == [.pixelMatrix, .rasterMedia])
         #expect(imported[0].width == 2 && imported[0].height == 1)
         #expect(imported[0].recipe == recipe)
-        #expect(Set([matrix.id, raster.id] + imported.map(\.id)).count == 4)
+        #expect(imported[0].id == matrix.id && imported[1].id != raster.id)
         #expect(imported.allSatisfy { UUID(uuidString: $0.id) != nil })
         let restored = OledAssetRepository(directory: root)
         #expect(try await restored.frames(assetID: imported[0].id) == frames)
@@ -46,7 +46,25 @@ struct OledAssetExchangeTests {
         #expect(try await restored.frames(assetID: imported[1].id) == original)
         try await repository.exportPackage([matrix], to: url)
         let single = try await repository.importPackage(from: url)
-        #expect(single.count == 1 && single.first?.id != imported[0].id)
+        #expect(single == [matrix])
+    }
+
+    @Test func reimportRespectsTimingAndTheCurrentSavedRecipe() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = OledAssetRepository(directory: root)
+        let first = try await library.importAsset(.init(name: "原图", frames: frames, width: 2, height: 1))
+        let recipe = OledRecipe(brightness: 0.8)
+        try await library.saveRecipe(recipe, for: first.asset.id)
+        let original = OledAsset(name: "改名", frames: frames, width: 2, height: 1)
+        let next = try await library.importAsset(original)
+        #expect(next.inserted && next.asset.id != first.asset.id)
+        let restored = OledAssetRepository(directory: root)
+        let match = try await restored.importAsset(.init(name: "调色", frames: frames, recipe: recipe, width: 2, height: 1))
+        #expect(!match.inserted && match.asset.id == first.asset.id)
+        var changed = frames
+        changed[1] = .init(rgba: frames[1].rgba, delayMs: 21)
+        let timed = try await restored.importAsset(.init(name: "改名", frames: changed, width: 2, height: 1))
+        #expect(timed.inserted)
     }
 
     @Test func malformedPackageDoesNotLeavePartialImports() async throws {
@@ -61,7 +79,9 @@ struct OledAssetExchangeTests {
         for width in [1, 3, Int.max] {
             var bad = entry
             bad["width"] = width
-            let malformed: [String: Any] = ["version": 1, "assets": [entry, bad]]
+            var fresh = entry
+            fresh["delays"] = [50, 21, 170]
+            let malformed: [String: Any] = ["version": 1, "assets": [entry, fresh, fresh, bad]]
             try JSONSerialization.data(withJSONObject: malformed).write(to: url)
             await #expect(throws: OledMediaError.self) { try await repository.importPackage(from: url) }
             #expect(try await repository.summaries() == before)

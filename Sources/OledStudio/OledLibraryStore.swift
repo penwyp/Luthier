@@ -102,6 +102,7 @@ public actor OledAssetRepository {
     }
     private let fileManager = FileManager.default
     private var manifests: [String: Manifest] = [:]
+    var importIndex: OledImportIndex?
 
     private struct StoredAsset: Codable {
         struct Frame: Codable {
@@ -128,7 +129,7 @@ public actor OledAssetRepository {
         self.directory = directory
     }
 
-    private func folder(_ id: String) throws -> URL {
+    func folder(_ id: String) throws -> URL {
         guard UUID(uuidString: id) != nil || Self.allBuiltIns.contains(where: { $0.id == id }) else {
             throw OledMediaError.invalidAsset
         }
@@ -149,6 +150,7 @@ public actor OledAssetRepository {
     public func load() throws -> Snapshot {
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         manifests.removeAll()
+        importIndex = nil
         var issues: [String] = []
         let files = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey],
                                                        options: .skipsHiddenFiles)
@@ -205,7 +207,8 @@ public actor OledAssetRepository {
         return value
     }
 
-    private func summary(_ id: String) throws -> OledAssetSummary {
+    func summary(_ id: String, refresh: Bool = false) throws -> OledAssetSummary {
+        if refresh { manifests[id] = nil }
         let info = try manifest(id)
         let url = try folder(id).appendingPathComponent("recipe.json")
         let record = fileManager.fileExists(atPath: url.path)
@@ -229,6 +232,11 @@ public actor OledAssetRepository {
 
     @discardableResult
     public func save(_ asset: OledAsset) throws -> OledAssetSummary {
+        importIndex = nil
+        return try store(asset)
+    }
+
+    func store(_ asset: OledAsset) throws -> OledAssetSummary {
         let destination = try folder(asset.id)
         let exists = fileManager.fileExists(atPath: destination.appendingPathComponent("manifest.json").path)
             || Self.allBuiltIns.contains { $0.id == asset.id }
@@ -283,6 +291,7 @@ public actor OledAssetRepository {
     public func saveRecipe(_ recipe: OledRecipe, for id: String) throws -> OledAssetSummary {
         var asset = try summary(id)
         guard recipe != asset.recipe else { return asset }
+        importIndex = nil
         asset.recipe = recipe
         guard asset.recipeRevision < .max else { throw OledMediaError.invalidAsset }
         asset.recipeRevision += 1
@@ -421,6 +430,7 @@ public actor OledAssetRepository {
         if fileManager.fileExists(atPath: legacy.path) { try fileManager.removeItem(at: legacy) }
         if fileManager.fileExists(atPath: root.path) { try fileManager.removeItem(at: root) }
         manifests[id] = nil
+        importIndex = nil
     }
 
     public static let builtIns: [OledAssetSummary] = [

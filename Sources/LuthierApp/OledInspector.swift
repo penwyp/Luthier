@@ -884,6 +884,7 @@ struct OledAssetGrid: View {
     @AppStorage("luthier.oledPlayAll") private var playAll = false
     @State private var targetDrop = false
     @State private var crop = OledCropMode.cover
+    @State private var showCleanup = false
     @State private var renameID: String?
     @State private var title = ""
 
@@ -918,6 +919,9 @@ struct OledAssetGrid: View {
                     }
                     .help("导入时的缩放方式")
                 }
+                StudioChip(title: "去重", compact: true) { showCleanup = true }
+                    .disabled(!studio.canCleanDuplicates || items.isEmpty)
+                    .help("检查当前素材库，清理完整帧、时长和编辑参数相同的副本")
                 StudioChip(title: "导入", icon: "plus") { chooseMedia() }
                     .disabled(studio.importMediaTask != nil)
                     .help("选择文件或文件夹，或直接拖入素材库")
@@ -989,6 +993,7 @@ struct OledAssetGrid: View {
             Button("保存") { studio.renameAsset(id, to: title) }
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
+        .sheet(isPresented: $showCleanup) { OledDuplicateCleanup(studio: studio) }
         .sheet(item: $folder.batch, onDismiss: folder.dismissed) { batch in
             OledFolderImportSheet(batch: batch, confirm: folder.confirm)
         }

@@ -55,11 +55,16 @@ struct OledFolderImportTests {
         studio.folderImport.confirm(batch.files(matching: ["png"]).map(\.url))
         studio.folderImport.dismissed()
         await studio.importMediaTask?.value
-        #expect(studio.assets.map(\.name) == ["图10", "图2"])
+        #expect(studio.assets.map(\.name) == ["图10"])
         #expect(studio.assignedAsset(slot)?.name == "图10" && studio.oledPreviewSlot == slot)
         #expect(studio.errorMessage?.contains("1 个文件失败") == true && studio.errorMessage?.contains("坏图.png") == true)
         #expect(studio.importProgress == nil && studio.videoImport.batch == nil)
         let asset = try #require(studio.assets.first)
+        studio.importMedia([first], crop: .contain, assigning: slot)
+        await studio.importMediaTask?.value
+        #expect(studio.assets == [asset])
+        #expect(studio.message?.contains("复用 1 个") == true)
+        #expect(studio.assignedAsset(slot)?.id == asset.id)
         let date = try #require(asset.importedAt)
         let library = studio.library
         let frames = try await library.frames(assetID: asset.id)
@@ -78,6 +83,35 @@ struct OledFolderImportTests {
         #expect(restored.first { $0.id == original.id }?.importedAt == nil)
         let saved = try await library.save(.init(id: asset.id, name: "再修改", frames: frames, width: asset.width, height: asset.height))
         #expect(saved.importedAt == created)
+    }
+
+    @Test func cleanupRetainsEditsAndMigratesEveryReference() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let studio = try makeStudio()
+        let slot = try #require(studio.template?.oled?.slots.first?.id)
+        let frame = OledFrame(rgba: [255, 0, 0, 255], delayMs: 80)
+        let library = studio.library
+        let first = try await library.save(.init(name: "原件", frames: [frame], width: 1, height: 1))
+        let second = try await library.save(.init(name: "另存", frames: [frame], width: 1, height: 1))
+        let edited = try await library.save(.init(name: "调色", frames: [frame], recipe: .init(brightness: 0.8),
+                                                  width: 1, height: 1))
+        studio.assets = [second, edited, first]
+        let pairs = try await library.duplicates(in: studio.displayAssets)
+        try #require(pairs.count == 1)
+        let pair = try #require(pairs.first)
+        let keep = pair.original.id, remove = pair.copy.id
+        #expect(keep == first.id || first.importedAt == second.importedAt)
+        studio.assignAsset(remove, to: slot)
+        studio.previewOledSlot(slot)
+        studio.oledAssignments["other"] = ["A": remove]
+        studio.oledPlaylists["other"] = .init(assetIDs: [remove, edited.id, keep, remove])
+        await studio.cleanDuplicates(pairs)
+        #expect(studio.assignedAsset(slot)?.id == keep && studio.selectedOledAssetID == keep)
+        #expect(studio.oledPreviewSlot == slot && studio.oledAssignments["other"]?["A"] == keep)
+        #expect(studio.oledPlaylists["other"]?.assetIDs == [keep, edited.id, keep, keep])
+        #expect(try await library.duplicates(in: studio.displayAssets).isEmpty)
+        let reloaded = try await OledAssetRepository(directory: library.directory).summaries()
+        #expect(reloaded.contains(edited) && reloaded.contains(pair.original) && !reloaded.contains(pair.copy))
     }
 
     @Test func switchingDeviceCancelsPendingEmptyFolder() async throws {
