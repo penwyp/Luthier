@@ -2,12 +2,27 @@ import KeyboardKit
 import OledStudio
 import SwiftUI
 
-/// Expands inside the main window. Opening, closing or editing does not write to the keyboard.
-struct OledMatrixWorkspace: View {
+enum OledAssetWorkspaceSection: String, CaseIterable, Identifiable {
+    case pairs = "A/B 配对"
+    case library = "全部素材"
+
+    var id: Self { self }
+
+    static func available(hasPairSlots: Bool) -> [Self] {
+        hasPairSlots ? allCases : [.library]
+    }
+}
+
+/// The same in-window asset manager is reached from the lighting toolbar and the menu bar.
+struct OledAssetWorkspace: View {
     @Environment(\.studioTheme) private var theme
     let studio: StudioModel
     let spec: DisplaySpec
+    var onEditAsset: ((String) -> Void)? = nil
     let close: () -> Void
+
+    @State private var preferredSection: OledAssetWorkspaceSection = .pairs
+    @State private var confirmDiscard = false
 
     @State private var scope: OledMatrixScope = .pair
     @State private var random = false
@@ -21,7 +36,75 @@ struct OledMatrixWorkspace: View {
     private let actionWidth: CGFloat = 155
     private var rows: [OledAssetPair] { studio.oledAssetPairs }
 
+    private var availableSections: [OledAssetWorkspaceSection] {
+        OledAssetWorkspaceSection.available(hasPairSlots: studio.matrixSlots != nil)
+    }
+
+    private var section: OledAssetWorkspaceSection {
+        availableSections.contains(preferredSection) ? preferredSection : .library
+    }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            heading
+            if availableSections.count > 1 {
+                Picker("素材管理视图", selection: $preferredSection) {
+                    ForEach(availableSections) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 232, alignment: .leading)
+                .disabled(draft != nil)
+                .accessibilityIdentifier("oled-assets-section")
+            }
+            if section == .pairs {
+                pairMatrix
+            } else {
+                ScrollView {
+                    OledAssetGrid(studio: studio, spec: spec, expanded: true, onEditAsset: onEditAsset)
+                        .padding(1)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let message = studio.message {
+                    Text(message).font(.caption).foregroundStyle(theme.muted).lineLimit(2)
+                }
+            }
+            if studio.capability((any OledSlots).self) != nil, !spec.slots.isEmpty {
+                HStack(spacing: 12) {
+                    ForEach(spec.slots, id: \.id) { slot in
+                        slotSummary(slot.id, color: slot.id.uppercased() == "A" ? theme.accentText : theme.emphasisText)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 24).padding(.top, 13).padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .font(.callout).foregroundStyle(theme.text).background(theme.background)
+        .accessibilityIdentifier("oled-assets-workspace")
+        .onAppear {
+            if let running = studio.matrixRotationSettings {
+                scope = running.scope
+                random = running.random
+                minutes = running.minutes
+            }
+        }
+        .onExitCommand {
+            if draft != nil { draft = nil }
+            else { close() }
+        }
+        .confirmationDialog("放弃未保存的配对？", isPresented: $confirmDiscard, titleVisibility: .visible) {
+            Button("放弃并返回", role: .destructive) { draft = nil; close() }
+            Button("继续编辑", role: .cancel) {}
+        }
+        .alert("拆散配对？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+               presenting: removing) { row in
+            Button("拆散配对", role: .destructive) {
+                studio.oledAssetPairs.removeAll { $0.id == row.id }
+                removing = nil
+            }
+            Button("取消", role: .cancel) { removing = nil }
+        } message: { _ in Text("只移除组关系，素材和键盘上已同步的内容会保留。") }
+    }
+
+    private var pairMatrix: some View {
         let assets = Dictionary(uniqueKeysWithValues: studio.displayAssets.map { ($0.id, $0) })
         let media = studio.displayAssets.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -29,8 +112,7 @@ struct OledMatrixWorkspace: View {
             [row.name, assets[row.a]?.name ?? "", assets[row.b]?.name ?? ""]
                 .contains { $0.localizedCaseInsensitiveContains(keyword) }
         }
-        VStack(alignment: .leading, spacing: 14) {
-            heading
+        return VStack(alignment: .leading, spacing: 14) {
             libraryBar(visibleCount: visible.count)
             if let draft, !rows.contains(where: { $0.id == draft.id }) {
                 editor(draft, media: media, isNew: true)
@@ -58,90 +140,45 @@ struct OledMatrixWorkspace: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             rotationBar
-            if let slots = studio.matrixSlots {
-                HStack(spacing: 12) {
-                    slotSummary("槽 A", slot: slots.a, color: theme.accentText)
-                    slotSummary("槽 B", slot: slots.b, color: theme.emphasisText)
-                }
-            }
         }
-        .padding(.horizontal, 24).padding(.top, 13).padding(.bottom, 16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .font(.callout).foregroundStyle(theme.text).background(theme.background)
-        .accessibilityIdentifier("oled-matrix-workspace")
-        .onAppear {
-            if let running = studio.matrixRotationSettings {
-                scope = running.scope
-                random = running.random
-                minutes = running.minutes
-            }
-        }
-        .onExitCommand {
-            if draft != nil { draft = nil }
-            else { close() }
-        }
-        .alert("拆散配对？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-               presenting: removing) { row in
-            Button("拆散配对", role: .destructive) {
-                studio.oledAssetPairs.removeAll { $0.id == row.id }
-                removing = nil
-            }
-            Button("取消", role: .cancel) { removing = nil }
-        } message: { _ in Text("只移除组关系，素材和键盘上已同步的内容会保留。") }
     }
 
     private var heading: some View {
         HStack(spacing: 10) {
             Text("Luthier").foregroundStyle(theme.muted)
             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(theme.muted).accessibilityHidden(true)
-            Text("OLED 配对矩阵").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Text("OLED 素材管理").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
             Spacer()
             Label(studio.connectionTitle, systemImage: "keyboard")
                 .font(.caption).foregroundStyle(theme.muted).lineLimit(1)
-            Button(action: close) {
+            Button {
+                if draft != nil { confirmDiscard = true }
+                else { close() }
+            } label: {
                 HStack(spacing: 7) {
-                    Text("退出全屏")
+                    Text("返回工作区")
                     Text("Esc").font(.caption.monospaced()).foregroundStyle(theme.muted)
                 }
             }
-            .accessibilityLabel("退出全屏，返回素材库")
-            .accessibilityIdentifier("oled-matrix-close")
-            .help("退出应用内全屏（Esc）")
+            .accessibilityIdentifier("oled-assets-close")
+            .help("返回原工作区（Esc）；编辑中 Esc 先取消编辑")
         }
         .padding(.leading, 70)
         .frame(minHeight: 34)
     }
 
-    private func slotSummary(_ title: String, slot: String, color: Color) -> some View {
-        let name = studio.assignedAsset(slot)?.name ?? (studio.isPlaylistSlot(slot) ? "播放列表" : "未分配素材")
-        let status = slotStatus(slot, color: color)
+    private func slotSummary(_ slot: String, color: Color) -> some View {
+        let name = studio.oledSlotAssetName(slot)
         return HStack(spacing: 10) {
-            Text(title).font(.caption.weight(.semibold)).foregroundStyle(color)
+            Text("槽 \(slot)").font(.caption.weight(.semibold)).foregroundStyle(color)
                 .padding(.horizontal, 8).padding(.vertical, 5)
                 .background(color.opacity(0.10), in: .rect(cornerRadius: 6))
             Text(name).fontWeight(.medium).lineLimit(1).help(name)
             Spacer(minLength: 8)
-            if let status {
-                Label(status.title, systemImage: status.icon)
-                    .font(.caption).foregroundStyle(status.color).fixedSize()
-            }
+            OledSlotStatusLabel(status: studio.oledSlotPresentation(slot))
         }
         .padding(8).frame(minWidth: 0, maxWidth: .infinity).inspectorCard(theme)
         .accessibilityElement(children: .combine)
-    }
-
-    private func slotStatus(_ slot: String, color: Color) -> (title: String, icon: String, color: Color)? {
-        if case .uploading = studio.syncJob?.items.first(where: { $0.slotID == slot })?.state {
-            return ("同步中", "arrow.triangle.2.circlepath", color)
-        }
-        if studio.interruptedSlots.contains(slot) {
-            return ("同步中断", "exclamationmark.triangle", theme.emphasisText)
-        }
-        if studio.isOledSynced(slot) { return ("已同步", "checkmark.circle.fill", color) }
-        if studio.assignedAsset(slot) != nil || studio.isPlaylistSlot(slot) {
-            return ("待同步", "clock", theme.muted)
-        }
-        return nil
     }
 
     private func libraryBar(visibleCount: Int) -> some View {
@@ -264,9 +301,7 @@ struct OledMatrixWorkspace: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(asset.name).lineLimit(1).help(asset.name)
                     if let slot, studio.assignedAsset(slot)?.id == asset.id {
-                        let synced = studio.isOledSynced(slot)
-                        Text(synced ? "已同步" : "待同步").font(.caption2)
-                            .foregroundStyle(synced ? theme.accentText : theme.muted)
+                        OledSlotStatusLabel(status: studio.oledSlotPresentation(slot))
                     }
                 }
             } else {
@@ -282,7 +317,7 @@ struct OledMatrixWorkspace: View {
         let ready = studio.canApplyMatrix && count > 0 && draft == nil
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                StudioSectionTitle(title: "快速更新", icon: "repeat")
+                StudioSectionTitle(title: "换素材", icon: "repeat")
                 Picker("更新范围", selection: $scope) {
                     ForEach(OledMatrixScope.allCases) { Text($0.title).tag($0) }
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 244).disabled(studio.matrixRotating)
@@ -297,9 +332,9 @@ struct OledMatrixWorkspace: View {
                     ForEach([2, 5, 10, 15, 30, 60], id: \.self) { value in Text("每 \(value) 分钟").tag(value) }
                 }.labelsHidden().frame(width: 105).disabled(studio.matrixRotating)
                 if studio.matrixRotating {
-                    ThemedSecondaryButton("停止轮播") { studio.stopMatrixRotation() }
+                    ThemedSecondaryButton("停止素材轮播") { studio.stopMatrixRotation() }
                 } else {
-                    ThemedPrimaryButton("开始轮播", icon: "timer") {
+                    ThemedPrimaryButton("开始素材轮播", icon: "timer") {
                         studio.changeMatrix(scope: scope, random: random, every: minutes)
                     }
                     .disabled(!ready || count < 2)

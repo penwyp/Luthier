@@ -69,18 +69,28 @@ struct OledAssetMatrixTests {
         #expect(initial.oledSlots["A"]?.receipt == a.receipt)
         #expect(initial.oledSlots["B"]?.receipt == b.receipt)
         #expect(studio.matrixLastRow[.pair] == first.id)
+        #expect(studio.oledSlotPresentation("A") == .synced)
+        #expect(studio.oledSlotPresentation("B") == .synced)
+        #expect(studio.oledSlotAssetName("A") == a.name)
 
         studio.applyMatrixPair(second, scope: .a)
         await studio.matrixRotationTask?.value
         let changed = await device.snapshot()
         #expect(changed.oledSlots["A"]?.receipt == other.receipt)
         #expect(changed.oledSlots["B"] == initial.oledSlots["B"])
+        #expect(changed.flashSaves == initial.flashSaves)
 
         let missing = OledAssetPair(name: "Missing", a: a.id, b: "deleted")
         studio.applyMatrixPair(missing, scope: .pair)
         await studio.matrixRotationTask?.value
         #expect(await device.snapshot().oledSlots == changed.oledSlots)
         #expect(studio.matrixLastRow[.pair] == first.id)
+        // Simulate the recovery marker persisted by a partial upload; A's receipt remains valid.
+        studio.mirror?.interruptedOledSlots = ["B"]
+        #expect(studio.oledSlotPresentation("A") == .synced)
+        #expect(studio.oledSlotPresentation("B") == .interrupted)
+        #expect(!studio.oledSlotPresentation("B").allowsDisplaySelection)
+        #expect(studio.oledSlotPresentation("A").allowsDisplaySelection)
         let restored = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults, library: library)
         #expect(restored.oledAssetPairs == [first, second])
         #expect(!restored.matrixRotating)

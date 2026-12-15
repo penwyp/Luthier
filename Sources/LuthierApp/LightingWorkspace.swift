@@ -36,7 +36,7 @@ struct LightingWorkspace: View {
     @Environment(\.studioTheme) private var theme
     @Environment(\.undoManager) private var windowUndo
     let studio: StudioModel
-    let onOpenOledMatrix: (() -> Void)?
+    let onOpenOledAssets: (() -> Void)?
     @State private var page: Page
     @State private var tool = Tool.brush
     private enum Start: String, CaseIterable {
@@ -64,9 +64,9 @@ struct LightingWorkspace: View {
     @State private var undoRevision = 0
     @State private var ripples: [KeyRipple] = []
 
-    init(studio: StudioModel, initialPage: Page? = nil, onOpenOledMatrix: (() -> Void)? = nil) {
+    init(studio: StudioModel, initialPage: Page? = nil, onOpenOledAssets: (() -> Void)? = nil) {
         self.studio = studio
-        self.onOpenOledMatrix = onOpenOledMatrix
+        self.onOpenOledAssets = onOpenOledAssets
         _page = State(initialValue: initialPage ?? (studio.dynamicEffectDescriptors.isEmpty ? .live : .onboard))
     }
 
@@ -116,7 +116,7 @@ struct LightingWorkspace: View {
         } inspector: {
             if page == .oled, let spec = template.oled {
                 VStack(alignment: .leading, spacing: 12) {
-                    OledInspector(studio: studio, spec: spec, onOpenMatrix: onOpenOledMatrix)
+                    OledInspector(studio: studio, spec: spec)
                 }
                 .modifier(OledPreviewBinding(studio: studio, spec: spec))
             } else { lightInspector(template) }
@@ -140,15 +140,12 @@ struct LightingWorkspace: View {
         let syncing = studio.liveEffectTask != nil
         let local = studio.lightingDraft != nil
         let status = syncing ? "正在同步…" : local ? "仅本机预览 · 尚未生效" :
-            studio.isBoardDirty ? "已实时生效 · 待保存 ⌘S" : "已保存到键盘"
+            studio.isBoardDirty ? "已实时生效 · 按 ⌘S 保存到键盘" : "无待保存更改"
         return HStack(spacing: 6) {
             Circle().fill(syncing || local ? theme.pink : studio.isBoardDirty ? theme.accent : .green).frame(width: 6, height: 6)
             Text(status).font(.caption).foregroundStyle(theme.muted)
                 .lineLimit(1).minimumScaleFactor(0.85)
             Spacer(minLength: 0)
-            ThemedPrimaryButton("保存到键盘", icon: "internaldrive") { studio.saveKeyboard() }
-                .fixedSize()
-                .disabled(!studio.isBoardDirty || !studio.interruptedSlots.isEmpty || !studio.canWriteHardware)
         }
         .frame(height: 32).padding(12).background(theme.surface)
         .overlay(alignment: .top) { theme.line.frame(height: 1) }
@@ -169,6 +166,12 @@ struct LightingWorkspace: View {
                 StudioChip(title: "停止", icon: "stop.fill", compact: true) { studio.stopLighting() }
             } else {
                 Text(statusLabel).font(.caption).foregroundStyle(theme.muted).lineLimit(1)
+            }
+            if template.oled != nil, let onOpenOledAssets {
+                ThemedPrimaryButton("OLED 素材管理", icon: "rectangle.split.2x1", action: onOpenOledAssets)
+                    .fixedSize()
+                    .help("打开当前窗口内的素材管理")
+                    .accessibilityIdentifier("oled-assets-open")
             }
         }
     }

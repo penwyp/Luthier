@@ -26,7 +26,7 @@ struct LuthierApplication: App {
             MenuBarQuickSwitcher(studio: studio)
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: studio.isRotating ? "repeat" : "keyboard")
+                Image(systemName: (studio.isRotating || studio.matrixRotating) ? "repeat" : "keyboard")
                 if menuBattery, let battery = studio.status.battery { Text("\(battery.percent)%") }
             }
             .accessibilityLabel("Luthier · \(studio.connectionTitle)")
@@ -211,33 +211,35 @@ private struct StudioWindow: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var studio: StudioModel
     @State private var page: StudioPage = .lighting
-    @State private var showingOledMatrix = false
+    @State private var showingOledAssets = false
     @State private var settings = false
     @State private var pickingDevice = false
     @State private var importing = false
     @State private var exporting = false
     @State private var exportDocument: LocalStudioDocument?
 
-    private var oledMatrixSpec: DisplaySpec? {
-        guard showingOledMatrix, page == .lighting, studio.matrixSlots != nil else { return nil }
+    private var oledAssetSpec: DisplaySpec? {
+        guard showingOledAssets else { return nil }
         return studio.template?.oled
     }
 
     private var workspace: some View {
-        let matrixSpec = oledMatrixSpec
+        let display = oledAssetSpec
         return ZStack {
             studioContent
-                .opacity(matrixSpec == nil ? 1 : 0)
-                .allowsHitTesting(matrixSpec == nil)
-                .accessibilityHidden(matrixSpec != nil)
-                .disabled(matrixSpec != nil)
-            if let matrixSpec {
-                OledMatrixWorkspace(studio: studio, spec: matrixSpec) { showingOledMatrix = false }
-                    .id(studio.selection)
+                .opacity(display == nil ? 1 : 0)
+                .allowsHitTesting(display == nil)
+                .accessibilityHidden(display != nil)
+                .disabled(display != nil)
+            if let display {
+                OledAssetWorkspace(studio: studio, spec: display, onEditAsset: openOledEditor) {
+                    showingOledAssets = false
+                }
+                .id(studio.selection)
             }
         }
-        .onChange(of: studio.selection) { showingOledMatrix = false }
-        .onChange(of: studio.template?.id) { showingOledMatrix = false }
+        .onChange(of: studio.selection) { showingOledAssets = false }
+        .onChange(of: studio.template?.id) { showingOledAssets = false }
     }
 
     var body: some View {
@@ -253,17 +255,23 @@ private struct StudioWindow: View {
             }
         }
         .onChange(of: studio.dockVisibility) { lifecycle.updateDock() }
-        .onChange(of: studio.openOledWorkspace, initial: true) {
-            if studio.openOledWorkspace { page = .lighting }
+        .onChange(of: studio.openOledWorkspace, initial: true) { _, opened in
+            if opened {
+                showingOledAssets = false
+                page = .lighting
+            }
+        }
+        .onChange(of: studio.openOledAssetManager, initial: true) { _, requested in
+            guard requested else { return }
+            showingOledAssets = studio.consumeOledAssetManagerRequest()
         }
         .onChange(of: page, initial: true) { _, current in
-            showingOledMatrix = false
             studio.isKeymapWorkspaceActive = current == .keymap
         }
         .background {
             WindowKeyMonitor(includeChildWindows: true) { event in
                 // Give the full-window manager normal keyboard navigation and editing.
-                guard oledMatrixSpec == nil else { return false }
+                guard oledAssetSpec == nil else { return false }
                 // The demo popover needs to inspect the key before applying the same policy.
                 guard !(studio.demo && studio.testingInput) else { return false }
                 return KeyEventPolicy.shouldSwallowForLivePreview(event, studio: studio)
@@ -311,13 +319,22 @@ private struct StudioWindow: View {
         }
     }
 
+    private func openOledEditor(_ assetID: String) {
+        guard let spec = studio.template?.oled else { return }
+        studio.previewOledAsset(assetID)
+        showingOledAssets = false
+        page = .lighting
+        studio.openOledWorkspace = true
+        studio.showOledProEditor = spec.kind != .dotMatrix
+    }
+
     private var studioContent: some View {
         VStack(spacing: 0) {
             header
             if studio.template != nil {
                 ZStack {
                     if page == .lighting {
-                        LightingWorkspace(studio: studio, onOpenOledMatrix: { showingOledMatrix = true })
+                        LightingWorkspace(studio: studio, onOpenOledAssets: studio.requestOledAssetManager)
                     } else {
                         KeymapWorkspace(studio: studio) {
                             studio.openOledWorkspace = true
@@ -494,7 +511,7 @@ struct BoardSaveButton: View {
                        emphasized: studio.isBoardDirty || !studio.interruptedSlots.isEmpty) {
                 studio.saveOrRecover(using: openWindow)
             }
-            .disabled(!studio.isBoardDirty && studio.interruptedSlots.isEmpty)
+            .disabled(studio.interruptedSlots.isEmpty && (!studio.isBoardDirty || !studio.canWriteHardware))
             .help(studio.interruptedSlots.isEmpty ? "写入当前板载 Profile" : "打开屏幕工作区，重传或重置中断槽位")
         }
     }

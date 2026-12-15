@@ -115,7 +115,7 @@ struct AdaptiveWorkspaceRenderTests {
         defer { studio.statusTask?.cancel() }
 
         let before = await device.snapshot()
-        let view = OledMatrixWorkspace(studio: studio, spec: spec, close: {})
+        let view = OledAssetWorkspace(studio: studio, spec: spec, close: {})
         try await check(view, theme, "OLED 矩阵空状态", 1110, 660)
 
         let a = try #require(studio.displayAssets.first)
@@ -127,10 +127,35 @@ struct AdaptiveWorkspaceRenderTests {
         studio.slotAssignments = ["A": a.id]
         try await check(view, theme, "OLED 矩阵", 1110, 660)
         try await check(view, theme, "OLED 矩阵宽视图", 1440, 810)
+        try await check(LightingWorkspace(studio: studio, initialPage: .oled,
+                                          onOpenOledAssets: studio.requestOledAssetManager),
+                        theme, "OLED 工作区工具条入口", 1110, 660)
         let after = await device.snapshot()
         #expect(after.oledSlots == before.oledSlots)
         #expect(studio.slotAssignments == ["A": a.id])
         #expect(studio.matrixRotationTask == nil)
+        #expect(after.flashSaves == before.flashSaves)
+        #expect(OledAssetWorkspaceSection.available(hasPairSlots: studio.matrixSlots != nil) == [.pairs, .library])
+        studio.requestOledAssetManager()
+        #expect(studio.consumeOledAssetManagerRequest())
+        #expect(!studio.consumeOledAssetManagerRequest())
+
+        let single = try #require(TemplateRegistry(overrideDirectory: root).load().templates.first {
+            $0.id == "sim.qmk-8layer-mono"
+        })
+        let singleChoice = StudioModel.DeviceChoice(id: UUID(), device: try SimulatedDevice(template: single))
+        studio.choices = [singleChoice]
+        studio.selection = singleChoice.id
+        #expect(OledAssetWorkspaceSection.available(hasPairSlots: studio.matrixSlots != nil) == [.library])
+        let singleSpec = try #require(single.oled)
+        try await check(OledAssetWorkspace(studio: studio, spec: singleSpec, close: {}),
+                        theme, "OLED 单槽素材库", 1110, 660)
+        studio.requestOledAssetManager()
+        studio.choices = []
+        studio.selection = nil
+        #expect(!studio.consumeOledAssetManagerRequest())
+        studio.requestOledAssetManager()
+        #expect(!studio.openOledAssetManager)
     }
 
     @Test(.serialized, arguments: AppTheme.allCases)

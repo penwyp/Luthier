@@ -90,65 +90,111 @@ struct MenuBarQuickSwitcher: View {
         HStack {
             Label(studio.displayTitle, systemImage: "display").fontWeight(.semibold)
             Spacer()
-            ForEach(oled.slots, id: \.id) { slot in
-                Button("槽位 \(slot.id)") {
-                    if studio.interruptedSlots.contains(slot.id) { studio.saveOrRecover(using: openWindow) }
-                    else { studio.showSlot(slot.id) }
+            if let slot = studio.activeOledSlot {
+                Text("当前显示 · 槽 \(slot)").font(.caption).foregroundStyle(theme.muted)
+            }
+            if oled.nativePresets > 0 {
+                Menu("内置预设") {
+                    ForEach(0..<oled.nativePresets, id: \.self) { index in
+                        let preset = oled.presetDescriptor(at: index)
+                        Button(preset.title, systemImage: studio.showingNative(index) ? "checkmark" : preset.symbol) {
+                            studio.showNative(UInt8(index))
+                        }
+                    }
                 }
-                    .buttonStyle(PanelButton(selected: studio.activeOledSlot == slot.id, width: 66))
+                .fixedSize().disabled(!studio.canWriteHardware)
+            }
+        }
+        ForEach(oled.slots, id: \.id) { slot in
+            let status = studio.oledSlotPresentation(slot.id)
+            HStack(spacing: 6) {
+                Text(slot.id).font(.caption.monospaced()).foregroundStyle(theme.accentText)
+                    .frame(minWidth: 18)
+                let name = studio.oledSlotAssetName(slot.id)
+                Text(name).lineLimit(1).help(name)
+                Spacer(minLength: 0)
+                OledSlotStatusLabel(status: status)
+                if status == .interrupted {
+                    Button("去恢复") { openScreenWorkspace() }
+                        .buttonStyle(PanelButton(selected: false, width: 55))
+                } else {
+                    Button("显示槽 \(slot.id)") { studio.showSlot(slot.id) }
+                        .buttonStyle(PanelButton(selected: studio.activeOledSlot == slot.id, width: 65))
+                        .disabled(!studio.canWriteHardware || !status.allowsDisplaySelection)
+                        .help("只切换键盘当前显示，不同步或写入素材")
+                }
+            }
+        }
+        if studio.matrixRotating {
+            HStack {
+                Text("素材轮播中").foregroundStyle(theme.accentText)
+                Spacer()
+                Button("停止素材轮播") { studio.stopMatrixRotation() }
+                    .buttonStyle(PanelButton(selected: true, width: 92))
             }
         }
         if studio.rotation.selected {
             HStack {
-                Text(studio.isRotating ? "轮播中 · \(studio.activeOledSlot ?? "…")" :
-                     studio.configuredDualSlotMode == nil ? "轮播 · 等待同步" : "轮播已暂停")
+                Text(studio.isRotating ? "双槽播放中" :
+                     studio.configuredDualSlotMode == nil ? "双槽播放 · 待同步" : "双槽播放已暂停")
                 Spacer()
-                Button(studio.isRotating ? "暂停轮播" : "开始轮播") {
+                Button(studio.isRotating ? "暂停双槽播放" : "开始双槽播放") {
                     studio.setDualSlotEnabled(!studio.isRotating)
                 }
-                .buttonStyle(PanelButton(selected: studio.isRotating, width: 88))
+                .buttonStyle(PanelButton(selected: studio.isRotating, width: 92))
                 .disabled(!studio.canWriteHardware || (!studio.isRotating && studio.configuredDualSlotMode == nil))
-            }
-        }
-        if oled.nativePresets > 0 {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
-                ForEach(0..<oled.nativePresets, id: \.self) { index in
-                    let preset = oled.presetDescriptor(at: index)
-                    Button { studio.showNative(UInt8(index)) } label: {
-                        Label(preset.title, systemImage: preset.symbol)
-                    }
-                    .buttonStyle(PanelButton(selected: studio.showingNative(index)))
-                }
             }
         }
     }
 
+    private func openStudio() {
+        NSApp.activate(ignoringOtherApps: true)
+        openWindow(id: "studio")
+    }
+
+    private func openScreenWorkspace() {
+        studio.openOledWorkspace = true
+        openStudio()
+    }
+
     private var footer: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 8) {
             HStack {
-                if studio.isBoardDirty || !studio.interruptedSlots.isEmpty {
-                    BoardSaveButton(studio: studio)
-                } else if studio.capability((any FlashCommit).self) != nil {
-                    Label("已同步", systemImage: "checkmark.circle").foregroundStyle(theme.muted)
+                BoardSaveButton(studio: studio)
+                Spacer(minLength: 0)
+                if studio.template?.oled != nil {
+                    Button("打开屏幕工作区", action: openScreenWorkspace)
+                        .buttonStyle(PanelButton(selected: false, width: 106))
+                        .accessibilityIdentifier("menu-oled-screen")
                 }
-                Spacer()
-                Toggle("开机自启", isOn: Binding(get: { studio.launchAtLogin }, set: studio.setLaunchAtLogin))
             }
-            .padding(.horizontal, 4)
             HStack(spacing: 8) {
-                Button {
-                    NSApp.activate(ignoringOtherApps: true)
-                    openWindow(id: "studio")
-                } label: {
+                Button(action: openStudio) {
                     Label("打开主窗口", systemImage: "macwindow")
                 }
                 .buttonStyle(PanelButton(selected: false, height: 34))
+                if studio.template?.oled != nil {
+                    Button {
+                        studio.requestOledAssetManager()
+                        openStudio()
+                    } label: {
+                        Label("OLED 素材管理", systemImage: "rectangle.split.2x1")
+                    }
+                    .buttonStyle(PanelButton(selected: true, height: 34))
+                    .accessibilityIdentifier("menu-oled-assets")
+                }
+            }
+            HStack {
+                Toggle("开机自启", isOn: Binding(get: { studio.launchAtLogin }, set: studio.setLaunchAtLogin))
+                    .fixedSize()
+                Spacer()
                 Button { StudioLifecycle.requestQuit() } label: {
                     Label("退出 Luthier", systemImage: "power")
                 }
-                .buttonStyle(PanelButton(selected: false, height: 34))
+                .buttonStyle(.plain).foregroundStyle(theme.muted)
                 .keyboardShortcut("q")
             }
+            .padding(.horizontal, 4)
         }
     }
 

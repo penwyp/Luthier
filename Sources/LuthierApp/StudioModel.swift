@@ -229,8 +229,8 @@ final class StudioModel {
     }
     var saveTitle: String {
         if !interruptedSlots.isEmpty { return isUploading ? "查看同步进度" : "恢复槽位 " + interruptedSlots.sorted().joined(separator: "、") }
-        if isBoardDirty { return "保存到键盘 ⌘S" }
-        return "已同步"
+        if isBoardDirty { return "保存到键盘" }
+        return "无待保存更改"
     }
     var pendingProfile: UInt8?
     var pressedKeys: Set<String> = []
@@ -297,6 +297,7 @@ final class StudioModel {
     }
 
     var openOledWorkspace = false
+    var openOledAssetManager = false
     var showOledProEditor = false
     var oledEditorTab: OledEditorTab = .framing
     let oledPreview = OledPreviewPlayer()
