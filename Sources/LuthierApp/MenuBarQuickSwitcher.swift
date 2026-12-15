@@ -91,7 +91,7 @@ struct MenuBarQuickSwitcher: View {
             Label(studio.displayTitle, systemImage: "display").fontWeight(.semibold)
             Spacer()
             if let slot = studio.activeOledSlot {
-                Text("当前显示 · 槽 \(slot)").font(.caption).foregroundStyle(theme.muted)
+                Text("当前显示 · \(studio.playbackRoleTitle(slot))").font(.caption).foregroundStyle(theme.muted)
             }
             if oled.nativePresets > 0 {
                 Menu("内置预设") {
@@ -108,7 +108,7 @@ struct MenuBarQuickSwitcher: View {
         ForEach(oled.slots, id: \.id) { slot in
             let status = studio.oledSlotPresentation(slot.id)
             HStack(spacing: 6) {
-                Text(slot.id).font(.caption.monospaced()).foregroundStyle(theme.accentText)
+                Text(studio.playbackRoleTitle(slot.id)).font(.caption.weight(.medium)).foregroundStyle(theme.accentText)
                     .frame(minWidth: 18)
                 let name = studio.oledSlotAssetName(slot.id)
                 Text(name).lineLimit(1).help(name)
@@ -118,7 +118,7 @@ struct MenuBarQuickSwitcher: View {
                     Button("去恢复") { openScreenWorkspace() }
                         .buttonStyle(PanelButton(selected: false, width: 55))
                 } else {
-                    Button("显示槽 \(slot.id)") { studio.showSlot(slot.id) }
+                    Button("显示\(studio.playbackRoleTitle(slot.id))") { studio.showSlot(slot.id) }
                         .buttonStyle(PanelButton(selected: studio.activeOledSlot == slot.id, width: 65))
                         .disabled(!studio.canWriteHardware || !status.allowsDisplaySelection)
                         .help("只切换键盘当前显示，不同步或写入素材")
@@ -127,18 +127,18 @@ struct MenuBarQuickSwitcher: View {
         }
         if studio.matrixRotating {
             HStack {
-                Text("素材轮播中").foregroundStyle(theme.accentText)
+                Text("定时换片中").foregroundStyle(theme.accentText)
                 Spacer()
-                Button("停止素材轮播") { studio.stopMatrixRotation() }
+                Button("停止定时换片") { studio.stopMatrixRotation() }
                     .buttonStyle(PanelButton(selected: true, width: 92))
             }
         }
         if studio.rotation.selected {
             HStack {
-                Text(studio.isRotating ? "双槽播放中" :
-                     studio.configuredDualSlotMode == nil ? "双槽播放 · 待同步" : "双槽播放已暂停")
+                Text(studio.isRotating ? "交替显示中" :
+                     studio.configuredDualSlotMode == nil ? "交替显示 · 待同步" : "交替显示已暂停")
                 Spacer()
-                Button(studio.isRotating ? "暂停双槽播放" : "开始双槽播放") {
+                Button(studio.isRotating ? "暂停交替显示" : "开始交替显示") {
                     studio.setDualSlotEnabled(!studio.isRotating)
                 }
                 .buttonStyle(PanelButton(selected: studio.isRotating, width: 92))

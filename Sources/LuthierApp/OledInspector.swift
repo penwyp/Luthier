@@ -270,23 +270,32 @@ struct OledInspector: View {
     let spec: OledSpec
     @State private var draggingBrightness = false
     @State private var hardwareBrightness: Double = 100
+    @State private var timedReplacementExpanded = true
 
     private var supportsSlots: Bool { studio.capability((any OledSlots).self) != nil }
     private var hasEvents: Bool { studio.capability((any KeyEventSource).self) != nil }
 
     var body: some View {
         if supportsSlots && !spec.slots.isEmpty {
-            OledPlaybackSection(studio: studio, spec: spec).id(studio.selection)
+            if studio.matrixSlots != nil {
+                ThemedCollapsibleSection("定时换片", icon: "timer",
+                                         status: studio.matrixRotationSettings == nil ? nil : "已开启",
+                                         active: studio.matrixRotationSettings != nil,
+                                         isExpanded: $timedReplacementExpanded) {
+                    OledTimedReplacement(studio: studio)
+                }
+            } else {
+                OledPlaybackSection(studio: studio, spec: spec).id(studio.selection)
+            }
         }
         if supportsSlots, let roles = spec.dualSlotRoles(swapped: studio.dualSlotSwapped) {
-            ThemedCollapsibleSection("双槽播放", icon: "arrow.triangle.2.circlepath",
-                                     status: studio.isRotating ? "定时切换中" : studio.isInteractionActive ? "互动中" :
-                                        studio.rotation.selected ? "定时切换" : "按键互动",
+            ThemedCollapsibleSection("触发与显示", icon: "bolt",
+                                     status: studio.isRotating ? "交替显示中" : studio.isInteractionActive ? "触发已开启" : nil,
                                      active: studio.isRotating || studio.isInteractionActive) {
                 OledInteractionControls(studio: studio, spec: spec, idle: roles.idle, active: roles.active)
             }
         }
-        if supportsSlots && !spec.slots.isEmpty {
+        if supportsSlots && !spec.slots.isEmpty && studio.matrixSlots == nil {
             InspectorSection("当前动画", icon: "rectangle.split.2x1") {
                 VStack(spacing: 6) {
                     ForEach(spec.slots, id: \.id) { slot in
@@ -407,15 +416,15 @@ struct OledInteractionControls: View {
         let mode = studio.configuredDualSlotMode
         return VStack(alignment: .leading, spacing: 9) {
             SegmentedControlRow(options: [false, true], selection: $studio.rotation.selected) {
-                $0 ? "定时切换" : "按键互动"
+                $0 ? "交替显示" : "按键触发"
             }
-            .accessibilityLabel("双槽播放方式")
+            .accessibilityLabel("切换已同步画面的方式")
             .disabled(studio.busy || studio.isUploading)
             HStack {
-                Text(studio.isRotating ? "正在播放 · \(studio.activeOledSlot ?? "…")" :
+                Text(studio.isRotating ? "正在显示 · \(studio.activeOledSlot.map(studio.playbackRoleTitle) ?? "…")" :
                      studio.isInteractionActive ? "运行中" : "自动启用")
                 Spacer()
-                Toggle(studio.rotation.selected ? "定时切换" : "按键互动",
+                Toggle(studio.rotation.selected ? "交替显示" : "按键触发",
                        isOn: Binding(get: { studio.dualSlotEnabled }, set: studio.setDualSlotEnabled))
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     .disabled(studio.busy || studio.isUploading)
@@ -426,8 +435,8 @@ struct OledInteractionControls: View {
             } else if studio.isInteractionActive || studio.isRotating {
                 Text("关闭后可修改设置").foregroundStyle(theme.muted)
             } else if mode == nil {
-                let pending = [idle, active].filter { !studio.isOledSynced($0) }.joined(separator: "、")
-                Text("待同步槽位 \(pending)" + (studio.dualSlotEnabled ? " · 同步后自动开启" : ""))
+                let pending = [idle, active].filter { !studio.isOledSynced($0) }.map(studio.playbackRoleTitle).joined(separator: "、")
+                Text("待同步：\(pending)" + (studio.dualSlotEnabled ? " · 同步后自动开启" : ""))
                     .foregroundStyle(theme.muted)
             } else if studio.dualSlotRecoveryPending {
                 Text("等待键盘连接后自动恢复").foregroundStyle(theme.muted)
@@ -439,7 +448,7 @@ struct OledInteractionControls: View {
             if studio.rotation.selected {
                 VStack(spacing: 9) {
                     SegmentedControlRow(options: [false, true], selection: $studio.rotation.random) {
-                        $0 ? "随机" : "顺序循环"
+                        $0 ? "随机选画面" : "轮流显示"
                     }
                     HStack {
                         Text("切换间隔").foregroundStyle(theme.muted)
@@ -451,8 +460,8 @@ struct OledInteractionControls: View {
                     }
                 }
                 .disabled(studio.isRotating || studio.busy || studio.isUploading)
-                Text(studio.rotation.random ? "每次随机选 A 或 B，抽到当前槽就继续播放。只切换已同步的槽位。" :
-                     "按 A → B → A 循环。只切换已同步的槽位，后台运行时也会播放。")
+                Text(studio.rotation.random ? "在待机和触发之间随机选择；选到当前画面就继续。不会上传新内容。" :
+                     "在待机和触发之间轮流显示。不会上传新内容；要更新素材请用定时换片。")
                     .font(.caption).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
             } else {
                 interactionSettings(trigger: trigger, triggers: triggers, cycleMs: cycleMs)
@@ -467,12 +476,12 @@ struct OledInteractionControls: View {
         return VStack(alignment: .leading, spacing: 9) {
             Group {
                 HStack {
-                    Text("待机 \(idle) → 触发 \(active)").lineLimit(1)
+                    Text("待机 → 触发 → 待机").lineLimit(1)
                     Spacer()
                     StudioChip(title: "互换", icon: "arrow.left.arrow.right", compact: true) {
                         studio.dualSlotSwapped.toggle()
                     }
-                    .accessibilityLabel("互换待机与触发槽")
+                    .accessibilityLabel("互换待机与触发画面")
                 }
                 SegmentedControlRow(options: DualSlotPlaybackMode.allCases, selection: $studio.dualSlotPlaybackMode) {
                     $0 == .continuous ? "持续互动" : "单次播放"
@@ -495,7 +504,7 @@ struct OledInteractionControls: View {
                 playbackSettings(cycleMs: cycleMs)
             }
             .disabled(studio.isInteractionActive || studio.busy)
-            Text("固件无播完回执，轮次时长按活跃槽位快照与校准推算。")
+            Text("固件无播完回执，轮次时长按触发画面的同步记录与校准推算。")
                 .font(.caption).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -537,7 +546,7 @@ struct OledInteractionControls: View {
         if continuous {
             if let seconds, OledSpec.dualSlotDurationRange.contains(seconds) {
                 let label = seconds.formatted(.number.precision(.fractionLength(1...3)))
-                StudioChip(title: "匹配触发槽时长 · \(label) 秒", icon: "timer", compact: true) {
+                StudioChip(title: "匹配触发动画时长 · \(label) 秒", icon: "timer", compact: true) {
                     studio.dualSlotDurationSeconds = seconds
                 }
             }
@@ -806,12 +815,12 @@ func chooseOledMedia(studio: StudioModel, crop: OledCropMode = .cover, packagesO
     panel.canChooseDirectories = !packagesOnly
     panel.allowsMultipleSelection = true
     panel.allowedContentTypes = packagesOnly ? [.oledPackage] : UTType.oledMedia + [.folder]
-    panel.prompt = "导入"
-    if !packagesOnly { panel.message = "选择文件或文件夹，自动扫描子文件夹" }
+    panel.prompt = "继续"
+    if !packagesOnly { panel.message = "选择文件或文件夹，扫描后确认导入。" }
     let device = studio.selection
     Task {
         guard await panel.beginSheetModal(for: window) == .OK, device == studio.selection else { return }
-        studio.importMedia(panel.urls, crop: crop)
+        studio.importMedia(panel.urls, crop: crop, reviewFiles: true)
     }
 }
 
@@ -822,10 +831,10 @@ struct OledAssetGrid: View {
     var expanded = false
     var onEditAsset: ((String) -> Void)? = nil
     @AppStorage("luthier.oledAssetSort") private var sort = OledAssetSort.newest
-    @AppStorage("luthier.oledHoverPlayback") private var hoverPlayback = false
+    @AppStorage("luthier.oledAutoplayPreviews") private var autoplayPreviews = false
     @State private var hoverID: String?
-    @State private var targetDrop = false
-    @State private var crop = OledCropMode.cover
+    @AppStorage("luthier.oledPixelImportCrop") private var pixelCrop = OledCropMode.cover
+    private var crop: OledCropMode { spec.kind == .dotMatrix ? pixelCrop : .cover }
     @State private var showCleanup = false
     @State private var renameID: String?
     @State private var title = ""
@@ -853,8 +862,8 @@ struct OledAssetGrid: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 selectionBar(ids: ids, current: current)
-                ScrollView {
-                    cards(visible, ids: ids, current: current)
+                OledPreviewViewport(keys: autoplayPreviews ? ids : [], autoplay: autoplayPreviews) { space, height, autoplayIDs in
+                    cards(visible, ids: ids, current: current, space: space, height: height, autoplayIDs: autoplayIDs)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -866,16 +875,7 @@ struct OledAssetGrid: View {
                 WindowKeyMonitor { event in shortcut(event, visible: visible, current: current) }
             }
         }
-        .overlay {
-            if targetDrop {
-                RoundedRectangle(cornerRadius: 12).fill(theme.surface.opacity(0.85))
-                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.accent, style: StrokeStyle(lineWidth: 2, dash: [5, 4])) }
-                    .overlay { Label("松开以导入素材", systemImage: "plus.circle.fill") }.allowsHitTesting(false)
-            }
-        }
-        .onDrop(of: [.fileURL], isTargeted: $targetDrop) { providers in
-            receiveMediaDrop(providers, studio: studio, crop: crop)
-        }
+        .modifier(OledMediaDropTarget(studio: studio, nested: expanded))
         .alert("重命名素材", isPresented: Binding(get: { renameID != nil }, set: { if !$0 { renameID = nil } }),
                presenting: renameID) { id in
             TextField("素材名称", text: $title)
@@ -924,7 +924,7 @@ struct OledAssetGrid: View {
             }
             if spec.kind == .dotMatrix {
                 Menu {
-                    Picker("缩放", selection: $crop) {
+                    Picker("缩放", selection: $pixelCrop) {
                         ForEach(OledCropMode.allCases, id: \.self) { Text($0.fitTitle).tag($0) }
                     }
                 } label: { OledToolMenuLabel(title: crop.fitTitle, icon: "crop") }
@@ -975,24 +975,24 @@ struct OledAssetGrid: View {
                 }
             } label: { OledToolMenuLabel(title: sort.title, icon: "arrow.up.arrow.down") }
             .oledToolMenu().accessibilityLabel("素材排序")
-            Toggle("悬停播放", isOn: $hoverPlayback)
-                .toggleStyle(.switch).controlSize(.small).font(.caption)
-                .help("仅播放指针下的一张缩略图，不影响键盘")
+            if !expanded { OledPreviewAutoplayToggle(enabled: $autoplayPreviews) }
         }
     }
 
-    private func cards(_ visible: [OledAssetSummary], ids: [String], current: OledLibrarySelection<String>) -> some View {
+    private func cards(_ visible: [OledAssetSummary], ids: [String], current: OledLibrarySelection<String>,
+                       space: UUID, height: CGFloat, autoplayIDs: Set<String>) -> some View {
         let selected = Set(current.ids)
         let canPair = studio.matrixSlots != nil
         let hasSlots = !spec.slots.isEmpty && studio.capability((any OledSlots).self) != nil
         let assignments = studio.slotAssignments
-        let canPlay = hoverPlayback && preview == nil && manualPair == nil && suggestionScope.isEmpty
+        let canPlay = preview == nil && manualPair == nil && suggestionScope.isEmpty
+            && studio.importMediaTask == nil && !studio.isUploading
             && renameID == nil && pendingDelete.isEmpty && !showCleanup
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 172), spacing: 12)], spacing: 10) {
             ForEach(visible) { asset in
                 let targets = selected.contains(asset.id) ? current.ids : [asset.id]
                 OledAssetCard(studio: studio, spec: spec, asset: asset, selected: selected.contains(asset.id),
-                              playing: canPlay && hoverID == asset.id, hasSlots: hasSlots, assignments: assignments,
+                              playing: canPlay && (autoplayPreviews ? autoplayIDs.contains(asset.id) : hoverID == asset.id), hasSlots: hasSlots, assignments: assignments,
                               targets: targets, canPair: canPair, onSelect: {
                     searchFocused = false
                     let flags = NSEvent.modifierFlags
@@ -1004,8 +1004,9 @@ struct OledAssetGrid: View {
                     title = asset.name
                     renameID = asset.id
                 }, onPair: { pair(targets) }, onDelete: { confirmDeletion(targets) })
+                .oledPreviewVisibility(asset.id, space: space, height: height, track: autoplayPreviews)
                 .onHover { inside in
-                    if inside, hoverPlayback { hoverID = asset.id }
+                    if inside { hoverID = asset.id }
                     else if hoverID == asset.id { hoverID = nil }
                 }
                 .onDisappear { if hoverID == asset.id { hoverID = nil } }
@@ -1132,7 +1133,7 @@ struct OledMediaImportSheets: ViewModifier {
     }
 }
 
-private struct OledImportProgress: View {
+struct OledImportProgress: View {
     let studio: StudioModel
 
     var body: some View {
@@ -1143,28 +1144,6 @@ private struct OledImportProgress: View {
             StudioChip(title: "取消", compact: true) { studio.importMediaTask?.cancel() }
         }
     }
-}
-
-@MainActor
-private func receiveMediaDrop(_ providers: [NSItemProvider], studio: StudioModel, crop: OledCropMode,
-                              slot: String? = nil) -> Bool {
-    guard !providers.isEmpty else { return false }
-    let device = studio.selection
-    Task {
-        var urls: [URL] = []
-        for provider in providers {
-            let data: Data? = await withCheckedContinuation { continuation in
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
-                    continuation.resume(returning: data)
-                }
-            }
-            if let data, let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL {
-                urls.append(url)
-            }
-        }
-        if device == studio.selection && !urls.isEmpty { studio.importMedia(urls, crop: crop, assigning: slot) }
-    }
-    return true
 }
 
 private struct OledAssetCard: View {
@@ -1194,8 +1173,8 @@ private struct OledAssetCard: View {
                     .disabled(studio.importMediaTask != nil)
             }
             if hasSlots {
-                Button("将所选 \(targets.count) 项加入播放列表", systemImage: "text.badge.plus") {
-                    studio.oledPlaylist.assetIDs.append(contentsOf: targets)
+                Menu("将所选 \(targets.count) 项加入队列", systemImage: "text.badge.plus") {
+                    queueActions(targets)
                 }.disabled(studio.isUploading || studio.displayPreferenceKey == nil)
             }
             Button("导出所选 \(targets.count) 项…", systemImage: "shippingbox") {
@@ -1219,6 +1198,12 @@ private struct OledAssetCard: View {
         Button(targets.count > 1 ? "删除所选 \(targets.count) 项…" : "删除此素材…",
                systemImage: "trash", role: .destructive, action: onDelete)
             .disabled(!studio.canDeleteAssets)
+    }
+
+    private func queueActions(_ ids: [String]) -> some View {
+        ForEach(spec.slots, id: \.id) { slot in
+            Button("加入\(studio.playbackRoleTitle(slot.id))队列") { studio.appendToPlaylist(ids, slot: slot.id) }
+        }
     }
 
     var body: some View {
@@ -1252,10 +1237,12 @@ private struct OledAssetCard: View {
                 Button("预览", systemImage: "eye", action: onPreview)
                     .labelStyle(.iconOnly).oledToolButton(.icon).help("预览（空格）")
                 if hasSlots {
-                    Button("加入播放列表", systemImage: "text.badge.plus") {
-                        studio.oledPlaylist.assetIDs.append(asset.id)
+                    Menu {
+                        queueActions([asset.id])
+                    } label: {
+                        OledToolMenuLabel(title: "加入播放队列", icon: "text.badge.plus", iconOnly: true)
                     }
-                    .labelStyle(.iconOnly).oledToolButton(.icon).help("加入播放列表")
+                    .oledToolMenu().accessibilityLabel("加入播放队列").help("选择要加入的队列")
                     .disabled(studio.isUploading || studio.displayPreferenceKey == nil)
                     ForEach(spec.slots, id: \.id) { slot in
                         let assigned = assignments[slot.id] == asset.id
@@ -1263,11 +1250,11 @@ private struct OledAssetCard: View {
                             if !assigned { studio.assignAsset(asset.id, to: slot.id) }
                             studio.previewOledSlot(slot.id)
                         } label: {
-                            Text(slot.id).frame(maxWidth: .infinity)
+                            Text(studio.playbackRoleTitle(slot.id)).lineLimit(1).frame(maxWidth: .infinity)
                         }
                         .oledToolButton(assigned ? .primary : .secondary).disabled(studio.isUploading)
-                        .accessibilityLabel(assigned ? "预览槽位 \(slot.id)" : "分配到槽位 \(slot.id)")
-                        .help(assigned ? "已分配，预览槽位 \(slot.id)" : "分配到槽位 \(slot.id)，不写入键盘")
+                        .accessibilityLabel(assigned ? "预览\(studio.playbackRoleTitle(slot.id))" : "设为\(studio.playbackRoleTitle(slot.id))")
+                        .help(assigned ? "已分配，预览\(studio.playbackRoleTitle(slot.id))" : "设为\(studio.playbackRoleTitle(slot.id))，不写入键盘")
                         .accessibilityAddTraits(assigned ? .isSelected : [])
                     }
                 } else {
@@ -1283,7 +1270,7 @@ private struct OledAssetCard: View {
     }
 }
 
-private struct OledAssetCover: View {
+struct OledAssetCover: View {
     let studio: StudioModel
     let asset: OledAssetSummary
     let spec: OledSpec
@@ -1371,10 +1358,9 @@ struct OledSyncFooter: View {
     var body: some View {
         let slots = studio.actionableOledSlots.filter { !studio.interruptedSlots.contains($0) }
         Group {
-            if studio.isUploading {
-                uploadBar
-            } else if !slots.isEmpty || !studio.interruptedSlots.isEmpty {
-                VStack(spacing: 9) {
+            VStack(spacing: 9) {
+                OledSyncProgressRows(studio: studio)
+                if !studio.isUploading {
                     ForEach(studio.interruptedSlots.sorted(), id: \.self) { id in
                         OledRecoveryRow(studio: studio, slot: id).id(studio.selection)
                     }
@@ -1390,27 +1376,6 @@ struct OledSyncFooter: View {
         .onChange(of: studio.selection) { selection = OledSyncSelection(slots) }
     }
 
-    private var uploadBar: some View {
-        let active = studio.syncJob?.items.first { if case .uploading = $0.state { true } else { false } }
-        let next = studio.syncJob?.items.first { $0.state == .pending }
-        return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                if let active, case let .uploading(progress, eta) = active.state {
-                    HStack {
-                        Text("槽位 \(active.id)").fontWeight(.semibold)
-                        Spacer(minLength: 4)
-                        Text("\(Int(progress.fraction * 100))%" + (eta.map { " · 约 \(Int(ceil($0))) 秒" } ?? ""))
-                    }
-                    ProgressView(value: progress.fraction).progressViewStyle(.linear).tint(theme.accent)
-                } else {
-                    Text(next.map { "准备同步槽位 \($0.id)" } ?? "正在更新同步状态")
-                    ProgressView().progressViewStyle(.linear).tint(theme.accent)
-                }
-            }
-            .font(.caption.monospacedDigit()).frame(maxWidth: .infinity, alignment: .leading)
-            ThemedSecondaryButton("取消同步", icon: "xmark") { studio.cancelUpload() }.fixedSize()
-        }
-    }
 }
 
 private struct OledRecoveryRow: View {

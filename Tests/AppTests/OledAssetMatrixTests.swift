@@ -22,21 +22,33 @@ struct OledAssetMatrixTests {
         #expect(rows[0].remapping(["a": "retained"]).id == rows[0].id)
     }
 
-    @Test func columnsUseUniqueMediaAndOrderedTraversalWraps() {
+    @Test func queueTraversalUsesOnlyPlayableDistinctClipsAndAcknowledgedPosition() {
+        let slots = (a: "A", b: "B")
         let first = OledAssetPair(name: "one", a: "a1", b: "b1")
         let second = OledAssetPair(name: "two", a: "a1", b: "b2")
         let third = OledAssetPair(name: "three", a: "a2", b: "b2")
-        let rows = [first, second, third]
-        #expect(OledMatrixSelection.candidates(rows, for: .pair) == rows)
-        #expect(OledMatrixSelection.candidates(rows, for: .a) == [first, third])
-        #expect(OledMatrixSelection.candidates(rows, for: .b) == [first, second])
-        let ids = rows.map(\.id)
-        #expect(OledMatrixSelection.next(ids, after: nil) == first.id)
-        #expect(OledMatrixSelection.next(ids, after: first.id) == second.id)
-        #expect(OledMatrixSelection.next(ids, after: third.id) == first.id)
+        let rows = [first, second, third, .init(name: "copy", a: "a1", b: "b1")]
+        let eligible: Set<String> = ["a1", "a2", "b1", "b2", "unpaired"]
+        let pairs = OledRotationChoice.pairs(rows, eligible: eligible)
+        #expect(pairs == [.pair(first), .pair(second), .pair(third)])
+        #expect(OledRotationChoice.pairs(rows, eligible: ["a1", "b1"]) == [.pair(first)])
+        let queue = OledRotationChoice.clips(["a2", "unpaired", "a2", "missing"], scope: .a, eligible: eligible)
+        #expect(queue == [.standby("a2"), .standby("unpaired")])
+        #expect(OledRotationChoice.clips(["b2", "b1"], scope: .b, eligible: eligible) == [.trigger("b2"), .trigger("b1")])
         var rng = SystemRandomNumberGenerator()
-        #expect(OledMatrixSelection.random([], using: &rng) == nil)
-        #expect(OledMatrixSelection.random([first.id], using: &rng) == first.id)
+        func choose(_ choices: [OledRotationChoice], _ current: [String: String], random: Bool = false) -> OledRotationChoice? {
+            OledRotationChoice.choose(choices, slots: slots, current: current, random: random, using: &rng)
+        }
+        #expect(choose([], [:]) == nil)
+        #expect(choose(pairs, [:]) == .pair(first))
+        #expect(choose(pairs, ["A": "a1", "B": "b1"]) == .pair(second))
+        #expect(choose(pairs, ["A": "a2", "B": "b2"]) == .pair(first))
+        #expect(choose(queue, ["A": "a2"], random: true) == .standby("unpaired"))
+        #expect(choose(queue, ["A": "unpaired"], random: true) == .standby("a2"))
+        for _ in 0..<32 {
+            let draw = choose(pairs, ["A": "a1", "B": "b2"], random: true)
+            #expect(draw == .pair(first) || draw == .pair(third))
+        }
     }
 
     @Test func appliesAndRotatesSlotContentWithoutChangingOtherColumn() async throws {

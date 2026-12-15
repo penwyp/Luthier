@@ -410,6 +410,27 @@ public actor OledAssetRepository {
         return try save(OledAsset(name: title, frames: frames, width: spec.width, height: spec.height))
     }
 
+    // Serialize sidecar access with save/delete. Never recreate a removed asset directory.
+    private func renderedPosterURL(_ asset: OledAssetSummary) throws -> URL {
+        try Task.checkCancellation()
+        guard try manifest(asset.id).revision == asset.contentRevision else { throw OledMediaError.invalidAsset }
+        return try folder(asset.id).appendingPathComponent(".rendered-poster")
+    }
+
+    func readRenderedPoster(_ asset: OledAssetSummary, byteCount: Int) throws -> Data? {
+        let file = try renderedPosterURL(asset)
+        let meta = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard meta.isRegularFile == true, meta.isSymbolicLink != true, meta.fileSize == byteCount else { return nil }
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        return try handle.read(upToCount: byteCount)
+    }
+
+    func writeRenderedPoster(_ data: Data, for asset: OledAssetSummary) throws {
+        let file = try renderedPosterURL(asset)
+        try data.write(to: file, options: .atomic)
+    }
+
     public func poster(assetID id: String, spec: OledSpec) throws -> CGImage {
         let root = try folder(id)
         let url = root.appendingPathComponent("poster.png")

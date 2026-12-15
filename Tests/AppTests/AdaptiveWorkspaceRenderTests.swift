@@ -130,6 +130,20 @@ struct AdaptiveWorkspaceRenderTests {
         try await check(LightingWorkspace(studio: studio, initialPage: .oled,
                                           onOpenOledAssets: studio.requestOledAssetManager),
                         theme, "OLED 工作区工具条入口", 1110, 660)
+        let slots = try #require(studio.matrixSlots)
+        studio.appendToPlaylist([a.id], slot: slots.a)
+        studio.appendToPlaylist([b.id], slot: slots.b)
+        try await check(OledQueueCards(studio: studio, spec: spec, standby: slots.a, trigger: slots.b),
+                        theme, "待机与触发队列", 590, 88)
+        studio.currentOledSyncSlotIDs = [slots.a, slots.b]
+        studio.syncJob = .init(items: [
+            .init(slotID: slots.a, assetID: a.id, assetName: a.name, state: .succeeded),
+            .init(slotID: slots.b, assetID: b.id, assetName: b.name, state: .failed("模拟中断")),
+        ])
+        try await check(OledSyncProgressRows(studio: studio), theme, "同步分别报告两边结果", 304, 96)
+        try await check(view, theme, "素材管理内共享同步回执", 1110, 660)
+        studio.syncJob = nil
+        studio.currentOledSyncSlotIDs = []
         let after = await device.snapshot()
         #expect(after.oledSlots == before.oledSlots)
         #expect(studio.slotAssignments == ["A": a.id])

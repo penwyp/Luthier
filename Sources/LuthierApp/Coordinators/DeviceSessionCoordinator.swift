@@ -269,6 +269,7 @@ extension StudioModel {
         oledPreviewSlot = nil
         oledSpectrumLevels = []
         syncJob = nil
+        currentOledSyncSlotIDs.removeAll()
         uploadProgress = nil
         mirror = nil
         status = DeviceStatus()

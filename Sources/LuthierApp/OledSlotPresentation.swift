@@ -66,10 +66,11 @@ extension StudioModel {
     func oledSlotPresentation(_ slot: String) -> OledSlotPresentation {
         let assignment = slotAssignments[slot]
         let item = syncJob?.items.first { $0.slotID == slot }
-        if isUploading, case let .uploading(progress, _) = item?.state {
+        if isUploading, currentOledSyncSlotIDs.contains(slot), case let .uploading(progress, _) = item?.state {
+            if progress.totalPackets <= 0 { return .queued }
             return .uploading(Int(min(1, max(0, progress.fraction)) * 100))
         }
-        if isUploading, item?.state == .pending { return .queued }
+        if isUploading, currentOledSyncSlotIDs.contains(slot), item?.state == .pending { return .queued }
         if interruptedSlots.contains(slot) { return .interrupted }
         if isOledSynced(slot) { return .synced }
         if let item, item.assetID == assignment {
@@ -81,9 +82,16 @@ extension StudioModel {
     }
 
     func oledSlotAssetName(_ slot: String) -> String {
-        if isUploading, let item = syncJob?.items.first(where: { $0.slotID == slot }) { return item.assetName }
+        if isUploading, currentOledSyncSlotIDs.contains(slot),
+           let item = syncJob?.items.first(where: { $0.slotID == slot }) { return item.assetName }
         if let asset = assignedAsset(slot) { return asset.name }
-        if isPlaylistSlot(slot) { return "播放列表" }
+        if isPlaylistSlot(slot), let spec = template?.oled {
+            let plan = playbackPlan(for: spec, slot: slot)
+            if let first = plan.assets.first, hasUploadReceipt(for: plan, in: slot) {
+                return plan.assets.count == 1 ? first.name : "\(first.name) 等 \(plan.assets.count) 段"
+            }
+            return "已写入的整列"
+        }
         return slotAssignments[slot] == nil ? "未分配本地素材" : "本地素材缺失"
     }
 }

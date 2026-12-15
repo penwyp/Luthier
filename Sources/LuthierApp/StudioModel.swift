@@ -236,6 +236,8 @@ final class StudioModel {
     var pressedKeys: Set<String> = []
     var pressedLayer: KeyLayer = .base
     var syncJob: OledSyncJob?
+    // A retry preserves older slot receipts, but the progress strip only describes this transfer.
+    var currentOledSyncSlotIDs = [String]()
     var clips: [KeyframeClip] = []
     var oledAssignments: [String: [String: String]] {
         didSet { defaults.set(oledAssignments, forKey: "luthier.oledAssignments") }
@@ -249,6 +251,7 @@ final class StudioModel {
     }
     var matrixLastRow: [OledMatrixScope: UUID] = [:]
     var matrixRotationSettings: OledMatrixRotationSettings?
+    var nextMatrixRotationDate: Date?
     var matrixRotating: Bool { matrixRotationSettings != nil }
     var matrixRotationTask: Task<Void, Never>?
     var oledPlaylists: [String: OledPlaylist] {
@@ -272,7 +275,12 @@ final class StudioModel {
         }
     }
     var dualSlotSwapped: Bool {
-        didSet { defaults.set(dualSlotSwapped, forKey: "luthier.dualSlotSwapped") }
+        didSet {
+            guard oldValue != dualSlotSwapped else { return }
+            stopMatrixRotation()
+            matrixLastRow.removeAll()
+            defaults.set(dualSlotSwapped, forKey: "luthier.dualSlotSwapped")
+        }
     }
     var dualSlotPlaybackMode: DualSlotPlaybackMode {
         didSet { defaults.set(dualSlotPlaybackMode.rawValue, forKey: "luthier.dualSlotPlaybackMode") }

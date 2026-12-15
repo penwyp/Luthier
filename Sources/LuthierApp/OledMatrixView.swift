@@ -5,7 +5,7 @@ import OledStudio
 import SwiftUI
 
 enum OledAssetWorkspaceSection: String, CaseIterable, Identifiable {
-    case pairs = "A/B 配对"
+    case pairs = "配对"
     case library = "全部素材"
 
     var id: Self { self }
@@ -26,9 +26,9 @@ struct OledAssetWorkspace: View {
     @State private var preferredSection: OledAssetWorkspaceSection = .pairs
     @State private var confirmDiscard = false
 
-    @State private var scope: OledMatrixScope = .pair
-    @State private var random = false
-    @State private var minutes = 5
+    @AppStorage("luthier.oledAutoplayPreviews") private var autoplayPreviews = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hoveringPairPreview: String?
     @State private var query = ""
     @State private var draft: OledAssetPair?
     @State private var selection = OledLibrarySelection<UUID>()
@@ -50,12 +50,16 @@ struct OledAssetWorkspace: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             heading
-            if availableSections.count > 1 {
-                OledToolSegments(options: availableSections, selection: $preferredSection) { $0.rawValue }
-                .frame(width: 232, alignment: .leading)
-                .accessibilityLabel("素材管理视图")
-                .disabled(draft != nil)
-                .accessibilityIdentifier("oled-assets-section")
+            HStack(spacing: 12) {
+                if availableSections.count > 1 {
+                    OledToolSegments(options: availableSections, selection: $preferredSection) { $0.rawValue }
+                        .frame(width: 232, alignment: .leading)
+                        .accessibilityLabel("素材管理视图")
+                        .disabled(draft != nil)
+                        .accessibilityIdentifier("oled-assets-section")
+                }
+                Spacer(minLength: 0)
+                OledPreviewAutoplayToggle(enabled: $autoplayPreviews)
             }
             if section == .pairs {
                 pairMatrix
@@ -66,6 +70,10 @@ struct OledAssetWorkspace: View {
                 if let message = studio.message {
                     Text(message).font(.caption).foregroundStyle(theme.muted).lineLimit(2)
                 }
+            }
+            if !studio.currentOledSyncSlotIDs.isEmpty {
+                OledSyncProgressRows(studio: studio)
+                    .padding(10).inspectorCard(theme)
             }
             if studio.capability((any OledSlots).self) != nil, !spec.slots.isEmpty {
                 HStack(spacing: 12) {
@@ -79,13 +87,8 @@ struct OledAssetWorkspace: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .font(.callout).foregroundStyle(theme.text).background(theme.background)
         .accessibilityIdentifier("oled-assets-workspace")
-        .onAppear {
-            if let running = studio.matrixRotationSettings {
-                scope = running.scope
-                random = running.random
-                minutes = running.minutes
-            }
-        }
+        .modifier(OledMediaDropTarget(studio: studio, enabled: draft == nil))
+        .onChange(of: section) { hoveringPairPreview = nil }
         .onExitCommand {
             if draft != nil { draft = nil }
             else if section == .pairs, !selection.ids.isEmpty { selection = .init() }
@@ -120,6 +123,7 @@ struct OledAssetWorkspace: View {
         let visibleIDs = visible.map(\.id)
         return VStack(alignment: .leading, spacing: 12) {
             libraryBar(visibleCount: visible.count)
+            if studio.importMediaTask != nil { OledImportProgress(studio: studio) }
             if !visible.isEmpty {
                 selectionBar(visible: visible, assets: assets)
             }
@@ -143,22 +147,22 @@ struct OledAssetWorkspace: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 columns
-                ScrollView {
+                OledPreviewViewport(keys: autoplayPreviews ? visible.flatMap { [previewKey($0, left: true), previewKey($0, left: false)] } : [],
+                                    autoplay: autoplayPreviews) { space, height, autoplayIDs in
                     LazyVStack(spacing: 8) {
                         ForEach(visible) { row in
                             if draft?.id == row.id, let draft {
                                 editor(draft, media: media, isNew: false)
                             } else {
-                                matrixRow(row, lookup: assets, eligible: eligible, visibleIDs: visibleIDs)
+                                matrixRow(row, lookup: assets, eligible: eligible, visibleIDs: visibleIDs,
+                                          space: space, height: height, autoplayIDs: autoplayIDs)
                             }
                         }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            if !rows.isEmpty || studio.matrixRotating || studio.isUploading || studio.importMediaTask != nil {
-                rotationBar(eligible: eligible)
-            } else if let message = studio.message {
+            if let message = studio.message {
                 Text(message).font(.caption).foregroundStyle(theme.muted).lineLimit(2)
             }
         }
@@ -202,7 +206,7 @@ struct OledAssetWorkspace: View {
     private func slotSummary(_ slot: String, color: Color) -> some View {
         let name = studio.oledSlotAssetName(slot)
         return HStack(spacing: 10) {
-            Text("槽 \(slot)").font(.caption.weight(.semibold)).foregroundStyle(color)
+            Text(studio.playbackRoleTitle(slot)).font(.caption.weight(.semibold)).foregroundStyle(color)
                 .padding(.horizontal, 8).padding(.vertical, 5)
                 .background(color.opacity(0.10), in: .rect(cornerRadius: 6))
             Text(name).fontWeight(.medium).lineLimit(1).help(name)
@@ -217,7 +221,7 @@ struct OledAssetWorkspace: View {
         HStack(spacing: 10) {
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").foregroundStyle(theme.muted).accessibilityHidden(true)
-                TextField("搜索组名、A 或 B 素材", text: $query)
+                TextField("搜索组名或动画", text: $query)
                     .textFieldStyle(.plain).focused($searchFocused)
                     .accessibilityIdentifier("oled-matrix-search")
                 if !query.isEmpty {
@@ -257,9 +261,9 @@ struct OledAssetWorkspace: View {
     private var columns: some View {
         HStack(spacing: 12) {
             Text("配对组").frame(width: groupWidth, alignment: .leading)
-            Text("槽 A").frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            Text("待机").frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .foregroundStyle(theme.accentText)
-            Text("槽 B").frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            Text("触发").frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 .foregroundStyle(theme.emphasisText)
             Text("操作").frame(width: actionWidth, alignment: .leading)
         }
@@ -289,7 +293,7 @@ struct OledAssetWorkspace: View {
     }
 
     private func matrixRow(_ row: OledAssetPair, lookup: [String: OledAssetSummary], eligible: Set<String>,
-                           visibleIDs: [UUID]) -> some View {
+                           visibleIDs: [UUID], space: UUID, height: CGFloat, autoplayIDs: Set<String>) -> some View {
         let selected = selection.ids.contains(row.id)
         return HStack(spacing: 12) {
             Button {
@@ -313,13 +317,15 @@ struct OledAssetWorkspace: View {
             .accessibilityLabel("选择 \(row.name)")
             .accessibilityAddTraits(selected ? .isSelected : [])
             .frame(width: groupWidth, alignment: .leading)
-            cell(lookup[row.a], slot: studio.matrixSlots?.a)
-            cell(lookup[row.b], slot: studio.matrixSlots?.b)
+            cell(lookup[row.a], slot: studio.matrixSlots?.a, key: previewKey(row, left: true),
+                 space: space, height: height, autoplayIDs: autoplayIDs)
+            cell(lookup[row.b], slot: studio.matrixSlots?.b, key: previewKey(row, left: false),
+                 space: space, height: height, autoplayIDs: autoplayIDs)
             HStack(spacing: 6) {
-                Button("应用 A+B") { studio.applyMatrixPair(row, scope: .pair) }
+                Button("应用这组") { studio.applyMatrixPair(row, scope: .pair) }
                     .oledToolButton()
                     .disabled(!studio.canApplyMatrix || !OledMatrixScope.pair.includes(row, in: eligible))
-                    .help("同步两个槽位。若正在定时更新，将停止定时更新。")
+                    .help("同步待机和触发两段动画。若正在定时换片，将停止该计划。")
                 Button("编辑 \(row.name)", systemImage: "pencil") {
                     searchFocused = false
                     draft = row
@@ -344,9 +350,9 @@ struct OledAssetWorkspace: View {
         let targetIDs = Set(selection.targets(for: row.id)).intersection(visibleIDs)
         let targets = rows.filter { targetIDs.contains($0.id) }
         if targets.count == 1 {
-            Button("仅应用 A") { studio.applyMatrixPair(row, scope: .a) }
+            Button("仅应用待机") { studio.applyMatrixPair(row, scope: .a) }
                 .disabled(!studio.canApplyMatrix || !OledMatrixScope.a.includes(row, in: eligible))
-            Button("仅应用 B") { studio.applyMatrixPair(row, scope: .b) }
+            Button("仅应用触发") { studio.applyMatrixPair(row, scope: .b) }
                 .disabled(!studio.canApplyMatrix || !OledMatrixScope.b.includes(row, in: eligible))
             Divider()
             Button("上移") { move(row, by: -1) }.disabled(rows.first?.id == row.id)
@@ -384,11 +390,25 @@ struct OledAssetWorkspace: View {
         studio.oledAssetPairs.swapAt(index, index + delta)
     }
 
-    private func cell(_ asset: OledAssetSummary?, slot: String?) -> some View {
+    private func previewKey(_ row: OledAssetPair, left: Bool) -> String {
+        row.id.uuidString + (left ? ":idle" : ":active")
+    }
+
+    private func cell(_ asset: OledAssetSummary?, slot: String?, key: String,
+                      space: UUID, height: CGFloat, autoplayIDs: Set<String>) -> some View {
         HStack(spacing: 10) {
             if let asset {
-                OledPoster(cache: studio.posters, asset: asset, spec: spec)
+                OledAssetCover(studio: studio, asset: asset, spec: spec,
+                               animating: asset.frameCount > 1 && studio.shouldAnimateUI && !reduceMotion && draft == nil
+                                && studio.importMediaTask == nil && !studio.isUploading
+                                && (autoplayPreviews ? autoplayIDs.contains(key) : hoveringPairPreview == key))
                     .containerRelativeFrame(.horizontal) { width, _ in min(200, max(120, width * 0.145)) }
+                    .oledPreviewVisibility(key, space: space, height: height, track: autoplayPreviews)
+                    .onHover { hovering in
+                        if hovering { hoveringPairPreview = key }
+                        else if hoveringPairPreview == key { hoveringPairPreview = nil }
+                    }
+                    .onDisappear { if hoveringPairPreview == key { hoveringPairPreview = nil } }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(asset.name).lineLimit(1).help(asset.name)
                     if let slot, studio.assignedAsset(slot)?.id == asset.id {
@@ -402,67 +422,7 @@ struct OledAssetWorkspace: View {
         }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     }
 
-    private func rotationBar(eligible: Set<String>) -> some View {
-        let rowsInScope = rows.filter { scope.includes($0, in: eligible) }
-        let count = OledMatrixSelection.candidates(rowsInScope, for: scope).count
-        let ready = studio.canApplyMatrix && count > 0 && draft == nil
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                StudioSectionTitle(title: "换素材", icon: "repeat")
-                OledToolSegments(options: OledMatrixScope.allCases, selection: $scope) { $0.title }
-                    .frame(width: 224).accessibilityLabel("更新范围").disabled(studio.matrixRotating)
-                OledToolSegments(options: [false, true], selection: $random) { $0 ? "随机" : "顺序" }
-                    .frame(width: 109).accessibilityLabel("取样方式").disabled(studio.matrixRotating)
-                Button(random ? "随机一次" : "顺序下一次") { studio.changeMatrix(scope: scope, random: random) }
-                    .oledToolButton().disabled(!ready || studio.matrixRotating)
-                Spacer()
-                Menu {
-                    ForEach([2, 5, 10, 15, 30, 60], id: \.self) { value in
-                        if value == minutes {
-                            Button("每 \(value) 分钟", systemImage: "checkmark") { minutes = value }
-                        } else {
-                            Button("每 \(value) 分钟") { minutes = value }
-                        }
-                    }
-                } label: {
-                    OledToolMenuLabel(title: "每 \(minutes) 分钟", icon: "clock")
-                }.oledToolMenu().disabled(studio.matrixRotating)
-                if studio.matrixRotating {
-                    Button("停止素材轮播", systemImage: "stop.fill") { studio.stopMatrixRotation() }.oledToolButton()
-                } else {
-                    Button("开始素材轮播", systemImage: "timer") {
-                        studio.changeMatrix(scope: scope, random: random, every: minutes)
-                    }
-                    .oledToolButton(.primary).disabled(!ready || count < 2)
-                    .help("定时至少需要两个不同的可用候选")
-                }
-            }
-            rotationStatus(count: count)
-        }
-        .padding(12).inspectorCard(theme, radius: 12)
-    }
 
-    private func rotationStatus(count: Int) -> some View {
-        HStack(spacing: 8) {
-            if studio.isUploading {
-                ProgressView().controlSize(.small)
-                Text("正在同步槽位…")
-                Button("取消本次同步") { studio.stopMatrixRotation(); studio.cancelUpload() }.oledToolButton()
-            } else if let running = studio.matrixRotationSettings {
-                Label("\(running.scope.title) · \(running.random ? "随机" : "顺序") · 每 \(running.minutes) 分钟 · 应用开启期间",
-                      systemImage: "clock.arrow.circlepath").foregroundStyle(theme.accentText)
-            } else {
-                Text("\(count) 个可用候选 · 单槽不改变另一槽 · 随机允许重复 · 搜索不改变更新范围")
-            }
-            if studio.importMediaTask != nil {
-                Label("正在导入素材…", systemImage: "square.and.arrow.down")
-            }
-            Spacer(minLength: 0)
-            if let message = studio.message { Text(message).lineLimit(1).help(message) }
-        }
-        .font(.caption).foregroundStyle(theme.muted)
-        .frame(minHeight: 24)
-    }
 }
 
 private struct OledPairEditor: View {
@@ -498,13 +458,13 @@ private struct OledPairEditor: View {
                 TextField("筛选可选素材", text: $assetQuery).textFieldStyle(.roundedBorder)
             }
             HStack(spacing: 10) {
-                picker("槽 A", selection: $row.a, valid: ids.contains(row.a)).frame(maxWidth: .infinity)
+                picker("待机", selection: $row.a, valid: ids.contains(row.a)).frame(maxWidth: .infinity)
                 Button("交换 A 与 B", systemImage: "arrow.left.arrow.right") {
                     let oldA = row.a
                     row.a = row.b
                     row.b = oldA
                 }.labelStyle(.iconOnly).oledToolButton(.icon).help("交换 A 与 B").disabled(row.a == row.b)
-                picker("槽 B", selection: $row.b, valid: ids.contains(row.b)).frame(maxWidth: .infinity)
+                picker("触发", selection: $row.b, valid: ids.contains(row.b)).frame(maxWidth: .infinity)
                 Button("取消", action: cancel).oledToolButton()
                 Button("保存配对", systemImage: "checkmark") {
                     row.name = name

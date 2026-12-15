@@ -1,13 +1,13 @@
 import Foundation
 
 enum OledMatrixScope: String, CaseIterable, Identifiable {
-    case pair, a, b
+    case a, b, pair
     var id: Self { self }
     var title: String {
         switch self {
-        case .pair: "整组 A+B"
-        case .a: "仅槽 A"
-        case .b: "仅槽 B"
+        case .pair: "两边一起"
+        case .a: "仅待机"
+        case .b: "仅触发"
         }
     }
 
@@ -68,20 +68,61 @@ enum OledMatrixSelection {
             return OledAssetPair(name: row.name, a: a, b: b)
         }
     }
+}
 
-    static func candidates(_ rows: [OledAssetPair], for scope: OledMatrixScope) -> [OledAssetPair] {
-        guard scope != .pair else { return rows }
+/// A single clip has no partner and does not need a synthetic matrix row.
+/// A pair never draws its two clips independently.
+enum OledRotationChoice: Equatable {
+    case standby(String)
+    case trigger(String)
+    case pair(OledAssetPair)
+
+    init(_ row: OledAssetPair, scope: OledMatrixScope) {
+        switch scope {
+        case .a: self = .standby(row.a)
+        case .b: self = .trigger(row.b)
+        case .pair: self = .pair(row)
+        }
+    }
+
+    func targets(_ slots: (a: String, b: String)) -> [(slot: String, id: String)] {
+        switch self {
+        case .standby(let id): [(slots.a, id)]
+        case .trigger(let id): [(slots.b, id)]
+        case .pair(let row): [(slots.a, row.a), (slots.b, row.b)]
+        }
+    }
+
+    /// Keep the first occurrence for timed changes. A stitched playlist still plays its repeats.
+    static func clips(_ ids: [String], scope: OledMatrixScope, eligible: Set<String>) -> [Self] {
+        guard scope != .pair else { return [] }
         var seen = Set<String>()
-        return rows.filter { seen.insert(scope == .a ? $0.a : $0.b).inserted }
+        return ids.compactMap { id in
+            guard eligible.contains(id), seen.insert(id).inserted else { return nil }
+            return scope == .a ? .standby(id) : .trigger(id)
+        }
     }
 
-    static func next(_ ids: [UUID], after previous: UUID?) -> UUID? {
-        guard !ids.isEmpty else { return nil }
-        guard let previous, let index = ids.firstIndex(of: previous) else { return ids.first }
-        return ids[(index + 1) % ids.count]
+    static func pairs(_ rows: [OledAssetPair], eligible: Set<String>) -> [Self] {
+        // Duplicate cleanup can leave equivalent combinations under different row names.
+        var seen = Set<[String]>()
+        return rows.compactMap { row in
+            guard OledMatrixScope.pair.includes(row, in: eligible),
+                  seen.insert([row.a, row.b]).inserted else { return nil }
+            return .pair(row)
+        }
     }
 
-    static func random<R: RandomNumberGenerator>(_ ids: [UUID], using generator: inout R) -> UUID? {
-        ids.randomElement(using: &generator)
+    static func choose<R: RandomNumberGenerator>(_ choices: [Self], slots: (a: String, b: String),
+                                                  current: [String: String], random: Bool, using rng: inout R) -> Self? {
+        guard choices.count > 1 else { return choices.first }
+        let index = choices.firstIndex { choice in
+            choice.targets(slots).allSatisfy { current[$0.slot] == $0.id }
+        }
+        if !random { return choices[index.map { ($0 + 1) % choices.count } ?? 0] }
+        // Uniform sampling without rejection: omit only the item currently on the keyboard.
+        guard let index else { return choices.randomElement(using: &rng) }
+        let pick = Int.random(in: 0..<(choices.count - 1), using: &rng)
+        return choices[pick < index ? pick : pick + 1]
     }
 }

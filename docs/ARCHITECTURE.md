@@ -110,16 +110,18 @@ ROG 进入直控前先取得跨进程锁并写恢复标记。停止时退出直�
 
 1. [OledMediaDecoder](../Sources/OledStudio/OledMediaDecoder.swift) 根据目标尺寸、帧数上限和最短帧时长解码素材。普通图像和点阵作品分别归类为 `rasterMedia` 与 `pixelMatrix`。点阵画板导入图片和 GIF 时按覆盖模式裁剪，默认用区域平均采样。解码 API 也提供最近邻采样。GIF 超出帧数上限时按区间抽帧并累加区间时长。
 2. [OledAssetRepository](../Sources/OledStudio/OledLibraryStore.swift) 将摘要和像素分离，新导入或保存的素材包含 `manifest.json`、`frames.bin`、`recipe.json` 和 `poster.png`。调整亮度、对比度、抖动、帧区间或 FPS 时只更新配方。内容与配方各有修订号。
-3. [OledRenderCoordinator](../Sources/OledStudio/OledRenderCoordinator.swift) 按素材 ID、类型、内容修订号、帧序号、目标规格和调色参数缓存图像。预览帧与封面缓存默认预算分别为 48 MiB 和 8 MiB。预取最多六个后续帧，修改播放速度或帧区间可复用已缓存像素。
+3. [OledRenderCoordinator](../Sources/OledStudio/OledRenderCoordinator.swift) 按素材 ID、类型、内容修订号、帧序号、目标规格和调色参数缓存图像。预览帧与封面内存缓存默认预算分别为 48 MiB 和 8 MiB。每个已保存素材可额外持久化一个有校验的编辑后首帧，身份包含所选首帧、目标规格及像素处理参数；导入后预热，失效或损坏按需重算。播放速度与未改变首帧的范围调整可复用像素。动画预取最多六个后续帧，与封面缓存分离。
 4. [DisplayQuantizer](../Sources/KeyboardKit/DisplayQuantizer.swift) 把 RGBA 转为目标屏幕可表示的颜色，支持 RGB565、RGB888 和单色。字节打包由驱动决定。[RogDisplayEncoder](../Sources/DriverASUSRog/RogDisplayEncoder.swift) 生成自底向上的列序小端 RGB565，[VgnDotMatrixEncoder](../Sources/DriverVgn/VgnDotMatrixEncoder.swift) 的行序 RGB888 仅用于本地编解码与模拟测试。
 
 [点阵画板](../Sources/LuthierApp/PixelEditorView.swift) 按目标规格编辑帧。画笔和橡皮按笔划合并撤销记录，油漆桶填充四向相邻的同色区域，吸管取色后切回画笔。洋葱皮从第二帧起叠加上一帧的轮廓，仅供编辑时参考。水平镜像作用于当前帧，在帧条中前移或后移时像素与时长一起移动。撤销与重做在单个编辑会话中保留最近 100 步，通过操作前后的快照恢复帧数组和选中位置，素材身份与修订号不会回退。首次编辑内置作品会创建副本，本地保存失败时保留草稿并允许重试。
 
-**本地保存、同步到槽位、提交闪存是三个独立步骤。** 播放列表、图片停留秒数、目标槽位和槽位分配按设备保存在 UserDefaults，模拟设备单独记录。首次修改分配前沿用旧模板分配。同步要求画板已保存，先暂停轮询、归还直控并停止互动，再按模板中的槽位顺序上传。[OledSyncJob](../Sources/OledStudio/OledSyncJob.swift) 记录各槽位的进度、预计剩余时间和结果。已完成项保留，失败项可单独重试。ROG 驱动在开始传输前标记中断风险，完成后清除标记并保存回执。中断未恢复时阻止提交闪存。未中断且没有待保存修改时，界面与上传前检查都按设备槽位比对素材 ID、内容修订号与配方参数，旧回执缺少参数时按配方修订号比对。中断后可从头重传，也可明确确认后上传一帧黑屏并清除旧回执。两者都沿用驱动的完整传输确认流程。
+**本地保存、同步到槽位、提交闪存是三个独立步骤。** 待机和触发的队列及图片停留时间按设备和物理槽位独立保存在 UserDefaults，当前编辑目标和硬件分配是不同状态；模拟设备单独记录。角色互换只改变逻辑角色到槽位的映射。旧播放列表保留原目标。首次修改分配前沿用旧模板分配。同步要求画板已保存，先暂停轮询、归还直控并停止互动，再按模板中的槽位顺序上传。[OledSyncJob](../Sources/OledStudio/OledSyncJob.swift) 记录各槽位的进度、预计剩余时间和结果。已完成项保留，失败项可单独重试。ROG 驱动在开始传输前标记中断风险，完成后清除标记并保存回执。中断未恢复时阻止提交闪存。未中断且没有待保存修改时，界面与上传前检查都按设备槽位比对素材 ID、内容修订号与配方参数，旧回执缺少参数时按配方修订号比对。中断后可从头重传，也可明确确认后上传一帧黑屏并清除旧回执。两者都沿用驱动的完整传输确认流程。
 
 [屏幕播放](../Sources/LuthierApp/OledPlayback.swift) 支持一个或多个自定义槽位。[OledPlaybackPlan](../Sources/OledStudio/OledPlaybackPlan.swift) 为本地列表预览、帧预算和同步提供相同的逐段时间轴。单项复用原素材回执。多项按顺序拼接逐段处理后的帧，只替换单帧段的停留时间。按有序素材 ID、内容修订号、配方、输出时间轴及屏幕规格计算确定性回执。超出容量时拒绝同步。显式播放只向目标槽位上传一次，命中回执时只切换显示。素材库不生成副本，原合并功能保留底层实现，入口隐藏。手动同步一旦失败就取消后续槽位的写入。
 
-[DualSlotInteractionEngine](../Sources/OledStudio/DualSlotInteractionEngine.swift) 串行管理按键互动、打字频谱和双槽定时切换。前两者需要设备事件。定时切换只使用已同步的两个槽位，每次切换后读取当前页面，若页面与内置动画共用则同时核对动画编号。选择同一槽时继续播放。定时切换不上传或提交闪存。播放列表同步成功后关闭该设备的双槽自动启用，保留双槽设置。ROG 驱动在播放、启用或恢复自定义页前检查中断标记。
+[DualSlotInteractionEngine](../Sources/OledStudio/DualSlotInteractionEngine.swift) 串行管理按键互动、打字频谱和已同步画面的交替显示。前两者需要设备事件。交替显示只使用已同步的两个槽位，每次切换后读取当前页面，若页面与内置动画共用则同时核对动画编号。选择同一槽时继续播放。交替显示不上传或提交闪存。播放列表同步成功后关闭该设备的双槽自动启用，保留双槽设置。ROG 驱动在播放、启用或恢复自定义页前检查中断标记。
+
+[定时换片](../Sources/LuthierApp/Coordinators/OledAssetMatrixCoordinator.swift) 与交替显示分开：单边从那条队列选下一段，两边从同一配对取两段；同步以当前任务逐槽报告，部分成功不算整组成功。它不提交闪存。停止计划只阻止下一轮；取消正在传输的内容由同步入口单独处理。
 
 ## 键位与 Mac 映射
 

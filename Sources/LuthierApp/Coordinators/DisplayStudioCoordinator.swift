@@ -36,7 +36,7 @@ extension StudioModel {
         return displayAssets.first { $0.id == selectedOledAssetID } ?? displayAssets.first
     }
     var previewSlotLabel: String? {
-        previewNativePreset.map { "内置 #\($0.id)" } ?? oledPreviewSlot.map { "槽位 \($0)" }
+        previewNativePreset.map { "内置 #\($0.id)" } ?? oledPreviewSlot.map { playbackRoleTitle($0) }
     }
     var isSpectrumActive: Bool { if case .spectrum = oledMode { true } else { false } }
     var isInteractionActive: Bool { if case .dualSlot = oledMode { true } else { false } }
@@ -242,7 +242,7 @@ extension StudioModel {
         }
         if case let .dualSlot(active, idle, _, _, _, _) = mode,
            active == idle || !isOledSynced(active) || !isOledSynced(idle) {
-            message = "请先为槽位 A 和 B 分配并同步素材"
+            message = "请先为待机和触发画面分配并同步素材"
             return
         }
         perform(allowed: Self.switchable) { [self] in
@@ -311,10 +311,11 @@ extension StudioModel {
         importMedia([url], crop: crop)
     }
 
-    func importMedia(_ urls: [URL], crop: OledCropMode, assigning slot: String? = nil) {
+    func importMedia(_ urls: [URL], crop: OledCropMode, assigning slot: String? = nil,
+                     reviewFiles: Bool = false, unavailable: Int = 0) {
         guard deletingAssetsTask == nil else { message = "请等删除完成后再导入"; return }
         guard importMediaTask == nil else { message = "正在导入屏幕素材"; return }
-        guard !urls.isEmpty, let spec = template?.oled else { return }
+        guard !urls.isEmpty || unavailable > 0, let spec = template?.oled else { return }
         let selected = selection
         importMediaTask = Task { [weak self] in
             guard let self else { return }
@@ -327,10 +328,15 @@ extension StudioModel {
             var inputs = urls
             importProgress = "正在扫描素材…"
             do {
-                if let batch = try await OledFolderImport.scan(urls, slot: slot) {
+                let names = Set(displayAssets.map { $0.name.lowercased() })
+                if let batch = try await OledFolderImport.scan(urls, slot: slot, reviewFiles: reviewFiles,
+                                                              unavailable: unavailable, libraryNames: names) {
                     guard !Task.isCancelled, selection == selected,
-                          let chosen = await folderImport.ask(batch), !chosen.isEmpty else { return }
-                    inputs = chosen
+                          let chosen = await folderImport.ask(batch),
+                          !Task.isCancelled, selection == selected else { return }
+                    let accepted = Set(chosen)
+                    inputs = batch.files.compactMap { accepted.contains($0.url) ? $0.url : nil }
+                    guard !inputs.isEmpty else { return }
                 }
             } catch {
                 if !Task.isCancelled { present(error) }
@@ -409,7 +415,12 @@ extension StudioModel {
                 if remaining > 0 { errorMessage = "已取消导入，有 \(remaining) 个新素材未能清理" }
                 return
             }
-            if !saved.isEmpty { assets.append(contentsOf: saved) }
+            if !saved.isEmpty {
+                assets.append(contentsOf: saved)
+                Task(priority: .utility) { [posters = self.posters, saved] in
+                    await posters.prewarm(saved, spec: spec)
+                }
+            }
             let pairsAdded = addMatrixPairs(importedPairs + OledMatrixSelection.suggestions(namedMedia))
             if let preview, let slot {
                 assignAsset(preview.id, to: slot)
@@ -418,7 +429,7 @@ extension StudioModel {
                 previewOledAsset(preview.id)
             }
             let summary = "已导入 \(saved.count) 个素材" + (reused > 0 ? "，复用 \(reused) 个重复素材" : "")
-                + (pairsAdded > 0 ? "，建立 \(pairsAdded) 组 A/B 配对" : "")
+                + (pairsAdded > 0 ? "，建立 \(pairsAdded) 组配对" : "")
             if !failures.isEmpty {
                 let details = inputs.lazy.compactMap { url in failures[url].map { "\(url.lastPathComponent) · \($0)" } }
                 errorMessage = (["\(summary)，\(failures.count) 个文件失败"] + details.prefix(5)).joined(separator: "\n")
@@ -527,7 +538,8 @@ extension StudioModel {
             return !hasUploadReceipt(for: plan, in: item.slot)
         }
         guard !requested.isEmpty else {
-            message = "槽位内容与上次同步一致，已跳过上传"
+            currentOledSyncSlotIDs.removeAll()
+            message = "画面与上次同步一致，已跳过上传"
             if showAfterSync, let last = ordered.last { showSlot(last.slot, playlist: playingPlaylist ? last.plan : nil) }
             return
         }
@@ -542,10 +554,13 @@ extension StudioModel {
         let selected = selection
         let token = UUID()
         uploadToken = token
+        let requestedIDs = Set(requested.map(\.slot))
+        currentOledSyncSlotIDs = ordered.map(\.slot)
         let previous = syncJob?.items ?? []
-        let next = requested.map {
+        let next = ordered.map {
             OledSlotSyncItem(slotID: $0.slot, assetID: $0.plan?.receipt?.assetID ?? "",
-                             assetName: playingPlaylist ? "播放列表" : $0.plan?.assets.first?.name ?? "黑屏")
+                             assetName: ($0.plan?.assets.count ?? 0) > 1 ? "播放队列" : $0.plan?.assets.first?.name ?? "黑屏",
+                             state: requestedIDs.contains($0.slot) ? .pending : .succeeded)
         }
         syncJob = OledSyncJob(id: token, items: previous.filter { prior in !next.contains { $0.id == prior.id } } + next)
         let poll = statusTask
@@ -603,14 +618,14 @@ extension StudioModel {
                         }
                         lastSynced = slot
                         updateSyncItem(slot, .succeeded)
-                        if plan == nil { message = "槽位 \(slot) 已重置为黑屏，本地素材已保留" }
+                        if plan == nil { message = "\(playbackRoleTitle(slot))已重置为黑屏，本地素材已保留" }
                     } catch is CancellationError {
                         updateSyncItem(slot, .cancelled)
                         throw CancellationError()
                     } catch {
                         StudioLogger.shared.log("oled.uploadFailed", ["slot": slot, "error": String(describing: error)])
                         updateSyncItem(slot, .failed(error.localizedDescription))
-                        message = "槽位 \(slot) 同步失败 · \(error.localizedDescription)"
+                        message = "\(playbackRoleTitle(slot))同步失败 · \(error.localizedDescription)"
                         // A failed transfer can leave the device in an unknown state.
                         // Do not risk the other copy or issue a playback command.
                         for item in next where syncState(item.id) == .pending { updateSyncItem(item.id, .cancelled) }
@@ -765,7 +780,7 @@ extension StudioModel {
         if let asset = assignedAsset(slot) { return hasUploadReceipt(for: asset, in: slot) }
         guard isPlaylistSlot(slot), slotAssignments[slot] == mirror?.oledReceipts[slot]?.assetID,
               let spec = template?.oled else { return false }
-        return hasUploadReceipt(for: playbackPlan(for: spec), in: slot)
+        return hasUploadReceipt(for: playbackPlan(for: spec, slot: slot), in: slot)
     }
 
     private func hasUploadReceipt(for asset: OledAssetSummary, in slot: String) -> Bool {
@@ -835,7 +850,7 @@ extension StudioModel {
 
     private func pauseRotationIfAssigned(_ id: String) {
         guard isRotating else { return }
-        let inPlaylist = slotAssignments.keys.contains(where: isPlaylistSlot) && oledPlaylist.assetIDs.contains(id)
+        let inPlaylist = slotAssignments.keys.contains { isPlaylistSlot($0) && playlist(for: $0).assetIDs.contains(id) }
         if slotAssignments.values.contains(id) || inPlaylist { setInteraction(nil) }
     }
 
@@ -853,7 +868,9 @@ extension StudioModel {
         guard canDeleteAssets else { message = "请等保存、导入或同步完成后再删除"; return }
         let targets = assets.filter { ids.contains($0.id) }
         guard !targets.isEmpty else { return }
-        if oledAssetPairs.contains(where: { ids.contains($0.a) || ids.contains($0.b) }) { stopMatrixRotation() }
+        if let plan = matrixRotationSettings, !ids.isDisjoint(with: rotationAssetIDs(for: plan.scope)) {
+            stopMatrixRotation()
+        }
         deletingAssetsTask = Task {
             defer { deletingAssetsTask = nil }
             var removed = Set<String>()
@@ -878,8 +895,9 @@ extension StudioModel {
 
     private func removeDeletedReferences(_ removed: Set<String>) {
         if isRotating {
-            let inPlaylist = slotAssignments.keys.contains(where: isPlaylistSlot)
-                && !removed.isDisjoint(with: oledPlaylist.assetIDs)
+            let inPlaylist = slotAssignments.keys.contains {
+                isPlaylistSlot($0) && !removed.isDisjoint(with: playlist(for: $0).assetIDs)
+            }
             if inPlaylist || !removed.isDisjoint(with: slotAssignments.values) { setInteraction(nil) }
         }
         if let editor = pixelEditor, removed.contains(editor.id) { endPixelEditing() }

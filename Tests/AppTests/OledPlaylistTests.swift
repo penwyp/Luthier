@@ -170,4 +170,99 @@ struct OledPlaylistTests {
             #expect(studio.oledPlaylist.assetIDs == [clip.id] && !studio.isOledSynced(slot))
         }
     }
+
+    @Test func queueSelectionPreservesLegacyPlaylistAndIndependentReceipts() async throws {
+        try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, spec in
+            let a = studio.assets[0], b = studio.assets[1], clip = studio.assets[2]
+            let key = try #require(studio.displayPreferenceKey)
+            let legacy = OledPlaylist(assetIDs: [b.id, clip.id], stillSeconds: 6, slot: "B")
+            studio.oledPlaylists[key] = legacy
+            studio.appendToPlaylist([a.id, clip.id, a.id], slot: "A")
+            #expect(studio.oledPlaylist == legacy)
+            studio.selectedPlaylistSlot = "A"
+            #expect(studio.oledPlaylist.assetIDs == [a.id, clip.id, a.id])
+            studio.oledPlaylist.stillSeconds = 4
+            #expect(studio.playlist(for: "B") == legacy)
+            #expect(studio.slotAssignments.isEmpty && studio.syncJob == nil)
+            studio.syncOledPlaylist()
+            await studio.uploadTask?.value
+            studio.selectPlaylist("B")
+            #expect(studio.isOledSynced("A"))
+            studio.syncOledPlaylist()
+            await studio.uploadTask?.value
+            #expect(studio.currentOledSyncSlotIDs == ["B"])
+            #expect(studio.isOledSynced("A") && studio.isOledSynced("B"))
+            #expect(await device.snapshot().oledSlots["A"]?.receipt == studio.playbackPlan(for: spec, slot: "A").receipt)
+
+            let reopened = StudioModel(workspaceNotifications: NotificationCenter(), defaults: studio.defaults, library: studio.library)
+            reopened.demo = true
+            reopened.choices = studio.choices
+            reopened.selection = studio.selection
+            reopened.assets = studio.assets
+            await reopened.refreshMirror()
+            #expect(reopened.oledPlaylist == legacy)
+            #expect(reopened.playlist(for: "A").stillSeconds == 4)
+            reopened.oledPlaylist.assetIDs.reverse()
+            #expect(reopened.isOledSynced("A") && !reopened.isOledSynced("B"))
+            reopened.deleteAsset(clip.id)
+            await reopened.deletingAssetsTask?.value
+            #expect(reopened.playlist(for: "A").assetIDs == [a.id, a.id])
+            #expect(reopened.playlist(for: "B").assetIDs == [b.id])
+        }
+    }
+
+    @Test func timedChangesUseSoloQueuesOrWholePairsAndHonorRoleSwap() async throws {
+        try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, _ in
+            defer { studio.stopMatrixRotation() }
+            let x = studio.assets[0], y = studio.assets[1], z = studio.assets[2]
+            let pair = OledAssetPair(name: "Together", a: x.id, b: y.id)
+            let next = OledAssetPair(name: "Next", a: y.id, b: z.id)
+            studio.oledAssetPairs = [pair, next]
+            #expect(studio.rotationCandidateCount(for: .a) == 0)
+            #expect(studio.rotationCandidateCount(for: .b) == 0)
+            studio.appendToPlaylist([z.id, x.id, x.id], slot: "A")
+            studio.appendToPlaylist([x.id, y.id], slot: "B")
+            #expect(studio.rotationCandidateCount(for: .a) == 2)
+            #expect(studio.rotationCandidateCount(for: .b) == 2)
+            studio.changeMatrix(scope: .pair, random: false)
+            await studio.matrixRotationTask?.value
+            let baseline = await device.snapshot()
+            #expect(baseline.oledSlots["A"]?.receipt == x.receipt && baseline.oledSlots["B"]?.receipt == y.receipt)
+            #expect(studio.currentOledSyncSlotIDs == ["A", "B"])
+
+            studio.changeMatrix(scope: .a, random: false, every: 5)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while studio.matrixRotating && studio.nextMatrixRotationDate == nil && ContinuousClock.now < deadline {
+                await Task.yield()
+            }
+            #expect(studio.matrixRotationSettings?.scope == .a && studio.nextMatrixRotationDate != nil)
+            studio.stopMatrixRotation()
+            #expect(studio.nextMatrixRotationDate == nil && !studio.matrixRotating)
+            let standby = await device.snapshot()
+            #expect(standby.oledSlots["A"]?.receipt == z.receipt)
+            #expect(standby.oledSlots["B"] == baseline.oledSlots["B"])
+            #expect(studio.currentOledSyncSlotIDs == ["A"])
+
+            studio.changeMatrix(scope: .b, random: true)
+            await studio.matrixRotationTask?.value
+            let trigger = await device.snapshot()
+            #expect(trigger.oledSlots["A"] == standby.oledSlots["A"])
+            #expect(trigger.oledSlots["B"]?.receipt == x.receipt)
+            #expect(studio.currentOledSyncSlotIDs == ["B"])
+
+            studio.dualSlotSwapped = true
+            #expect(studio.playbackRoleTitle("A") == "触发" && studio.playbackRoleTitle("B") == "待机")
+            studio.changeMatrix(scope: .a, random: false)
+            await studio.matrixRotationTask?.value
+            let swapped = await device.snapshot()
+            #expect(swapped.oledSlots["A"] == trigger.oledSlots["A"])
+            #expect(swapped.oledSlots["B"]?.receipt == y.receipt)
+            studio.changeMatrix(scope: .pair, random: true)
+            await studio.matrixRotationTask?.value
+            let both = await device.snapshot()
+            #expect(both.oledSlots["B"]?.receipt == x.receipt && both.oledSlots["A"]?.receipt == y.receipt)
+            #expect(studio.matrixLastRow[.pair] == pair.id)
+            #expect(both.flashSaves == baseline.flashSaves)
+        }
+    }
 }

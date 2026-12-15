@@ -40,7 +40,7 @@ struct OledPairSuggestionsSheet: View {
                     }.oledToolButton()
                 }
             }
-            Text("只匹配全库中唯一的同名 -A / -B，跳过重名、缺项和已有配对。不会分配槽位或写入键盘。")
+            Text("只匹配全库中唯一的同名 -A / -B，跳过重名、缺项和已有配对。不会改动当前内容或写入键盘。")
                 .font(.callout).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
             if proposals.isEmpty {
                 ContentUnavailableView("暂无新配对", systemImage: "rectangle.split.2x1",
@@ -55,8 +55,8 @@ struct OledPairSuggestionsSheet: View {
                                 Toggle(row.name, isOn: Binding(get: { !excluded.contains(row.a) }, set: { selected in
                                     if selected { excluded.remove(row.a) } else { excluded.insert(row.a) }
                                 })).toggleStyle(.checkbox).lineLimit(1).frame(width: 164, alignment: .leading)
-                                name(names[row.a], side: "A")
-                                name(names[row.b], side: "B")
+                                name(names[row.a], side: "待机")
+                                name(names[row.b], side: "触发")
                             }.padding(9).inspectorCard(theme, selected: !excluded.contains(row.a))
                         }
                     }
@@ -70,7 +70,7 @@ struct OledPairSuggestionsSheet: View {
                     let valid = studio.suggestedMatrixPairs(in: scope)
                     let matches = Dictionary(uniqueKeysWithValues: valid.map { ($0.a, $0.b) })
                     let count = studio.addMatrixPairs(chosen.filter { matches[$0.a] == $0.b })
-                    studio.message = "已建立 \(count) 组 A/B 配对"
+                    studio.message = "已建立 \(count) 组配对"
                     dismiss()
                 }
                 .oledToolButton(.primary).keyboardShortcut(.defaultAction)
@@ -81,7 +81,7 @@ struct OledPairSuggestionsSheet: View {
 
     private func name(_ value: String?, side: String) -> some View {
         HStack(spacing: 6) {
-            Text(side).bold().foregroundStyle(side == "A" ? theme.accentText : theme.emphasisText)
+            Text(side).bold().foregroundStyle(side == "待机" ? theme.accentText : theme.emphasisText)
             Text(value ?? "素材缺失").lineLimit(1).truncationMode(.middle).help(value ?? "")
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -104,16 +104,16 @@ struct OledManualPairSheet: View {
             StudioSectionTitle(title: "新建配对", icon: "rectangle.split.2x1")
             TextField("组名", text: $row.name).textFieldStyle(.roundedBorder)
             HStack(spacing: 12) {
-                cell(a, side: "A")
-                Button("交换 A 与 B", systemImage: "arrow.left.arrow.right") {
+                cell(a, side: "待机")
+                Button("互换待机与触发", systemImage: "arrow.left.arrow.right") {
                     let oldA = row.a
                     row.a = row.b
                     row.b = oldA
-                }.labelStyle(.iconOnly).oledToolButton(.icon).help("交换 A 与 B")
-                cell(b, side: "B")
+                }.labelStyle(.iconOnly).oledToolButton(.icon).help("互换待机与触发")
+                cell(b, side: "触发")
             }
             HStack {
-                Text(duplicate ? "已有相同配对，可以交换 A 与 B。" : "只保存配对，不分配槽位或写入键盘。")
+                Text(duplicate ? "已有相同配对，可以互换待机与触发。" : "只保存配对，不改变当前内容或写入键盘。")
                     .font(.caption).foregroundStyle(duplicate ? theme.emphasisText : theme.muted)
                 Spacer()
                 Button("取消") { dismiss() }.oledToolButton().keyboardShortcut(.cancelAction)
@@ -134,7 +134,7 @@ struct OledManualPairSheet: View {
             if let asset {
                 OledPoster(cache: studio.posters, asset: asset, spec: spec).id(asset.id)
                 HStack {
-                    Text(side).bold().foregroundStyle(side == "A" ? theme.accentText : theme.emphasisText)
+                    Text(side).bold().foregroundStyle(side == "待机" ? theme.accentText : theme.emphasisText)
                     Text(asset.name).lineLimit(1).truncationMode(.middle).help(asset.name)
                 }
             } else {

@@ -3,6 +3,7 @@ import Foundation
 import KeyboardKit
 import OledStudio
 import Testing
+import UniformTypeIdentifiers
 @testable import LuthierApp
 
 @MainActor
@@ -27,6 +28,65 @@ struct OledFolderImportTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         return try #require(studio.folderImport.batch)
+    }
+
+    @Test func finderDropReviewsPlainFilesBeforeDecodingAndHonorsCancel() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let studio = try makeStudio()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let urls = ["片段.MP4", "说明.txt", "片段.MP4"].map { root.appendingPathComponent($0) }
+        for url in urls { try Data().write(to: url) }
+        let providers = urls.map { url in
+            let provider = NSItemProvider()
+            provider.registerDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier, visibility: .all) { @Sendable reply in
+                reply(url.dataRepresentation, nil)
+                return nil
+            }
+            return provider
+        }
+        let assignments = studio.slotAssignments
+        #expect(receiveMediaDrop(providers, studio: studio, crop: .cover))
+        defer { studio.importMediaTask?.cancel() }
+        let batch = try await waitForBatch(studio)
+        #expect(batch.files.map(\.url) == [urls[0]])
+        #expect(batch.unsupported == 1 && batch.repeated == 1)
+        #expect(batch.slot == nil && studio.assets.isEmpty && studio.videoImport.batch == nil)
+        studio.folderImport.dismissed()
+        await studio.importMediaTask?.value
+        #expect(studio.slotAssignments == assignments && studio.assets.isEmpty)
+        #expect(studio.syncJob == nil && studio.errorMessage == nil && studio.importMediaTask == nil)
+    }
+
+    @Test func dropCompletionIsOrderedOnceAndReportsUnavailableProviders() {
+        let first = root.appendingPathComponent("first.gif")
+        let last = root.appendingPathComponent("last.gif")
+        var results: [[URL]] = []
+        let drop = OledDroppedFiles(count: 4) { urls, unavailable in
+            results.append(urls)
+            #expect(unavailable == 2)
+        }
+        drop.receive(last.dataRepresentation, at: 3)
+        drop.receive(nil, at: 2)
+        drop.receive(Data("https://example.org/clip.mp4".utf8), at: 1)
+        #expect(results.isEmpty)
+        drop.receive(first.dataRepresentation, at: 0)
+        drop.receive(nil, at: 0)
+        #expect(results == [[first, last]])
+    }
+
+    @Test func reviewDistinguishesNameHintsFromConfirmedContentDuplicates() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let file = root.appendingPathComponent("Moon.gif")
+        let link = root.appendingPathComponent("link.gif")
+        try Data().write(to: file)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        let candidate = try await OledFolderImport.scan(
+            [file, link], slot: nil, reviewFiles: true, unavailable: 1, libraryNames: ["moon"])
+        let batch = try #require(candidate)
+        #expect(batch.files.count == 1 && batch.files.first?.nameInLibrary == true)
+        #expect(batch.links == 1 && batch.unreadable == 1)
+        #expect(batch.files(matching: ["gif"]).first?.url == file)
     }
 
     @Test func recursiveSelectionImportsOnlyCheckedTypesAndKeepsTheFirstSlot() async throws {

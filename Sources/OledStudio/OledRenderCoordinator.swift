@@ -1,7 +1,9 @@
 import CoreGraphics
+import CryptoKit
+import Foundation
 import KeyboardKit
 
-private struct FrameKey: Hashable {
+private struct FrameKey: Hashable, Encodable, Sendable {
     let assetID: String
     let assetKind: DisplayAssetKind
     let displayKind: DisplayKind
@@ -29,6 +31,44 @@ private struct FrameKey: Hashable {
         pixelRecipe.targetFPS = nil
         pixelRecipe.playbackSpeed = 1
         self.recipe = pixelRecipe
+    }
+}
+
+/// A single derived RGBA frame per saved asset, capped independently of the source video.
+/// The original poster.png is ungraded, untrimmed and may have the wrong dimensions.
+private struct PosterRecord {
+    let size: Int
+    private let signature: Data
+
+    init?(_ key: FrameKey) {
+        let limit = 512 * 1024
+        // Generated originals have no on-disk asset directory.
+        guard key.revision > 1, key.height > 0, key.width > 0, key.width <= limit / 4 / key.height else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let encoded = try? encoder.encode(key) else { return nil }
+        // Bump this epoch if the framing, grading or quantization algorithms change.
+        signature = Data("luthier.rendered-poster.v1:".utf8) + encoded
+        size = key.width * key.height * 4
+    }
+
+    private func checksum(_ pixels: Data) -> Data {
+        var hash = SHA256()
+        hash.update(data: signature)
+        hash.update(data: pixels)
+        return Data(hash.finalize())
+    }
+
+    func restore(_ bytes: Data) -> [UInt8]? {
+        guard bytes.count == size + SHA256.Digest.byteCount else { return nil }
+        let pixels = bytes.suffix(size)
+        guard checksum(pixels) == bytes.prefix(SHA256.Digest.byteCount) else { return nil }
+        return Array(pixels)
+    }
+
+    func encode(_ pixels: [UInt8]) -> Data {
+        let data = Data(pixels)
+        return checksum(data) + data
     }
 }
 
@@ -76,9 +116,28 @@ public actor OledRenderCoordinator {
     }
 
     public func frame(_ asset: OledAssetSummary, index: Int, spec: OledSpec) async throws -> RenderedFrame {
+        try await renderedFrame(asset, index: index, spec: spec, poster: false)
+    }
+
+    fileprivate func renderedFrame(_ asset: OledAssetSummary, index: Int, spec: OledSpec,
+                                   poster: Bool) async throws -> RenderedFrame {
         try Task.checkCancellation()
         let key = FrameKey(asset, index: index, spec: spec)
         if let hit = cache.lookup(key) { return hit }
+        let record = poster ? PosterRecord(key) : nil
+        if let record, let bytes = try? await repository.readRenderedPoster(
+            asset, byteCount: record.size + SHA256.Digest.byteCount
+        ) {
+            try Task.checkCancellation()
+            if let hit = cache.lookup(key) { return hit }
+            if let pixels = record.restore(bytes), asset.frameDelays.indices.contains(index),
+               let image = try? OledAsset.previewImage(.init(rgba: pixels), spec: spec) {
+                let rendered = RenderedFrame(image: image, delayMs: asset.frameDelays[index])
+                cache.insert(rendered, for: key)
+                return rendered
+            }
+        }
+        try Task.checkCancellation()
         let raw = try await repository.frame(assetID: asset.id, index: index, revision: asset.contentRevision,
                                              spec: spec, recipe: asset.recipe)
         try Task.checkCancellation()
@@ -89,6 +148,10 @@ public actor OledRenderCoordinator {
         let rendered = RenderedFrame(image: image, delayMs: raw.delayMs)
         renderCount += 1
         cache.insert(rendered, for: key)
+        if let record, !Task.isCancelled {
+            // Saving an optional preview must never fail the import, edit or preview.
+            try? await repository.writeRenderedPoster(record.encode(pixels), for: asset)
+        }
         return rendered
     }
 
@@ -116,6 +179,18 @@ public actor PosterCache {
         guard let first = asset.recipe.frameRange(count: asset.frameCount)?.lowerBound else {
             throw OledMediaError.invalidAsset
         }
-        return try await renderer.frame(asset, index: first, spec: spec).image
+        return try await renderer.renderedFrame(asset, index: first, spec: spec, poster: true).image
+    }
+
+    package var renderCount: Int { get async { await renderer.renderCount } }
+
+    /// Warm the import batch incrementally off the UI actor. Existing libraries fill on demand.
+    package func prewarm(_ assets: [OledAssetSummary], spec: OledSpec) async {
+        let kind: DisplayAssetKind = spec.kind == .dotMatrix ? .pixelMatrix : .rasterMedia
+        for asset in assets where asset.assetKind == kind {
+            guard !Task.isCancelled else { return }
+            _ = try? await poster(asset, spec: spec)
+            await Task.yield()
+        }
     }
 }

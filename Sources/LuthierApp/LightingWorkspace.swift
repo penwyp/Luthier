@@ -106,8 +106,13 @@ struct LightingWorkspace: View {
         StudioWorkspace {
             toolbar(template)
         } stage: {
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animatesCanvas)) { timeline in
-                KeyboardStage(studio: studio, template: template, canvas: canvas(template, now: timeline.date))
+            VStack(spacing: 10) {
+                if page == .oled, let spec = template.oled, let roles = studio.matrixSlots {
+                    OledQueueCards(studio: studio, spec: spec, standby: roles.a, trigger: roles.b)
+                }
+                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animatesCanvas)) { timeline in
+                    KeyboardStage(studio: studio, template: template, canvas: canvas(template, now: timeline.date))
+                }
             }
         } workbench: {
             if page == .oled, let spec = template.oled, spec.kind != .dotMatrix {
@@ -202,7 +207,7 @@ struct LightingWorkspace: View {
         case .restoringLighting: return studio.lightingRestoreHint ?? "正在恢复键盘灯效…"
         case .oledSyncing: return "\(studio.displayTitle) 正在同步"
         case .oledSpectrum: return "\(studio.displayTitle) · 实时频谱"
-        case .oledInteraction: return "\(studio.displayTitle) · " + (studio.isRotating ? "双槽轮播" : "双槽互动")
+        case .oledInteraction: return "\(studio.displayTitle) · " + (studio.isRotating ? "交替显示" : "按键触发")
         case .idle: break
         }
         if page == .onboard {
@@ -212,7 +217,7 @@ struct LightingWorkspace: View {
             if let index = studio.activeNativePreset, let spec = studio.template?.oled {
                 return "\(studio.displayTitle) · \(spec.presetDescriptor(at: index).title)"
             }
-            return studio.activeOledSlot.map { "\(studio.displayTitle) · 槽位 \($0)" } ?? "\(studio.displayTitle) · 本机预览"
+            return studio.activeOledSlot.map { "\(studio.displayTitle) · \(studio.playbackRoleTitle($0))" } ?? "\(studio.displayTitle) · 本机预览"
         }
         return "画布预览"
     }

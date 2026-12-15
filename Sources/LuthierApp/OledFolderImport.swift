@@ -40,6 +40,7 @@ struct OledFolderImport: Identifiable, Sendable {
         let url: URL
         let path: String
         let type: String
+        var nameInLibrary = false
         var id: URL { url }
     }
 
@@ -47,6 +48,18 @@ struct OledFolderImport: Identifiable, Sendable {
     let slot: String?
     let files: [File]
     let unreadable: Int
+    var unsupported = 0
+    var repeated = 0
+    var links = 0
+
+    var skipSummary: String {
+        var reasons: [String] = []
+        if unsupported > 0 { reasons.append("格式不支持 \(unsupported)") }
+        if unreadable > 0 { reasons.append("无法读取 \(unreadable)") }
+        if repeated > 0 { reasons.append("重复路径 \(repeated)") }
+        if links > 0 { reasons.append("链接 \(links)") }
+        return reasons.isEmpty ? "" : "已跳过：" + reasons.joined(separator: " · ")
+    }
 
     func files(matching types: Set<String>) -> [File] {
         files.filter { types.contains($0.type) }
@@ -61,33 +74,47 @@ struct OledFolderImport: Identifiable, Sendable {
     }()
 
     // The calling import task owns security access for all roots until the batch finishes.
-    nonisolated static func scan(_ urls: [URL], slot: String?) async throws -> Self? {
+    nonisolated static func scan(_ urls: [URL], slot: String?, reviewFiles: Bool = false,
+                                 unavailable: Int = 0, libraryNames: Set<String> = []) async throws -> Self? {
         var folders = Set<URL>()
         for url in urls {
             try Task.checkCancellation()
+            guard url.isFileURL else { continue }
             if url.hasDirectoryPath || (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                 folders.insert(url)
             }
         }
-        guard !folders.isEmpty else { return nil }
+        guard reviewFiles || !folders.isEmpty || unavailable > 0 else { return nil }
 
         var files: [File] = []
         var seen = Set<String>()
-        var unreadable = 0
+        var unreadable = unavailable
+        var unsupported = 0, repeated = 0, links = 0
         func add(_ url: URL, root: URL?) {
             let type = url.pathExtension.lowercased()
-            guard imageExtensions.contains(type) || OledMediaDecoder.isVideo(url)
-                || type == OledAssetExchange.packageExtension else { return }
             let canonical = url.standardizedFileURL.path
-            guard seen.insert(canonical).inserted else { return }
+            guard seen.insert(canonical).inserted else { repeated += 1; return }
+            guard imageExtensions.contains(type) || OledMediaDecoder.isVideo(url)
+                || type == OledAssetExchange.packageExtension else { unsupported += 1; return }
             let path = root.map { $0.lastPathComponent + canonical.dropFirst($0.path.count) } ?? url.lastPathComponent
-            files.append(File(url: url, path: path, type: type))
+            // Name collisions are hints, never duplicate verdicts. Frame timing, crop and
+            // pixel data are only available after the user chooses the video settings.
+            let sameName = type != OledAssetExchange.packageExtension
+                && libraryNames.contains(url.deletingPathExtension().lastPathComponent.lowercased())
+            files.append(File(url: url, path: path, type: type, nameInLibrary: sameName))
         }
 
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey, .isPackageKey]
         for url in urls {
             try Task.checkCancellation()
-            guard folders.contains(url) else { add(url, root: nil); continue }
+            guard url.isFileURL, let info = try? url.resourceValues(forKeys: keys) else { unreadable += 1; continue }
+            if info.isSymbolicLink == true || info.isAliasFile == true { links += 1; continue }
+            guard folders.contains(url) else {
+                guard info.isRegularFile == true else { unsupported += 1; continue }
+                add(url, root: nil)
+                continue
+            }
+            if info.isPackage == true { unsupported += 1; continue }
             guard let entries = FileManager.default.enumerator(
                 at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles, .skipsPackageDescendants],
                 errorHandler: { _, _ in unreadable += 1; return true }
@@ -97,13 +124,16 @@ struct OledFolderImport: Identifiable, Sendable {
             while let item = entries.nextObject() as? URL {
                 try Task.checkCancellation()
                 guard let info = try? item.resourceValues(forKeys: keys) else { unreadable += 1; continue }
-                if info.isRegularFile == true, info.isSymbolicLink != true { add(item, root: root) }
+                if info.isSymbolicLink == true || info.isAliasFile == true { links += 1; continue }
+                if info.isRegularFile == true { add(item, root: root) }
+                else if info.isPackage == true { unsupported += 1 }
             }
             // Keep the input order for slot drops and sort only inside each directory.
             files[start...].sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         }
         try Task.checkCancellation()
-        return Self(slot: slot, files: files, unreadable: unreadable)
+        return Self(slot: slot, files: files, unreadable: unreadable, unsupported: unsupported,
+                    repeated: repeated, links: links)
     }
 }
 
@@ -128,16 +158,16 @@ struct OledFolderImportSheet: View {
         let selected = visible.compactMap { excluded.contains($0.url) ? nil : $0.url }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                StudioSectionTitle(title: "批量导入", icon: "folder")
+                StudioSectionTitle(title: "确认导入", icon: "square.and.arrow.down")
                 Spacer()
-                Text("找到 \(batch.files.count) 个文件").foregroundStyle(theme.muted)
+                Text("可选 \(batch.files.count) · 已选 \(selected.count)").foregroundStyle(theme.muted)
             }
-            if batch.unreadable > 0 {
-                Text("有 \(batch.unreadable) 项无法读取，已跳过").foregroundStyle(theme.emphasisText)
+            if !batch.skipSummary.isEmpty {
+                Text(batch.skipSummary).foregroundStyle(theme.emphasisText)
             }
             if batch.files.isEmpty {
                 ContentUnavailableView("未找到支持的素材", systemImage: "photo.on.rectangle",
-                                       description: Text("请选择包含图片、视频或 .luthier-oled 素材包的文件夹。"))
+                                       description: Text("可选择图片、视频、.luthier-oled 素材包或包含这些文件的文件夹。"))
             } else {
                 HStack {
                     Text("文件类型").fontWeight(.semibold)
@@ -163,20 +193,30 @@ struct OledFolderImportSheet: View {
                             Toggle(isOn: Binding(get: { !excluded.contains(file.url) }, set: {
                                 if $0 { excluded.remove(file.url) } else { excluded.insert(file.url) }
                             })) {
-                                Text(file.path).lineLimit(1).truncationMode(.middle).help(file.url.path)
+                                HStack {
+                                    Text(file.path).lineLimit(1).truncationMode(.middle).help(file.url.path)
+                                    if file.nameInLibrary {
+                                        Text("库内同名").font(.caption).foregroundStyle(theme.muted).fixedSize()
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 .overlay { if visible.isEmpty { Text("请勾选要导入的文件类型").foregroundStyle(theme.muted) } }
+                Text("同名不覆盖。确认后按内容和编辑参数复用重复素材，不写入键盘。")
+                    .font(.caption).foregroundStyle(theme.muted)
             }
             HStack {
                 ThemedSecondaryButton("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
                 if !selected.isEmpty, let slot = batch.slot { Text("首个文件放入槽位 \(slot)").foregroundStyle(theme.muted) }
-                ThemedPrimaryButton("导入 \(selected.count) 个文件", icon: "square.and.arrow.down") {
+                let hasVideo = selected.contains(where: OledMediaDecoder.isVideo)
+                ThemedPrimaryButton(hasVideo ? "下一步 · 视频选项" : "导入 \(selected.count) 个文件",
+                                    icon: hasVideo ? "chevron.right" : "square.and.arrow.down") {
                     confirm(selected)
                 }.disabled(selected.isEmpty).keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("oled-import-confirm")
             }
         }
         .toggleStyle(.checkbox).font(.system(size: 12)).monospacedDigit().foregroundStyle(theme.text)

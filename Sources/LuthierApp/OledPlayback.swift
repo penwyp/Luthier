@@ -72,10 +72,11 @@ private struct PlaybackControls: View {
             }
             HStack {
                 if plan.spec.slots.count > 1 {
-                    ThemedSelectMenu("目标槽位", options: plan.spec.slots.map(\.id),
-                                     selection: $studio.oledPlaylist.slot, compact: true) { "槽位 " + $0 }
+                    ThemedSelectMenu("播放队列", options: plan.spec.slots.map(\.id),
+                                     selection: Binding(get: { studio.oledPlaylist.slot }, set: { studio.selectPlaylist($0) }),
+                                     compact: true) { studio.playbackRoleTitle($0) }
                 } else {
-                    Text("槽位 \(slot)")
+                    Text(studio.playbackRoleTitle(slot))
                 }
                 Spacer()
                 Text("\(plan.frameCount) / \(plan.spec.maxFrames) 帧").monospacedDigit().bold()
@@ -88,18 +89,18 @@ private struct PlaybackControls: View {
             } else if saving {
                 Text("请先完成素材保存").foregroundStyle(theme.muted)
             } else if studio.isUploading, job != nil {
-                Text("正在同步槽位 \(slot)…").foregroundStyle(theme.accentText)
+                Text("正在同步\(studio.playbackRoleTitle(slot))…").foregroundStyle(theme.accentText)
             } else if synced {
-                Text((studio.demo ? "演示已同步" : "已同步") + " · 直接显示槽位 \(slot)，无需上传")
+                Text((studio.demo ? "演示已同步" : "已同步") + " · 可直接显示，无需上传")
                     .foregroundStyle(theme.accentText)
             } else {
                 let state = studio.interruptedSlots.contains(slot) ? "中断需重传" : status(job?.state)
-                Text("\(state) · 仅替换槽位 \(slot) 的内容").foregroundStyle(theme.muted)
+                Text("\(state) · 仅替换\(studio.playbackRoleTitle(slot))的内容").foregroundStyle(theme.muted)
             }
             if studio.isRotating || studio.isInteractionActive || (studio.dualSlotEnabled && plan.spec.slots.count > 1) {
-                Text("播放后关闭双槽自动启用").foregroundStyle(theme.muted)
+                Text("整列同步并显示会退出按键触发或交替显示").foregroundStyle(theme.muted)
             }
-            Button(synced ? "播放已同步列表" : "同步并播放", systemImage: "play.fill") {
+            Button(synced ? "播放已同步队列" : "整列同步并显示", systemImage: "play.fill") {
                 studio.syncOledPlaylist()
                 onPlay()
             }
@@ -134,7 +135,7 @@ struct OledPlaylistSheet: View {
         VStack(spacing: 14) {
             HStack {
                 StudioSectionTitle(title: "播放列表", icon: "list.bullet")
-                Text("自动播放 · 仅在本机预览").font(.callout).foregroundStyle(theme.muted)
+                Text("队列编辑和预览不写入键盘").font(.callout).foregroundStyle(theme.muted)
                 Spacer()
                 Button("完成") { dismiss() }.oledToolButton().keyboardShortcut(.cancelAction)
             }
