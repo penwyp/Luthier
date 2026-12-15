@@ -1,4 +1,5 @@
 name: Luthier native OLED evidence pilot
+run-name: Native OLED proof · ${{ github.sha }}
 
 on:
   push:
