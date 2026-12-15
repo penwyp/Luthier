@@ -35,6 +35,7 @@ struct LightingWorkspace: View {
 
     @Environment(\.studioTheme) private var theme
     @Environment(\.undoManager) private var windowUndo
+    @Environment(\.studioWorkspaceVisible) private var workspaceVisible
     let studio: StudioModel
     let onOpenOledAssets: (() -> Void)?
     @State private var page: Page
@@ -168,8 +169,8 @@ struct LightingWorkspace: View {
                 Text(statusLabel).font(.caption).foregroundStyle(theme.muted).lineLimit(1)
             }
             if template.oled != nil, let onOpenOledAssets {
-                ThemedPrimaryButton("OLED 素材管理", icon: "rectangle.split.2x1", action: onOpenOledAssets)
-                    .fixedSize()
+                Button("OLED 素材管理", systemImage: "rectangle.split.2x1", action: onOpenOledAssets)
+                    .oledToolButton(.primary).fixedSize()
                     .help("打开当前窗口内的素材管理")
                     .accessibilityIdentifier("oled-assets-open")
             }
@@ -217,7 +218,7 @@ struct LightingWorkspace: View {
     }
 
     private var animatesCanvas: Bool {
-        guard studio.shouldAnimateUI else { return false }
+        guard workspaceVisible, studio.shouldAnimateUI else { return false }
         if page == .onboard { return effect?.descriptor.hasSpeed == true }
         if studio.playback == .playing(PlaybackSource(liveSettings)) { return false }
         return page == .live || (page == .frames && canvasPlayback)

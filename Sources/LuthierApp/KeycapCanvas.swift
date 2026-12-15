@@ -33,6 +33,7 @@ private extension EnvironmentValues {
 struct KeyboardStage: View {
     static let maxUnit: CGFloat = 54
     @Environment(\.studioTheme) private var theme
+    @Environment(\.studioWorkspaceVisible) private var workspaceVisible
     let studio: StudioModel
     let template: KeyboardTemplate
     let canvas: KeycapCanvas
@@ -61,7 +62,7 @@ struct KeyboardStage: View {
                 ScrollView([.horizontal, .vertical]) {
                     canvas
                         .environment(\.stageDisplay, template.oled)
-                        .environment(\.stageAnimationEnabled, studio.shouldAnimateUI)
+                        .environment(\.stageAnimationEnabled, workspaceVisible && studio.shouldAnimateUI)
                         .frame(width: fit.size.width * factor, height: fit.size.height * factor)
                         .padding(rim)
                 }

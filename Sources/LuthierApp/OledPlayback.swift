@@ -33,8 +33,8 @@ struct OledPlaylistButton: View {
 
     var body: some View {
         let count = studio.oledPlaylist.assetIDs.count
-        StudioChip(title: compact ? "\(count)" : "播放列表 · \(count)", icon: "list.bullet", selected: true,
-                   compact: compact) { editing = true }
+        Button(compact ? "\(count)" : "播放列表 · \(count)", systemImage: "list.bullet") { editing = true }
+        .oledToolButton()
         .help("编辑和预览播放列表")
         .accessibilityLabel("播放列表 · \(count) 项")
         .sheet(isPresented: $editing) { OledPlaylistSheet(studio: studio, spec: spec) }
@@ -99,10 +99,11 @@ private struct PlaybackControls: View {
             if studio.isRotating || studio.isInteractionActive || (studio.dualSlotEnabled && plan.spec.slots.count > 1) {
                 Text("播放后关闭双槽自动启用").foregroundStyle(theme.muted)
             }
-            ThemedPrimaryButton(synced ? "播放已同步列表" : "同步并播放", icon: "play.fill", fullWidth: true) {
+            Button(synced ? "播放已同步列表" : "同步并播放", systemImage: "play.fill") {
                 studio.syncOledPlaylist()
                 onPlay()
             }
+            .oledToolButton(.primary, fullWidth: true)
             .disabled(receipt == nil || !studio.canWriteHardware || saving || studio.displayPreferenceKey == nil)
         }
         .font(.system(size: 12))
@@ -135,7 +136,7 @@ struct OledPlaylistSheet: View {
                 StudioSectionTitle(title: "播放列表", icon: "list.bullet")
                 Text("自动播放 · 仅在本机预览").font(.callout).foregroundStyle(theme.muted)
                 Spacer()
-                ThemedSecondaryButton("完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("完成") { dismiss() }.oledToolButton().keyboardShortcut(.cancelAction)
             }
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 12) {

@@ -12,7 +12,7 @@ extension StudioModel {
     }
 
     var canApplyMatrix: Bool {
-        matrixSlots != nil && displayPreferenceKey != nil && canWriteHardware
+        matrixSlots != nil && displayPreferenceKey != nil && canWriteHardware && deletingAssetsTask == nil
             && capability((any OledSlots).self) != nil && Self.switchable.contains(hardwareActivity)
             && !sleeping && !quitting
     }
@@ -28,10 +28,24 @@ extension StudioModel {
         return count
     }
 
-    func pairExistingMatrixAssets() {
-        let entries = displayAssets.map { (name: $0.name, id: $0.id, directory: "") }
-        let count = addMatrixPairs(OledMatrixSelection.suggestions(entries))
-        message = count == 0 ? "未找到新的唯一 -A/-B 配对；有重名或缺项时请手动配对" : "已按名称建立 \(count) 组"
+    func suggestedMatrixPairs(in scope: Set<String>? = nil) -> [OledAssetPair] {
+        guard matrixSlots != nil else { return [] }
+        return OledMatrixSelection.librarySuggestions(displayAssets.map { ($0.name, $0.id) },
+                                                     existing: oledAssetPairs, scope: scope)
+    }
+
+    private func matrixAssetIsEligible(_ asset: OledAssetSummary, spec: DisplaySpec) -> Bool {
+        guard asset.assetKind == .rasterMedia,
+              unsavedPixels[asset.id] == nil, recipeSaveTasks[asset.id] == nil else { return false }
+        let plan = OledPlaybackPlan([asset], spec: spec)
+        return plan.receipt != nil && plan.excess == 0
+    }
+
+    /// Evaluate each distinct referenced asset once, rather than building a playback plan for
+    /// every row and every button. A write still revalidates its exact targets at execution.
+    func matrixEligibleAssets(_ ids: Set<String>) -> Set<String> {
+        guard !ids.isEmpty, matrixSlots != nil, let spec = template?.oled else { return [] }
+        return Set(assets.lazy.filter { ids.contains($0.id) && self.matrixAssetIsEligible($0, spec: spec) }.map(\.id))
     }
 
     private func matrixItems(_ row: OledAssetPair, scope: OledMatrixScope) -> [(slot: String, asset: OledAssetSummary)]? {
@@ -44,10 +58,8 @@ extension StudioModel {
         }
         var result: [(slot: String, asset: OledAssetSummary)] = []
         for (slot, id) in refs {
-            guard let asset = assets.first(where: { $0.id == id && $0.assetKind == .rasterMedia }),
-                  unsavedPixels[id] == nil, recipeSaveTasks[id] == nil else { return nil }
-            let plan = OledPlaybackPlan([asset], spec: spec)
-            guard plan.receipt != nil, plan.excess == 0 else { return nil }
+            guard let asset = assets.first(where: { $0.id == id }),
+                  matrixAssetIsEligible(asset, spec: spec) else { return nil }
             result.append((slot, asset))
         }
         return result
@@ -105,8 +117,9 @@ extension StudioModel {
             while !Task.isCancelled {
                 guard let self, key == displayPreferenceKey, choice == selection, !sleeping, !quitting else { break }
                 if canApplyMatrix {
+                    let available = matrixEligibleAssets(Set(oledAssetPairs.flatMap { [$0.a, $0.b] }))
                     let rows = OledMatrixSelection.candidates(
-                        oledAssetPairs.filter { matrixEligible($0, scope: scope) }, for: scope)
+                        oledAssetPairs.filter { scope.includes($0, in: available) }, for: scope)
                     if interval != nil && rows.count < 2 {
                         message = "定时更新至少需要两个不同的可用候选"
                         break

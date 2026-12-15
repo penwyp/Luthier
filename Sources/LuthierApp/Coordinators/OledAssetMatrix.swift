@@ -10,6 +10,14 @@ enum OledMatrixScope: String, CaseIterable, Identifiable {
         case .b: "仅槽 B"
         }
     }
+
+    func includes(_ row: OledAssetPair, in eligibleAssets: Set<String>) -> Bool {
+        switch self {
+        case .pair: eligibleAssets.contains(row.a) && eligibleAssets.contains(row.b)
+        case .a: eligibleAssets.contains(row.a)
+        case .b: eligibleAssets.contains(row.b)
+        }
+    }
 }
 
 struct OledMatrixRotationSettings {

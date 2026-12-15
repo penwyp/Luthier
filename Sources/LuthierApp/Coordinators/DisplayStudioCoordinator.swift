@@ -312,6 +312,7 @@ extension StudioModel {
     }
 
     func importMedia(_ urls: [URL], crop: OledCropMode, assigning slot: String? = nil) {
+        guard deletingAssetsTask == nil else { message = "请等删除完成后再导入"; return }
         guard importMediaTask == nil else { message = "正在导入屏幕素材"; return }
         guard !urls.isEmpty, let spec = template?.oled else { return }
         let selected = selection
@@ -446,8 +447,13 @@ extension StudioModel {
         }
     }
 
-    func exportMatrixPackage(_ rows: [OledAssetPair], includeUnpaired: Bool = false) {
-        let selected = Set(rows.flatMap { [$0.a, $0.b] })
+    func exportSelectedAssets(_ ids: Set<String>) {
+        let complete = oledAssetPairs.filter { ids.contains($0.a) && ids.contains($0.b) }
+        exportMatrixPackage(complete, selectedIDs: ids)
+    }
+
+    func exportMatrixPackage(_ rows: [OledAssetPair], includeUnpaired: Bool = false, selectedIDs: Set<String>? = nil) {
+        let selected = selectedIDs ?? Set(rows.flatMap { [$0.a, $0.b] })
         let items = includeUnpaired ? assets : assets.filter { selected.contains($0.id) }
         let index = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
         let pairs = rows.compactMap { row -> OledAssetExchange.Pair? in
@@ -458,7 +464,7 @@ extension StudioModel {
             message = "有配对缺少素材，请先修复或删除空行，再导出"
             return
         }
-        exportOled(name: rows.count == 1 && !includeUnpaired ? rows[0].name : "Luthier 素材库",
+        exportOled(name: rows.count == 1 && !includeUnpaired && selectedIDs == nil ? rows[0].name : "Luthier 素材库",
                    type: .oledPackage, items: items) { items, url in
             try await self.library.exportPackage(items, pairs: pairs, to: url)
         }
@@ -510,6 +516,7 @@ extension StudioModel {
 
     private func startOledSync(_ items: [(slot: String, plan: OledPlaybackPlan?)], showAfterSync: Bool,
                                playingPlaylist: Bool = false) {
+        guard deletingAssetsTask == nil else { message = "请等删除完成后再同步"; return }
         guard uploadTask == nil else { message = "正在同步，请先取消"; return }
         guard !items.isEmpty, admit(Self.switchable),
               let spec = template?.oled, let slots = capability((any OledSlots).self) else { return }
@@ -832,37 +839,65 @@ extension StudioModel {
         if slotAssignments.values.contains(id) || inPlaylist { setInteraction(nil) }
     }
 
+    var canDeleteAssets: Bool {
+        deletingAssetsTask == nil && importMediaTask == nil && !isUploading && !busy
+            && pixelSaveTasks.isEmpty && recipeSaveTasks.isEmpty
+    }
+
     func deleteAsset(_ id: String) {
-        pauseRotationIfAssigned(id)
-        let saving = pixelSaveTasks.removeValue(forKey: id)
-        saving?.cancel()
-        unsavedPixels[id] = nil
-        if pixelEditor?.id == id { endPixelEditing() }
-        let pending = recipeSaveTasks.removeValue(forKey: id)
-        recipeSaveTokens[id] = nil
-        pending?.cancel()
-        Task {
-            await pending?.value
-            await saving?.value
-            do {
-                if assets.contains(where: { $0.id == id && $0.contentRevision != 0 }) {
-                    try await library.delete(id: id)
+        deleteAssets([id])
+    }
+
+    /// Serialize repository changes. Publish one cleanup for the successful subset only.
+    func deleteAssets(_ ids: Set<String>) {
+        guard canDeleteAssets else { message = "请等保存、导入或同步完成后再删除"; return }
+        let targets = assets.filter { ids.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        if oledAssetPairs.contains(where: { ids.contains($0.a) || ids.contains($0.b) }) { stopMatrixRotation() }
+        deletingAssetsTask = Task {
+            defer { deletingAssetsTask = nil }
+            var removed = Set<String>()
+            var failures: [String] = []
+            for asset in targets {
+                do {
+                    if asset.contentRevision != 0 { try await library.delete(id: asset.id) }
+                    removed.insert(asset.id)
+                } catch {
+                    failures.append("\(asset.name)：\(error.localizedDescription)")
                 }
-                if selectedOledAssetID == id {
-                    selectedOledAssetID = nil
-                    oledPreviewSlot = nil
-                }
-                assets.removeAll { $0.id == id }
-                if template?.oled?.kind == .dotMatrix, selectedOledAssetID == nil, let next = displayAssets.first {
-                    previewOledAsset(next.id)
-                }
-                oledPlaylists = oledPlaylists.mapValues { playlist in
-                    var updated = playlist
-                    updated.assetIDs.removeAll { $0 == id }
-                    return updated
-                }
-                oledAssignments = oledAssignments.mapValues { $0.filter { $0.value != id } }
-            } catch { present(error) }
+            }
+            if !removed.isEmpty { removeDeletedReferences(removed) }
+            let summary = "已删除 \(removed.count) 个本地素材"
+            if failures.isEmpty {
+                message = summary
+            } else {
+                errorMessage = (["\(summary)，\(failures.count) 个删除失败"] + failures.prefix(3)).joined(separator: "\n")
+            }
+        }
+    }
+
+    private func removeDeletedReferences(_ removed: Set<String>) {
+        if isRotating {
+            let inPlaylist = slotAssignments.keys.contains(where: isPlaylistSlot)
+                && !removed.isDisjoint(with: oledPlaylist.assetIDs)
+            if inPlaylist || !removed.isDisjoint(with: slotAssignments.values) { setInteraction(nil) }
+        }
+        if let editor = pixelEditor, removed.contains(editor.id) { endPixelEditing() }
+        for id in removed { unsavedPixels[id] = nil }
+        if let selectedOledAssetID, removed.contains(selectedOledAssetID) {
+            self.selectedOledAssetID = nil
+            oledPreviewSlot = nil
+        }
+        // Keep groups repairable and leave actual device receipts untouched.
+        assets.removeAll { removed.contains($0.id) }
+        oledPlaylists = oledPlaylists.mapValues { playlist in
+            var updated = playlist
+            updated.assetIDs.removeAll { removed.contains($0) }
+            return updated
+        }
+        oledAssignments = oledAssignments.mapValues { $0.filter { !removed.contains($0.value) } }
+        if template?.oled?.kind == .dotMatrix, selectedOledAssetID == nil, let next = displayAssets.first {
+            previewOledAsset(next.id)
         }
     }
 }

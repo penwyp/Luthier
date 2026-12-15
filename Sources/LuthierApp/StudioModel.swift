@@ -313,6 +313,7 @@ final class StudioModel {
     var reconnecting = false
     var localFileAction: LocalFileAction?
     var importMediaTask: Task<Void, Never>?
+    var deletingAssetsTask: Task<Void, Never>?
     var importProgress: String?
     let folderImport = OledImportPrompt<OledFolderImport, [URL]>()
     let videoImport = OledImportPrompt<OledVideoImportBatch, (OledImportFPSChoice, DisplaySlotCalibration?)>()
@@ -591,6 +592,7 @@ final class StudioModel {
         clipSaveTask?.cancel()
         do { try await clipStore.save(clips) }
         catch { present(error) }
+        await deletingAssetsTask?.value
         for task in recipeSaveTasks.values { await task.value }
         for task in pixelSaveTasks.values { await task.value }
         tap.stop()

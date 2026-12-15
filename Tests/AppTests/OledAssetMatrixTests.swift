@@ -63,6 +63,12 @@ struct OledAssetMatrixTests {
         let first = OledAssetPair(name: "First", a: a.id, b: b.id)
         let second = OledAssetPair(name: "Second", a: other.id, b: a.id)
         #expect(studio.addMatrixPairs([first, second, first]) == 2)
+        let availability = studio.matrixEligibleAssets([a.id, b.id, other.id, "missing"])
+        #expect(availability == [a.id, b.id, other.id])
+        let broken = OledAssetPair(name: "Broken", a: a.id, b: "missing")
+        #expect(OledMatrixScope.a.includes(broken, in: availability))
+        #expect(!OledMatrixScope.b.includes(broken, in: availability))
+        #expect(!OledMatrixScope.pair.includes(broken, in: availability))
         studio.applyMatrixPair(first, scope: .pair)
         await studio.matrixRotationTask?.value
         let initial = await device.snapshot()

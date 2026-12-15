@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor
 extension StudioModel {
     var canCleanDuplicates: Bool {
-        importMediaTask == nil && !isUploading && !busy && recipeSaveTasks.isEmpty
+        deletingAssetsTask == nil && importMediaTask == nil && !isUploading && !busy && recipeSaveTasks.isEmpty
             && pixelSaveTasks.isEmpty && unsavedPixels.isEmpty
     }
 

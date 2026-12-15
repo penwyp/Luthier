@@ -227,6 +227,7 @@ private struct StudioWindow: View {
         let display = oledAssetSpec
         return ZStack {
             studioContent
+                .environment(\.studioWorkspaceVisible, display == nil)
                 .opacity(display == nil ? 1 : 0)
                 .allowsHitTesting(display == nil)
                 .accessibilityHidden(display != nil)

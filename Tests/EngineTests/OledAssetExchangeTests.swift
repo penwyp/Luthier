@@ -14,6 +14,17 @@ struct OledAssetExchangeTests {
         OledFrame(rgba: [0, 0, 240, 255, 0, 0, 0, 255], delayMs: 170)
     ]
 
+    @Test func cancelledCoverReadDoesNotLoadAnAsset() async throws {
+        let repository = OledAssetRepository(directory: root)
+        let screen = spec
+        let retired = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try await repository.frame(assetID: "unavailable", index: 0, revision: 2, spec: screen)
+        }
+        await #expect(throws: CancellationError.self) { try await retired.value }
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
     @Test func packageReusesMatchingUserAssetsAndPreservesUntrimmedSources() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let repository = OledAssetRepository(directory: root)

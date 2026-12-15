@@ -314,12 +314,17 @@ public actor OledAssetRepository {
     }
 
     public func frame(assetID id: String, index: Int, revision: UInt64? = nil) throws -> OledFrame {
-        let info = try manifest(id)
+        try Task.checkCancellation()
+        return try readFrame(manifest(id), index: index, revision: revision)
+    }
+
+    private func readFrame(_ info: Manifest, index: Int, revision: UInt64?) throws -> OledFrame {
+        try Task.checkCancellation()
         guard info.delays.indices.contains(index), revision == nil || revision == info.revision else {
             throw OledMediaError.invalidAsset
         }
-        if info.revision == 1 { return Self.builtInFrame(id, index) }
-        let handle = try FileHandle(forReadingFrom: folder(id).appendingPathComponent("frames.bin"))
+        if info.revision == 1 { return Self.builtInFrame(info.id, index) }
+        let handle = try FileHandle(forReadingFrom: folder(info.id).appendingPathComponent("frames.bin"))
         defer { try? handle.close() }
         let strideBytes = info.strideBytes
         try handle.seek(toOffset: UInt64(index * strideBytes))
@@ -340,8 +345,10 @@ public actor OledAssetRepository {
     // Both preview and upload frame the source here. Grading and quantization follow at the display size.
     public func frame(assetID id: String, index: Int, revision: UInt64, spec: OledSpec,
                       recipe: OledRecipe? = nil) throws -> OledFrame {
+        try Task.checkCancellation()
         let info = try manifest(id)
-        let source = try frame(assetID: id, index: index, revision: revision)
+        let source = try readFrame(info, index: index, revision: revision)
+        try Task.checkCancellation()
         return try OledMediaDecoder.renderFramed(source, sourceWidth: info.width, sourceHeight: info.height,
                                                  targetWidth: spec.width, targetHeight: spec.height,
                                                  recipe: recipe ?? defaultFraming(info, spec: spec),

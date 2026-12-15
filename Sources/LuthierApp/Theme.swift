@@ -46,6 +46,7 @@ enum AppTheme: String, CaseIterable {
 
 extension EnvironmentValues {
     @Entry var studioTheme = AppTheme.obsidianPro
+    @Entry var studioWorkspaceVisible = true
 }
 
 struct StudioChip: View {
