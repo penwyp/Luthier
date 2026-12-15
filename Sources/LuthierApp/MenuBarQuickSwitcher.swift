@@ -185,7 +185,7 @@ struct MenuBarQuickSwitcher: View {
                 }
             }
             HStack {
-                Toggle("开机自启", isOn: Binding(get: { studio.launchAtLogin }, set: studio.setLaunchAtLogin))
+                Toggle("开机自启", isOn: Binding(get: { studio.launchAtLogin }, set: { studio.setLaunchAtLogin($0) }))
                     .fixedSize()
                 Spacer()
                 Button { StudioLifecycle.requestQuit() } label: {

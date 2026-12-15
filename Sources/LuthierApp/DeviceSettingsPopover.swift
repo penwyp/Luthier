@@ -54,7 +54,7 @@ struct DeviceSettingsPopover: View {
                         ForEach(DockVisibility.allCases, id: \.self) { Text($0.rawValue) }
                     }
                     Toggle("菜单栏显示电量", isOn: $menuBattery)
-                    Toggle("开机自启", isOn: Binding(get: { studio.launchAtLogin }, set: studio.setLaunchAtLogin))
+                    Toggle("开机自启", isOn: Binding(get: { studio.launchAtLogin }, set: { studio.setLaunchAtLogin($0) }))
                     Toggle("启动时不打开主窗口", isOn: $startInBackground)
                     Text("关闭窗口后继续运行。从右上角菜单栏可重新打开或退出。")
                         .font(.caption).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
