@@ -90,7 +90,7 @@ swift run --disable-sandbox kbctl probe --json --emit-match-json
 
 ## 打包与本机数据
 
-运行 `make release` 会打包并保留 `dist/Luthier.app`，请求旧版正常退出，安装或替换 `/Applications/Luthier.app`，随后重置辅助功能和输入监控权限并打开系统设置。请在两处重新授权 `/Applications/Luthier.app`，再打开它。只需打包时使用 `make bundle`。
+运行 `make release` 会打包、请求旧版正常退出，安装或替换 `/Applications/Luthier.app`，随后重置辅助功能和输入监控权限并打开系统设置。全部成功后会删除 `dist/Luthier.app`。请在两处重新授权 `/Applications/Luthier.app`，再打开它。若要保留打包产物，使用 `make bundle`。
 
 ```bash
 make bundle
@@ -137,7 +137,7 @@ open dist/Luthier.app --args --demo
 
 ### 签名与系统授权
 
-运行 `make check-permission` 检查 dist 包完整性、签名证书和应用自身的权限。临时签名、身份不匹配或权限不全时返回非零。检查针对新包，已运行的旧进程需用 ⌘Q 退出后重开。
+运行 `make check-permission` 检查应用完整性、签名证书和应用自身的权限。优先检查 `dist/Luthier.app`，该包不存在时检查 `/Applications/Luthier.app`。临时签名、身份不匹配或权限不全时返回非零。已运行的旧进程需用 ⌘Q 退出后重开。
 
 1. 若为临时签名，运行 `make cert` 按引导创建固定签名身份，再运行 `make bundle`。
 2. 运行 `make permission` 或 `make permissions`，分别打开「输入监控」和「辅助功能」（部分系统显示为「设备控制和数据访问」）两个窗口。如需 Mac 键位增强，在两处授权当前包。

@@ -2,6 +2,9 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 app="${LUTHIER_APP:-dist/Luthier.app}"
+if [[ -z "${LUTHIER_APP:-}" && ! -e "$app" && -d /Applications/Luthier.app ]]; then
+    app=/Applications/Luthier.app
+fi
 bundle_id=com.penwyp.luthier
 case "${1:-}" in
     reset)
