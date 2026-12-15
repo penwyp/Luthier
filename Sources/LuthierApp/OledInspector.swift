@@ -296,7 +296,7 @@ struct OledInspector: View {
             }
         }
         if supportsSlots && spec.nativePresets > 0 {
-            InspectorSection("内置动画", icon: "sparkles.tv") {
+            ThemedCollapsibleSection("内置动画", icon: "sparkles.tv") {
                 Text("点按在键盘上显示，不改变自定义槽位")
                     .font(.caption).foregroundStyle(theme.muted)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 3), spacing: 8) {
