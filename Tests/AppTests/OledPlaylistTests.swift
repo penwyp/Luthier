@@ -211,6 +211,83 @@ struct OledPlaylistTests {
         }
     }
 
+    @Test func editingAnInactiveSoloQueueDoesNotChangeSelectionOrHardware() async throws {
+        try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, _, _ in
+            let a = studio.assets[0], b = studio.assets[1], c = studio.assets[2]
+            studio.selectPlaylist("A")
+            studio.appendToPlaylist([a.id], slot: "A")
+            studio.appendToPlaylist([b.id, c.id, a.id, b.id], slot: "B")
+            studio.movePlaylistItem(at: 2, by: -2, slot: "B")
+            #expect(studio.playlist(for: "B").assetIDs == [a.id, b.id, c.id, b.id])
+            studio.removeFromPlaylist(at: 1, slot: "B")
+            studio.removeFromPlaylist(at: 9, slot: "B")
+            #expect(studio.playlist(for: "B").assetIDs == [a.id, c.id, b.id])
+            #expect(studio.selectedPlaylistSlot == "A" && studio.oledPlaylist.assetIDs == [a.id])
+            #expect(studio.syncJob == nil && studio.slotAssignments.isEmpty)
+        }
+    }
+
+    @Test func pairRotationUsesAnExplicitPersistedQueueAndSkipsUnplayableGroups() async throws {
+        try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, _ in
+            defer { studio.stopMatrixRotation() }
+            let a = studio.assets[0], b = studio.assets[1], c = studio.assets[2]
+            let outside = OledAssetPair(name: "Never rotate", a: a.id, b: a.id)
+            let first = OledAssetPair(name: "First", a: b.id, b: c.id)
+            let second = OledAssetPair(name: "Second", a: a.id, b: b.id)
+            let broken = OledAssetPair(name: "Repair me", a: c.id, b: "missing")
+            studio.oledAssetPairs = [outside, first, second, broken]
+            #expect(studio.pairRotationQueue.isEmpty && studio.rotationCandidateCount(for: .pair) == 0)
+            let blank = await device.snapshot()
+            studio.changeMatrix(scope: .pair, random: false)
+            await studio.matrixRotationTask?.value
+            #expect(await device.snapshot().oledSlots == blank.oledSlots)
+            #expect(studio.slotAssignments.isEmpty)
+
+            #expect(studio.addToPairRotationQueue([second.id, broken.id, first.id, second.id, UUID()]) == 3)
+            #expect(studio.pairRotationQueue == [second, broken, first])
+            #expect(studio.rotationChoices(for: .pair) == [.pair(second), .pair(first)])
+            studio.movePairRotationQueueItem(at: 2, by: -2)
+            #expect(studio.pairRotationQueue == [first, second, broken])
+            studio.movePairRotationQueue(fromOffsets: IndexSet(integer: 2), toOffset: 1)
+            #expect(studio.pairRotationQueue == [first, broken, second])
+            #expect(studio.rotationChoices(for: .pair) == [.pair(first), .pair(second)])
+
+            studio.changeMatrix(scope: .pair, random: false)
+            await studio.matrixRotationTask?.value
+            #expect(studio.matrixLastRow[.pair] == first.id)
+            let initial = await device.snapshot()
+            #expect(initial.oledSlots["A"]?.receipt == b.receipt && initial.oledSlots["B"]?.receipt == c.receipt)
+            studio.changeMatrix(scope: .pair, random: true)
+            await studio.matrixRotationTask?.value
+            #expect(studio.matrixLastRow[.pair] == second.id)
+            let next = await device.snapshot()
+            #expect(next.oledSlots["A"]?.receipt == a.receipt && next.oledSlots["B"]?.receipt == b.receipt)
+
+            let firstDevice = try #require(studio.displayPreferenceKey)
+            studio.demo = false
+            studio.storageKey = .hardwareSerial("ANOTHER")
+            let otherDevice = try #require(studio.displayPreferenceKey)
+            #expect(firstDevice != otherDevice && studio.pairRotationQueue.isEmpty)
+            studio.addToPairRotationQueue([first.id])
+            studio.demo = true
+            #expect(studio.pairRotationQueue == [first, broken, second])
+
+            let reopened = StudioModel(workspaceNotifications: NotificationCenter(), defaults: studio.defaults, library: studio.library)
+            reopened.demo = true
+            reopened.choices = studio.choices
+            reopened.selection = studio.selection
+            reopened.assets = studio.assets
+            #expect(reopened.pairRotationQueue == [first, broken, second])
+            reopened.removeFromPairRotationQueue([second.id])
+            #expect(reopened.oledAssetPairs.contains(second))
+            #expect(reopened.pairRotationQueue == [first, broken])
+            reopened.oledAssetPairs.removeAll { $0.id == first.id }
+            #expect(reopened.pairRotationQueue == [broken] && reopened.rotationCandidateCount(for: .pair) == 0)
+            #expect(reopened.oledPairQueues[otherDevice] == nil)
+            reopened.statusTask?.cancel()
+        }
+    }
+
     @Test func timedChangesUseSoloQueuesOrWholePairsAndHonorRoleSwap() async throws {
         try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, _ in
             defer { studio.stopMatrixRotation() }
@@ -218,6 +295,9 @@ struct OledPlaylistTests {
             let pair = OledAssetPair(name: "Together", a: x.id, b: y.id)
             let next = OledAssetPair(name: "Next", a: y.id, b: z.id)
             studio.oledAssetPairs = [pair, next]
+            #expect(studio.rotationCandidateCount(for: .pair) == 0)
+            studio.addToPairRotationQueue([pair.id, next.id])
+            #expect(studio.rotationCandidateCount(for: .pair) == 2)
             #expect(studio.rotationCandidateCount(for: .a) == 0)
             #expect(studio.rotationCandidateCount(for: .b) == 0)
             studio.appendToPlaylist([z.id, x.id, x.id], slot: "A")

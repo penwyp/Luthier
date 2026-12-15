@@ -1361,9 +1361,7 @@ struct OledSyncFooter: View {
             VStack(spacing: 9) {
                 OledSyncProgressRows(studio: studio)
                 if !studio.isUploading {
-                    ForEach(studio.interruptedSlots.sorted(), id: \.self) { id in
-                        OledRecoveryRow(studio: studio, slot: id).id(studio.selection)
-                    }
+                    OledRecoveryControls(studio: studio)
                     if !slots.isEmpty {
                         OledPendingSyncBar(studio: studio, selection: $selection, showAfterSync: $showAfterSync)
                     }
@@ -1378,33 +1376,56 @@ struct OledSyncFooter: View {
 
 }
 
+struct OledRecoveryControls: View {
+    @Environment(\.studioTheme) private var theme
+    let studio: StudioModel
+
+    var body: some View {
+        if !studio.isUploading && !studio.interruptedSlots.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("继续 OLED 同步", systemImage: "arrow.clockwise.circle")
+                    .font(.callout.weight(.semibold))
+                ForEach(studio.interruptedSlots.sorted(), id: \.self) { slot in
+                    OledRecoveryRow(studio: studio, slot: slot)
+                        .id((studio.selection?.uuidString ?? "") + ":" + slot)
+                }
+            }
+            .padding(9).inspectorCard(theme)
+            .accessibilityIdentifier("oled-recovery-controls")
+        }
+    }
+}
+
 private struct OledRecoveryRow: View {
+    @Environment(\.studioTheme) private var theme
     let studio: StudioModel
     let slot: String
     @State private var confirmingReset = false
 
     var body: some View {
-        let asset = studio.assignedAsset(slot)
+        let role = studio.playbackRoleTitle(slot)
+        let retryable = studio.canRetryInterruptedSlot(slot)
+        let retryName = studio.interruptedOledRetryName(slot)
         VStack(alignment: .leading, spacing: 7) {
-            Label("槽位 \(slot) 上传中断", systemImage: "exclamationmark.triangle")
-                .font(.callout.weight(.semibold)).foregroundStyle(.orange)
-            Text(asset.map { "将从头重传「\($0.name)」" } ?? (studio.isPlaylistSlot(slot)
-                 ? "在「屏幕播放」中选择此槽位，重新同步播放列表。" : "请先分配素材，或将槽位重置为黑屏。"))
-                .font(.caption).lineLimit(2)
-            HStack {
-                ThemedSecondaryButton("重置为黑屏…") { confirmingReset = true }
-                ThemedPrimaryButton("重传槽位 \(slot)", icon: "arrow.clockwise", fullWidth: true) {
-                    if let asset { studio.syncOledSlots([(slot, asset)]) }
-                }
-                .disabled(asset == nil)
+            Label("\(role)传输中断 · 内容待确认", systemImage: "exclamationmark.triangle")
+                .font(.caption.weight(.semibold)).foregroundStyle(theme.emphasisText)
+            Text(retryName.map { "上次传输：\($0)。另一边已同步的内容保留。" }
+                 ?? "找不到上次的素材或队列。连接就绪后可用黑屏恢复，再应用需要的素材。")
+                .font(.caption2).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Button("重试这边", systemImage: "arrow.clockwise") { studio.retryInterruptedSlot(slot) }
+                    .oledToolButton(.primary).disabled(!retryable)
+                    .accessibilityIdentifier("oled-retry-\(slot)")
+                Button("改成黑屏…", systemImage: "rectangle") { confirmingReset = true }
+                    .oledToolButton().disabled(!studio.canResetInterruptedSlot(slot))
+                    .accessibilityIdentifier("oled-reset-\(slot)")
             }
-            .disabled(!studio.canWriteHardware)
         }
-        .confirmationDialog("将键盘槽位 \(slot) 重置为黑屏？", isPresented: $confirmingReset, titleVisibility: .visible) {
-            Button("覆盖槽位 \(slot)", role: .destructive) { studio.resetInterruptedSlot(slot) }
+        .confirmationDialog("将\(role)改为黑屏？", isPresented: $confirmingReset, titleVisibility: .visible) {
+            Button("写入黑屏", role: .destructive) { studio.resetInterruptedSlot(slot) }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将写入一帧黑色画面，覆盖该槽位的动画。保留本地素材和分配，不会自动写入闪存。")
+            Text("只覆盖这一边，不碰另一边。本地素材、队列和名单保留，不会自动写入闪存。")
         }
     }
 }

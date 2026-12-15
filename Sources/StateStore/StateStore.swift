@@ -100,6 +100,8 @@ public struct DeviceMirror: Codable, Sendable, Equatable {
     public var macros: [MacroDefinition] = []
     public var socdPairs: [SOCDPair] = []
     public var interruptedOledSlots: Set<String>?
+    // Intended content of an unfinished write. Never a successful upload receipt.
+    public var interruptedOledReceipts: [String: OledUploadReceipt] = [:]
     public var oledReceipts: [String: OledUploadReceipt] = [:]
     public var oledFrameCounts: [String: Int] = [:]
     public var oledSlotTimings: [String: OledSlotUploadTiming] = [:]
@@ -138,7 +140,7 @@ public struct DeviceMirror: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case serial, dirtyRAM, lighting, mappings, settings, interruptedOledSlots, oledFrameCounts, oledReceipts
-        case oledSlotTimings, oledSlotCalibrations
+        case oledSlotTimings, oledSlotCalibrations, interruptedOledReceipts
         case verification, profiles, lastConfirmedProfile, dynamicSettings, macros, socdPairs
     }
 
@@ -153,6 +155,7 @@ public struct DeviceMirror: Codable, Sendable, Equatable {
         macros = try values.decodeIfPresent([MacroDefinition].self, forKey: .macros) ?? []
         socdPairs = try values.decodeIfPresent([SOCDPair].self, forKey: .socdPairs) ?? []
         interruptedOledSlots = try values.decodeIfPresent(Set<String>.self, forKey: .interruptedOledSlots)
+        interruptedOledReceipts = try values.decodeIfPresent([String: OledUploadReceipt].self, forKey: .interruptedOledReceipts) ?? [:]
         oledReceipts = try values.decodeIfPresent([String: OledUploadReceipt].self, forKey: .oledReceipts) ?? [:]
         oledFrameCounts = try values.decodeIfPresent([String: Int].self, forKey: .oledFrameCounts) ?? [:]
         oledSlotTimings = try values.decodeIfPresent([String: OledSlotUploadTiming].self, forKey: .oledSlotTimings) ?? [:]

@@ -51,6 +51,30 @@ struct OledAssetMatrixTests {
         }
     }
 
+    @Test func pairRosterResolvesOnlyExplicitIDsInQueueOrder() throws {
+        let one = OledAssetPair(name: "One", a: "idle1", b: "active1")
+        let two = OledAssetPair(name: "Two", a: "idle2", b: "active2")
+        let three = OledAssetPair(name: "Unselected", a: "idle3", b: "active3")
+        let library = [one, two, three]
+        let ids = [two.id, UUID(), one.id, two.id]
+        #expect(OledPairQueue.resolve([], in: library).isEmpty)
+        #expect(OledPairQueue.resolve(ids, in: library) == [two, one])
+        #expect(OledPairQueue.resolve(ids, in: [three, two]) == [two])
+
+        let saved = try JSONEncoder().encode(["device": ids])
+        let restored = try JSONDecoder().decode([String: [UUID]].self, from: saved)
+        #expect(OledPairQueue.resolve(restored["device"] ?? [], in: library) == [two, one])
+        let repaired = two.remapping(["idle2": "retained"])
+        #expect(OledPairQueue.resolve(ids, in: [repaired, one]) == [repaired, one])
+
+        var repeated = ["first", "same", "middle", "same"]
+        #expect(OledQueueOrder.move(&repeated, at: 3, by: -3))
+        #expect(repeated == ["same", "first", "same", "middle"])
+        #expect(!OledQueueOrder.move(&repeated, at: 0, by: -1))
+        #expect(!OledQueueOrder.move(&repeated, at: 1, by: Int.max))
+        #expect(repeated == ["same", "first", "same", "middle"])
+    }
+
     @Test func appliesAndRotatesSlotContentWithoutChangingOtherColumn() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = "Matrix.\(UUID())"

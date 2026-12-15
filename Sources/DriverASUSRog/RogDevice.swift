@@ -358,6 +358,7 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
             $0.oledFrameCounts[slotID] = animation.frames.count
             $0.oledSlotTimings[slotID] = timing
             $0.interruptedOledSlots?.remove(slotID)
+            $0.interruptedOledReceipts[slotID] = nil
         }) { device in
             let start = ContinuousClock.now
             onProgress?(OledUploadProgress(completedPackets: 0, totalPackets: packets.count, packetsPerSecond: 0))
@@ -366,6 +367,11 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
                 var interrupted = $0.interruptedOledSlots ?? []
                 interrupted.insert(slotID)
                 $0.interruptedOledSlots = interrupted
+                // A black recovery that itself fails must not lose the previous retry target.
+                if let receipt = animation.receipt { $0.interruptedOledReceipts[slotID] = receipt }
+                $0.oledReceipts[slotID] = nil
+                $0.oledFrameCounts[slotID] = nil
+                $0.oledSlotTimings[slotID] = nil
             }
             // Drain the in-flight ACK before cancellation returns control to other commands.
             try await Task {

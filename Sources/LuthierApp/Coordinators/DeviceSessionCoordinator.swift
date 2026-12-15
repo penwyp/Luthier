@@ -309,9 +309,15 @@ extension StudioModel {
             recovering = false
         }
         guard !Task.isCancelled, !quitting else { return }
-        if !sleeping { await syncClock(on: device) }
+        // Restore the journal before automatic OLED traffic. A reconnect does not authorize
+        // a transfer or a display change on a keyboard with an interrupted upload.
+        await refreshMirror()
         guard selection == id else { return }
-        await refreshStatus()
+        if interruptedSlots.isEmpty {
+            if !sleeping { await syncClock(on: device) }
+            guard selection == id else { return }
+            await refreshStatus()
+        }
         guard selection == id, !Task.isCancelled, !quitting else { return }
         if template?.oled?.kind == .dotMatrix, let asset = displayAssets.first {
             previewOledAsset(asset.id)
@@ -343,7 +349,8 @@ extension StudioModel {
                 catch { return }
                 // Let a pending HID read finish before a slot upload or device switch takes over.
                 await Task { [weak self] in
-                    guard let self, selection == choiceID, !busy, hardwareActivity == .idle else { return }
+                    guard let self, selection == choiceID, !busy, hardwareActivity == .idle,
+                          interruptedSlots.isEmpty else { return }
                     if dualSlotRecoveryPending && configuredDualSlotMode != nil { retryDualSlotIfNeeded() }
                     else { await refreshStatus() }
                 }.value
@@ -529,13 +536,22 @@ extension StudioModel {
             simulated.settings["oledBrightness"] = snapshot.oledBrightness
             simulated.settings["oledPower"] = snapshot.oledPower ? 1 : 0
             simulated.interruptedOledSlots = snapshot.interruptedOledSlots
-            simulated.oledReceipts = snapshot.oledSlots.compactMapValues(\.receipt)
-            simulated.oledFrameCounts = snapshot.oledSlots.mapValues { $0.frames.count }
-            simulated.oledSlotTimings = snapshot.oledSlots.mapValues { OledSlotUploadTiming(delays: $0.frames.map(\.delayMs)) }
+            simulated.interruptedOledReceipts = snapshot.interruptedOledReceipts
+            let confirmed = snapshot.oledSlots.filter { !snapshot.interruptedOledSlots.contains($0.key) }
+            simulated.oledReceipts = confirmed.compactMapValues(\.receipt)
+            simulated.oledFrameCounts = confirmed.mapValues { $0.frames.count }
+            simulated.oledSlotTimings = confirmed.mapValues { OledSlotUploadTiming(delays: $0.frames.map(\.delayMs)) }
             mirror = simulated
         } else if let storageKey, storageKey.confidence != .readOnlyUnidentified {
-            let saved = try? await store.load(key: storageKey)
-            if id == selection { mirror = saved }
+            do {
+                let saved = try await store.load(key: storageKey)
+                if id == selection, self.storageKey == storageKey { mirror = saved }
+            } catch {
+                // A transient local read failure is not evidence that an upload was repaired.
+                if id == selection, self.storageKey == storageKey {
+                    StudioLogger.shared.log("device.mirrorReadFailed", ["error": String(describing: error)])
+                }
+            }
         }
     }
 

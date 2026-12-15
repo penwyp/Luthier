@@ -40,6 +40,19 @@ struct OledAssetPair: Codable, Identifiable, Equatable {
     }
 }
 
+/// The library defines each pair; each device chooses which definitions rotate and in which order.
+enum OledPairQueue {
+    static func validIDs(_ ids: [UUID], known: Set<UUID>) -> [UUID] {
+        var seen = Set<UUID>()
+        return ids.filter { known.contains($0) && seen.insert($0).inserted }
+    }
+
+    static func resolve(_ ids: [UUID], in rows: [OledAssetPair]) -> [OledAssetPair] {
+        let lookup = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return validIDs(ids, known: Set(lookup.keys)).compactMap { lookup[$0] }
+    }
+}
+
 enum OledMatrixSelection {
     /// Match exactly one -A and one -B in the same import directory.
     /// Ambiguous or unfinished sets stay individual assets.

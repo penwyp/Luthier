@@ -7,6 +7,17 @@ struct OledPlaylist: Codable, Equatable {
     var slot = ""
 }
 
+enum OledQueueOrder {
+    /// The clicked index describes the visible queue, including any intentional duplicate entries.
+    static func move<Item>(_ entries: inout [Item], at index: Int, by offset: Int) -> Bool {
+        let (destination, overflow) = index.addingReportingOverflow(offset)
+        guard offset != 0, !overflow, entries.indices.contains(index), entries.indices.contains(destination) else { return false }
+        let entry = entries.remove(at: index)
+        entries.insert(entry, at: destination)
+        return true
+    }
+}
+
 @MainActor
 extension StudioModel {
     // Inherit legacy template assignments until this device first changes a slot.
@@ -94,6 +105,22 @@ extension StudioModel {
         var list = storedPlaylist(for: slot)
         list.assetIDs.append(contentsOf: ids.filter { available.contains($0) })
         savePlaylist(list, selecting: false)
+    }
+
+    func removeFromPlaylist(at index: Int, slot: String) {
+        guard !isUploading else { return }
+        var list = playlist(for: slot)
+        guard list.assetIDs.indices.contains(index) else { return }
+        list.assetIDs.remove(at: index)
+        savePlaylist(list, selecting: false)
+    }
+
+    func movePlaylistItem(at index: Int, by offset: Int, slot: String) {
+        guard !isUploading else { return }
+        var list = playlist(for: slot)
+        if OledQueueOrder.move(&list.assetIDs, at: index, by: offset) {
+            savePlaylist(list, selecting: false)
+        }
     }
 
     var oledPlaylist: OledPlaylist {

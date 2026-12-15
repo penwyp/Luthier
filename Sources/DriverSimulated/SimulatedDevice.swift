@@ -237,6 +237,7 @@ public actor SimulatedDevice: KeyboardDevice, BatteryReporting, OnboardEffects, 
         }
         try Task.checkCancellation()
         state.interruptedOledSlots.insert(slotID)
+        if let receipt = animation.receipt { state.interruptedOledReceipts[slotID] = receipt }
         let total = (2 + (2 + frameBytes) * count + 57) / 58
         onProgress?(OledUploadProgress(completedPackets: 0, totalPackets: total, packetsPerSecond: 0))
         let batchSize = max(20, total / 40)
@@ -258,6 +259,7 @@ public actor SimulatedDevice: KeyboardDevice, BatteryReporting, OnboardEffects, 
             state.oledSlots[slotID] = animation
         }
         state.interruptedOledSlots.remove(slotID)
+        state.interruptedOledReceipts[slotID] = nil
         state.dirtyRAM = true
         try await displaySlot(slotID)
     }

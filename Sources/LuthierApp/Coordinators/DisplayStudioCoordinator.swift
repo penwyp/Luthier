@@ -197,6 +197,7 @@ extension StudioModel {
     // Called inside activation or upload, which already owns the device operation.
     func restoreDualSlotIfReady() async {
         guard dualSlotEnabled, oledMode == nil, !isDirect, !sleeping, !quitting, !Task.isCancelled,
+              interruptedSlots.isEmpty,
               let mode = configuredDualSlotMode, let device else { return }
         do { try await startInteraction(mode, on: device) }
         catch {
@@ -518,15 +519,55 @@ extension StudioModel {
         startOledSync([(oledPlaylist.slot, plan)], showAfterSync: true, playingPlaylist: true)
     }
 
+    func canResetInterruptedSlot(_ slot: String) -> Bool {
+        interruptedSlots.contains(slot) && canWriteHardware && deletingAssetsTask == nil &&
+            Self.switchable.contains(hardwareActivity) && capability((any OledSlots).self) != nil
+    }
+
+    private func interruptedRetryPlan(_ slot: String) -> (plan: OledPlaybackPlan, playlist: Bool)? {
+        guard interruptedSlots.contains(slot), let spec = template?.oled,
+              let attempt = mirror?.interruptedOledReceipts[slot] else { return nil }
+        let playlist = attempt.assetID.hasPrefix(OledPlaybackPlan.receiptPrefix)
+        let plan: OledPlaybackPlan
+        if playlist {
+            plan = playbackPlan(for: spec, slot: slot)
+        } else {
+            guard let asset = displayAssets.first(where: { $0.id == attempt.assetID }) else { return nil }
+            plan = OledPlaybackPlan([asset], spec: spec)
+        }
+        // This is a retry of the exact transfer, not authorization to apply newly edited content.
+        // Older interrupted uploads without a journaled intent cannot safely use this action.
+        guard let receipt = plan.receipt, receipt.matches(attempt),
+              receipt.recipeRevision == attempt.recipeRevision else { return nil }
+        return (plan, playlist)
+    }
+
+    func interruptedOledRetryName(_ slot: String) -> String? {
+        guard let retry = interruptedRetryPlan(slot) else { return nil }
+        if retry.playlist { return "\(playbackRoleTitle(slot))播放队列" }
+        return retry.plan.assets.first?.name
+    }
+
+    func canRetryInterruptedSlot(_ slot: String) -> Bool {
+        guard canResetInterruptedSlot(slot), let retry = interruptedRetryPlan(slot) else { return false }
+        return !retry.plan.assets.contains { unsavedPixels[$0.id] != nil || recipeSaveTasks[$0.id] != nil }
+    }
+
+    func retryInterruptedSlot(_ slot: String) {
+        guard canRetryInterruptedSlot(slot), let retry = interruptedRetryPlan(slot) else { return }
+        stopMatrixRotation()
+        startOledSync([(slot, retry.plan)], showAfterSync: false, playingPlaylist: retry.playlist, recovering: true)
+    }
+
     func resetInterruptedSlot(_ slot: String) {
-        guard interruptedSlots.contains(slot) else { return }
+        guard canResetInterruptedSlot(slot) else { return }
         // A full one-frame transfer lets the driver clear its marker only after the final ACK.
         stopMatrixRotation()
-        startOledSync([(slot, nil)], showAfterSync: false)
+        startOledSync([(slot, nil)], showAfterSync: false, recovering: true)
     }
 
     private func startOledSync(_ items: [(slot: String, plan: OledPlaybackPlan?)], showAfterSync: Bool,
-                               playingPlaylist: Bool = false) {
+                               playingPlaylist: Bool = false, recovering: Bool = false) {
         guard deletingAssetsTask == nil else { message = "请等删除完成后再同步"; return }
         guard uploadTask == nil else { message = "正在同步，请先取消"; return }
         guard !items.isEmpty, admit(Self.switchable),
@@ -547,7 +588,7 @@ extension StudioModel {
             message = "请等画板保存完成后再同步"
             return
         }
-        let resumeInteraction = !playingPlaylist && (isInteractionActive || isRotating || showAfterSync)
+        let resumeInteraction = !recovering && !playingPlaylist && (isInteractionActive || isRotating || showAfterSync)
         let previousPreset = activeNativePreset
         let previousSlot = activeOledSlot
         let previousPage = status.oledPage
@@ -569,6 +610,7 @@ extension StudioModel {
         uploadProgress = nil
         uploadTask = Task { [self] in
             await poll?.value
+            var needsReopen = false
             do {
                 try Task.checkCancellation()
                 try await returnLighting()
@@ -613,8 +655,18 @@ extension StudioModel {
                                 updateSyncItem(slot, .uploading(progress, etaSeconds: eta))
                             }
                         }
-                        if playingPlaylist, let plan, uploadToken == token, selected == selection {
-                            recordPlaylist(plan, slot: slot)
+                        // Keep each acknowledged side independent of the next side and of readback.
+                        // The entire transfer is successful only after the driver has committed its journal.
+                        guard uploadToken == token, selection == selected else { throw CancellationError() }
+                        await refreshMirror()
+                        guard uploadToken == token, selection == selected else { throw CancellationError() }
+                        if let plan {
+                            if playingPlaylist {
+                                recordPlaylist(plan, slot: slot)
+                            } else if recovering, let assetID = animation.receipt?.assetID {
+                                slotAssignments[slot] = assetID
+                                if oledPreviewSlot == slot { previewOledSlot(slot) }
+                            }
                         }
                         lastSynced = slot
                         updateSyncItem(slot, .succeeded)
@@ -623,6 +675,7 @@ extension StudioModel {
                         updateSyncItem(slot, .cancelled)
                         throw CancellationError()
                     } catch {
+                        needsReopen = Self.oledTransportMustReopen(after: error)
                         StudioLogger.shared.log("oled.uploadFailed", ["slot": slot, "error": String(describing: error)])
                         updateSyncItem(slot, .failed(error.localizedDescription))
                         message = "\(playbackRoleTitle(slot))同步失败 · \(error.localizedDescription)"
@@ -634,44 +687,75 @@ extension StudioModel {
                     }
                 }
                 try Task.checkCancellation()
-                if let lastSynced, selected == selection, !quitting {
+                if let lastSynced, selected == selection, !quitting, !sleeping,
+                   !recovering, interruptedSlots.isEmpty {
                     // Upload itself can start playback. Restore a known prior display when opted out.
-                    if showAfterSync {
-                        try await slots.showSlot(lastSynced)
-                        didDisplaySlot(lastSynced)
-                        if !playingPlaylist { previewOledSlot(lastSynced) }
-                    } else if let previousPreset {
-                        try await slots.showNativePreset(UInt8(previousPreset))
-                    } else if let previousSlot, previousSlot != lastSynced, !interruptedSlots.contains(previousSlot) {
-                        try await slots.showSlot(previousSlot)
-                    } else if let previousPage, previousSlot == nil {
-                        try await slots.showOledPage(previousPage)
+                    do {
+                        if showAfterSync {
+                            try await slots.showSlot(lastSynced)
+                            didDisplaySlot(lastSynced)
+                            if !playingPlaylist { previewOledSlot(lastSynced) }
+                        } else if let previousPreset {
+                            try await slots.showNativePreset(UInt8(previousPreset))
+                        } else if let previousSlot, previousSlot != lastSynced {
+                            try await slots.showSlot(previousSlot)
+                        } else if let previousPage, previousSlot == nil {
+                            try await slots.showOledPage(previousPage)
+                        }
+                    } catch is CancellationError {
+                        // Acknowledged transfers remain successful even if subsequent display is cancelled.
+                    } catch {
+                        needsReopen = Self.oledTransportMustReopen(after: error)
+                        StudioLogger.shared.log("oled.displayAfterSyncFailed", ["error": String(describing: error)])
+                        message = "画面已同步，但切换显示失败 · \(error.localizedDescription)"
                     }
                 }
             } catch is CancellationError {
                 for item in next where syncState(item.id) == .pending { updateSyncItem(item.id, .cancelled) }
                 message = "OLED 同步已取消"
             } catch {
+                needsReopen = Self.oledTransportMustReopen(after: error)
                 StudioLogger.shared.log("oled.syncFailed", ["error": String(describing: error)])
                 for item in next where syncState(item.id) == .pending {
                     updateSyncItem(item.id, .failed(error.localizedDescription))
                 }
                 showBusy(error.localizedDescription)
             }
-            guard uploadToken == token else { return }
-            await Task { await self.refreshStatus() }.value
-            guard uploadToken == token else { return }
-            if playingPlaylist, selected == selection, let item = next.first, interruptedSlots.contains(item.id) {
+            guard uploadToken == token, selected == selection else { return }
+            await refreshMirror()
+            guard uploadToken == token, selected == selection else { return }
+            if playingPlaylist, !recovering, selected == selection,
+               let item = next.first, interruptedSlots.contains(item.id) {
                 slotAssignments[item.id] = item.assetID
                 if oledPreviewSlot == item.id { oledPreviewSlot = nil }
             }
-            if selected == selection, resumeInteraction, requested.allSatisfy({ syncState($0.slot) == .succeeded }) {
-                await restoreDualSlotIfReady()
+            let finished = requested.allSatisfy { syncState($0.slot) == .succeeded }
+            // No additional HID traffic after partial transfer or in a cancelled/replaced session.
+            if !recovering, finished, !needsReopen, interruptedSlots.isEmpty,
+               !Task.isCancelled, !sleeping, !quitting {
+                await refreshStatus()
+                if resumeInteraction { await restoreDualSlotIfReady() }
             }
             guard uploadToken == token else { return }
             uploadToken = UUID()
             uploadTask = nil
-            if selected == selection, !quitting { startStatusPolling(choice: selected) }
+            if selected == selection, !quitting, !sleeping {
+                if needsReopen, !demo {
+                    // HID deliberately rejects commands on an unsynchronized endpoint. Rebind; do not replay a write.
+                    message = (message ?? "同步未完成") + "。正在重连，请在连接恢复后手动操作。"
+                    requestRescan()
+                } else {
+                    startStatusPolling(choice: selected)
+                }
+            }
+        }
+    }
+
+    private static func oledTransportMustReopen(after error: any Error) -> Bool {
+        guard let error = error as? TransportError else { return false }
+        switch error {
+        case .timeout, .disconnected, .io: return true
+        default: return false
         }
     }
 

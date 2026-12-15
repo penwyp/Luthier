@@ -28,6 +28,51 @@ extension StudioModel {
         return count
     }
 
+    var pairRotationQueue: [OledAssetPair] {
+        guard matrixSlots != nil, let key = displayPreferenceKey, let ids = oledPairQueues[key], !ids.isEmpty else { return [] }
+        return OledPairQueue.resolve(ids, in: oledAssetPairs)
+    }
+
+    @discardableResult
+    func addToPairRotationQueue(_ rowIDs: [UUID]) -> Int {
+        guard matrixSlots != nil, displayPreferenceKey != nil, !isUploading else { return 0 }
+        let current = pairRotationQueue.map(\.id)
+        let updated = OledPairQueue.validIDs(current + rowIDs, known: Set(oledAssetPairs.map(\.id)))
+        if updated != current { savePairRotationQueue(updated) }
+        return updated.count - current.count
+    }
+
+    func removeFromPairRotationQueue(_ rowIDs: [UUID]) {
+        guard !isUploading else { return }
+        let removing = Set(rowIDs)
+        let current = pairRotationQueue.map(\.id)
+        let updated = current.filter { !removing.contains($0) }
+        if updated != current { savePairRotationQueue(updated) }
+    }
+
+    func movePairRotationQueueItem(at index: Int, by offset: Int) {
+        guard !isUploading else { return }
+        var ids = pairRotationQueue.map(\.id)
+        if OledQueueOrder.move(&ids, at: index, by: offset) { savePairRotationQueue(ids) }
+    }
+
+    func movePairRotationQueue(fromOffsets indexes: IndexSet, toOffset destination: Int) {
+        guard !isUploading else { return }
+        let current = pairRotationQueue.map(\.id)
+        guard !indexes.isEmpty, let last = indexes.last, last < current.count,
+              (0...current.count).contains(destination) else { return }
+        let moved = indexes.map { current[$0] }
+        var updated = current.enumerated().compactMap { indexes.contains($0.offset) ? nil : $0.element }
+        let insertion = destination - indexes.prefix { $0 < destination }.count
+        updated.insert(contentsOf: moved, at: insertion)
+        if updated != current { savePairRotationQueue(updated) }
+    }
+
+    private func savePairRotationQueue(_ ids: [UUID]) {
+        guard matrixSlots != nil, let key = displayPreferenceKey else { return }
+        oledPairQueues[key] = ids.isEmpty ? nil : ids
+    }
+
     func suggestedMatrixPairs(in scope: Set<String>? = nil) -> [OledAssetPair] {
         guard matrixSlots != nil else { return [] }
         return OledMatrixSelection.librarySuggestions(displayAssets.map { ($0.name, $0.id) },
@@ -68,15 +113,18 @@ extension StudioModel {
         switch scope {
         case .a: return playlist(for: slots.a).assetIDs
         case .b: return playlist(for: slots.b).assetIDs
-        case .pair: return oledAssetPairs.flatMap { [$0.a, $0.b] }
+        case .pair: return pairRotationQueue.flatMap { [$0.a, $0.b] }
         }
     }
 
-    private func rotationChoices(for scope: OledMatrixScope) -> [OledRotationChoice] {
+    func rotationChoices(for scope: OledMatrixScope) -> [OledRotationChoice] {
+        if scope == .pair {
+            let rows = pairRotationQueue
+            let eligible = matrixEligibleAssets(Set(rows.flatMap { [$0.a, $0.b] }))
+            return OledRotationChoice.pairs(rows, eligible: eligible)
+        }
         let ids = rotationAssetIDs(for: scope)
-        let eligible = matrixEligibleAssets(Set(ids))
-        if scope == .pair { return OledRotationChoice.pairs(oledAssetPairs, eligible: eligible) }
-        return OledRotationChoice.clips(ids, scope: scope, eligible: eligible)
+        return OledRotationChoice.clips(ids, scope: scope, eligible: matrixEligibleAssets(Set(ids)))
     }
 
     func rotationCandidateCount(for scope: OledMatrixScope) -> Int {
@@ -105,6 +153,8 @@ extension StudioModel {
         for item in items { staged[item.slot] = item.asset.id }
         // Both local intentions can change at once. Hardware receipts remain independent.
         slotAssignments = staged
+        // Preserve any failure or recovery detail reported by this transfer, not an older action.
+        message = nil
         if !items.allSatisfy({ isOledSynced($0.slot) }) {
             syncOledSlots(items, showAfterSync: showAfterSync)
             await uploadTask?.value
@@ -114,13 +164,13 @@ extension StudioModel {
         guard !Task.isCancelled, choice == selection, key == displayPreferenceKey,
               !sleeping, !quitting else { return false }
         guard items.allSatisfy({ slotAssignments[$0.slot] == $0.asset.id && isOledSynced($0.slot) }) else {
-            message = "换片未完成 · 请检查\(scope.title)的同步结果"
+            if message == nil { message = "换片未完成 · 请检查\(scope.title)的同步结果" }
             return false
         }
         if case let .pair(row) = target {
             matrixLastRow[.pair] = row.id
-            message = "已应用「\(row.name)」"
-        } else if let item = items.first {
+            if message == nil { message = "已应用「\(row.name)」" }
+        } else if message == nil, let item = items.first {
             message = "已更新\(playbackRoleTitle(item.slot)) · \(item.asset.name)"
         }
         return true
@@ -150,7 +200,7 @@ extension StudioModel {
                     var generator = SystemRandomNumberGenerator()
                     guard let target = OledRotationChoice.choose(choices, slots: slots, current: current,
                                                                  random: random, using: &generator) else {
-                        message = scope == .pair ? "没有可用配对" : "所选队列没有可用动画"
+                        message = scope == .pair ? "两边一起的队列没有可用配对" : "所选队列没有可用动画"
                         break
                     }
                     guard await applyMatrix(target, scope: scope, showAfterSync: false) else { break }

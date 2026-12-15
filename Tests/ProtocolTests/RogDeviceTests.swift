@@ -121,6 +121,50 @@ struct RogDeviceTests {
         #expect(timings["B"]?.totalDelayMs == 1000)
     }
 
+    @Test func disconnectedUploadPersistsOnlyItsOwnInterruptionAndAllowsBlackResetOnNewSession() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = StateStore(directory: directory)
+        let (device, probe, _) = try await connect(store: store)
+        let spec = try #require(device.template.oled)
+        let black = OledFrame(rgba: (0..<(spec.width * spec.height * 4)).map { $0 % 4 == 3 ? 255 : 0 })
+        let a = OledUploadReceipt(assetID: "known-A", contentRevision: 1, recipeRevision: 1)
+        let b = OledUploadReceipt(assetID: "known-B", contentRevision: 2, recipeRevision: 1)
+        let interrupted = OledUploadReceipt(assetID: "attempt-B", contentRevision: 3, recipeRevision: 1)
+        try await device.upload(.init(frames: [black], receipt: a), to: "A")
+        try await device.upload(.init(frames: [black], receipt: b), to: "B")
+        let acknowledged = try await store.load(serial: "TEST-1")
+
+        probe.withLock { $0.failTransferOpcode = 0x6b }
+        await #expect(throws: TransportError.io(-73)) {
+            try await device.upload(.init(frames: [black], receipt: interrupted), to: "B")
+        }
+        await #expect(throws: TransportError.disconnected) { _ = try await device.readBasicStatus() }
+        let reopenedStore = StateStore(directory: directory)
+        let (reconnected, newProbe, _) = try await connect(store: reopenedStore)
+        let journal = try await reopenedStore.load(serial: "TEST-1")
+        #expect(journal.interruptedOledSlots == ["B"])
+        #expect(journal.interruptedOledReceipts == ["B": interrupted])
+        #expect(journal.oledReceipts == ["A": a])
+        #expect(journal.oledSlotTimings["A"] == acknowledged.oledSlotTimings["A"])
+        #expect(newProbe.withLock { $0.completedSlots.isEmpty && $0.flashWrites == 0 })
+        await #expect(throws: DeviceError.self) { try await reconnected.showSlot("B") }
+        await #expect(throws: DeviceError.self) { try await reconnected.commitToFlash() }
+
+        try await reconnected.upload(.init(frames: [black]), to: "B")
+        let reset = try await reopenedStore.load(serial: "TEST-1")
+        #expect(reset.interruptedOledSlots?.isEmpty == true && reset.interruptedOledReceipts.isEmpty)
+        #expect(reset.oledReceipts == ["A": a] && reset.oledFrameCounts["B"] == 1)
+        #expect(newProbe.withLock { $0.completedSlots } == [0x6b])
+
+        let replacement = OledUploadReceipt(assetID: "another-group-B", contentRevision: 4, recipeRevision: 1)
+        try await reconnected.upload(.init(frames: [black], receipt: replacement), to: "B")
+        let completed = try await reopenedStore.load(serial: "TEST-1")
+        #expect(completed.oledReceipts == ["A": a, "B": replacement])
+        #expect(completed.oledSlotTimings["A"] == acknowledged.oledSlotTimings["A"])
+        #expect(newProbe.withLock { $0.completedSlots == [0x6b, 0x6b] && $0.flashWrites == 0 })
+    }
+
     @Test(.timeLimit(.minutes(1))) func physicalProfileEventRoutesWritesAndFlashToThatProfile() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -210,7 +254,10 @@ struct RogDeviceTests {
         let probe = OSAllocatedUnfairLock(initialState: fixture)
         let transport = SimTransport(endpoints: match.endpoints, policy: RogFramePolicy.make(template: template),
                                      classifier: RogResponseClassifier()) { _, frame in
-            probe.withLock { $0.reply(to: frame) }
+            if probe.withLock({ $0.failTransferOpcode == frame[0] && frame[1] == 2 }) {
+                throw TransportError.io(-73)
+            }
+            return probe.withLock { $0.reply(to: frame) }
         }
         let device = try await RogDevice.connect(template: template, rule: match, transport: transport, store: store)
         return (device, probe, transport)
@@ -229,6 +276,7 @@ struct RogDeviceTests {
         var profileCommand: [UInt8] = []
         var flashWrites = 0
         var transferStart: [UInt8] = []
+        var failTransferOpcode: UInt8?
         var packetIndices: [Int] = []
         var completedSlots: [UInt8] = []
         var askedRetry = false

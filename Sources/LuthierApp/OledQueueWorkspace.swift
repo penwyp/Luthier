@@ -115,6 +115,8 @@ struct OledTimedReplacement: View {
             OledToolSegments(options: OledMatrixScope.allCases, selection: $scope) { $0.title }
                 .accessibilityLabel("换哪些画面")
                 .disabled(locked)
+            OledRotationRoster(studio: studio, scope: scope, locked: locked || studio.isUploading)
+            Divider()
             HStack(spacing: 6) {
                 OledToolSegments(options: [false, true], selection: $random) { $0 ? "随机" : "顺序" }
                     .frame(width: 107)
@@ -147,7 +149,7 @@ struct OledTimedReplacement: View {
                     .font(.caption).foregroundStyle(theme.muted)
                 }
             } else {
-                Text(scope == .pair ? "\(count) 个可用配对 · 两边取同一组" : "\(count) 段可用动画 · 另一边不变")
+                Text(random ? "从名单随机取；有其他候选时不连着重复。" : "按名单顺序换片。开启定时会先换一次。")
                     .font(.caption).foregroundStyle(theme.muted)
             }
             HStack(spacing: 6) {

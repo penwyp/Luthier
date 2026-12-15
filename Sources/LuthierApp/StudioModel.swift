@@ -247,7 +247,17 @@ final class StudioModel {
             if let data = try? JSONEncoder().encode(oledAssetPairs) {
                 defaults.set(data, forKey: "luthier.oledAssetMatrix")
             }
+            let known = Set(oledAssetPairs.map(\.id))
+            let pruned: [String: [UUID]] = oledPairQueues.compactMapValues { ids in
+                let valid = OledPairQueue.validIDs(ids, known: known)
+                return valid.isEmpty ? nil : valid
+            }
+            if pruned != oledPairQueues { oledPairQueues = pruned }
         }
+    }
+    /// Intentionally separate from definitions: pre-existing pairs do not opt in to rotation.
+    var oledPairQueues: [String: [UUID]] {
+        didSet { defaults.set(try? JSONEncoder().encode(oledPairQueues), forKey: "luthier.oledPairQueues") }
     }
     var matrixLastRow: [OledMatrixScope: UUID] = [:]
     var matrixRotationSettings: OledMatrixRotationSettings?
@@ -357,6 +367,9 @@ final class StudioModel {
         oledAssetPairs = defaults.data(forKey: "luthier.oledAssetMatrix").flatMap {
             try? JSONDecoder().decode([OledAssetPair].self, from: $0)
         } ?? []
+        oledPairQueues = defaults.data(forKey: "luthier.oledPairQueues").flatMap {
+            try? JSONDecoder().decode([String: [UUID]].self, from: $0)
+        } ?? [:]
         oledPlaylists = defaults.data(forKey: "luthier.oledPlaylists").flatMap {
             try? JSONDecoder().decode([String: OledPlaylist].self, from: $0)
         } ?? [:]

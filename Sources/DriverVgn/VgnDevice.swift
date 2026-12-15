@@ -246,11 +246,15 @@ public actor VgnDevice: KeyboardDevice, BatteryReporting, DeviceSettings, Onboar
             let bytes = try VgnDotMatrixEncoder.encode(animation, spec: spec)
             try await device.updateMirror {
                 $0.interruptedOledSlots = ($0.interruptedOledSlots ?? []).union([slot])
+                if let receipt = animation.receipt { $0.interruptedOledReceipts[slot] = receipt }
                 $0.oledReceipts.removeValue(forKey: slot)
+                $0.oledFrameCounts[slot] = nil
+                $0.oledSlotTimings[slot] = nil
             }
             try await device.exchange(.upload, bytes: [index] + bytes, progress: onProgress)
             try await device.updateMirror {
                 $0.interruptedOledSlots?.remove(slot)
+                $0.interruptedOledReceipts[slot] = nil
                 $0.oledReceipts[slot] = animation.receipt
                 $0.oledFrameCounts[slot] = animation.frames.count
                 $0.dirtyRAM = true

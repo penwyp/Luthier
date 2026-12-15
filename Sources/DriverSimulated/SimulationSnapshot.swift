@@ -34,6 +34,7 @@ public struct SimulationSnapshot: Sendable, Equatable {
     public var settings: [String: UInt8] = [:]
     public var dynamicSettings: [String: SettingValue] = [:]
     public var interruptedOledSlots: Set<String> = []
+    public var interruptedOledReceipts: [String: OledUploadReceipt] = [:]
 
     init(status: DeviceStatus, knobs: [KnobDescriptor], settings: [DeviceSettingDescriptor]) {
         self.status = status
