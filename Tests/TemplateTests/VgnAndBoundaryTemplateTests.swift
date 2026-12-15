@@ -87,7 +87,8 @@ struct VgnAndBoundaryTemplateTests {
             if rule.link == .receiver { #expect(rule.resolvedReceiverTopology == .dedicatedSingleDevice) }
         }
         let rates = try #require(board.capabilities.pollingRates)
-        let expected = [125, 250, 500, 1_000] + (version == "1k" ? [] : [2_000, 4_000, 8_000])
+        var expected: [Int] = [125, 250, 500, 1_000]
+        if version != "1k" { expected += [2_000, 4_000, 8_000] }
         #expect(rates.map(\.hz) == expected)
         #expect(rates.allSatisfy { $0.supports(.wired) && $0.supports(.receiver) })
         let settings = try #require(board.dynamicSettings)
