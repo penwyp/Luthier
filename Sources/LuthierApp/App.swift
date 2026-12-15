@@ -243,7 +243,7 @@ private struct StudioWindow: View {
         .onChange(of: studio.template?.id) { showingOledAssets = false }
     }
 
-    var body: some View {
+    private var observedWorkspace: some View {
         workspace
         .background { studio.theme.background.ignoresSafeArea() }
         .background { WindowVisibilityObserver(studio: studio, lifecycle: lifecycle) }
@@ -278,6 +278,10 @@ private struct StudioWindow: View {
                 return KeyEventPolicy.shouldSwallowForLivePreview(event, studio: studio)
             }
         }
+    }
+
+    private var workspaceWithDialogs: some View {
+        observedWorkspace
         .environment(\.studioTheme, studio.theme)
         .preferredColorScheme(studio.theme.scheme)
         .tint(studio.theme.accent)
@@ -294,6 +298,10 @@ private struct StudioWindow: View {
         }
         .modifier(ProfileSwitchDialog(studio: studio))
         .modifier(OledMediaImportSheets(studio: studio))
+    }
+
+    var body: some View {
+        workspaceWithDialogs
         .onChange(of: studio.localFileAction) {
             guard let action = studio.localFileAction else { return }
             studio.localFileAction = nil

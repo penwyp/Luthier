@@ -290,8 +290,8 @@ private struct ColorPickerPopover: View {
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
                     var color = hsb
-                    color.saturation = min(1, max(0, drag.location.x / size.width))
-                    color.brightness = min(1, max(0, 1 - drag.location.y / size.height))
+                    color.saturation = min(1.0, max(0.0, Double(drag.location.x / size.width)))
+                    color.brightness = min(1.0, max(0.0, 1.0 - Double(drag.location.y / size.height)))
                     select(color)
                 })
         }

@@ -25,8 +25,8 @@ struct KeyboardProjection {
         let rect = rect(key.rect)
         let degrees = (key.rotation ?? 0).truncatingRemainder(dividingBy: 360)
         guard degrees != 0 else { return KeyPlacement(key: key, rect: rect, transform: .identity) }
-        let x = key.rx.map { origin.x + $0 * unit } ?? rect.midX
-        let y = key.ry.map { origin.y + $0 * unit } ?? rect.midY
+        let x: CGFloat = key.rx.map { origin.x + CGFloat($0) * unit } ?? rect.midX
+        let y: CGFloat = key.ry.map { origin.y + CGFloat($0) * unit } ?? rect.midY
         let rotation = CGAffineTransform(translationX: x, y: y)
             .rotated(by: degrees * .pi / 180)
             .translatedBy(x: -x, y: -y)
