@@ -223,9 +223,9 @@ private struct StudioWindow: View {
         return studio.template?.oled
     }
 
-    var body: some View {
+    private var workspace: some View {
         let matrixSpec = oledMatrixSpec
-        ZStack {
+        return ZStack {
             studioContent
                 .opacity(matrixSpec == nil ? 1 : 0)
                 .allowsHitTesting(matrixSpec == nil)
@@ -238,6 +238,10 @@ private struct StudioWindow: View {
         }
         .onChange(of: studio.selection) { showingOledMatrix = false }
         .onChange(of: studio.template?.id) { showingOledMatrix = false }
+    }
+
+    var body: some View {
+        workspace
         .background { studio.theme.background.ignoresSafeArea() }
         .background { WindowVisibilityObserver(studio: studio, lifecycle: lifecycle) }
         .onAppear {
