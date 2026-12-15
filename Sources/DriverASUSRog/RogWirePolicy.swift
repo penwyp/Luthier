@@ -3,7 +3,7 @@ import KeyboardKit
 enum RogWirePolicy {
     static let driverID = "asus.rog.v1"
 
-    static let blocked: [(prefix: [UInt8], reason: String)] = [
+    private static let fixedBlocked: [(prefix: [UInt8], reason: String)] = [
         ([0xb0], "device reset"), ([0xa2], "receiver pairing"),
         ([0x50, 0x40], "profile reset"), ([0x50, 0x60], "keymap reset"), ([0x50, 0x61], "lighting reset"),
         ([0x80], "calibration"), ([0x51, 0x52], "software mode"), ([0x51, 0x42], "demo mode"),
@@ -16,8 +16,14 @@ enum RogWirePolicy {
         ([0x6c], "unverified OLED command"),
         ([0xc0, 0x82], "input-only lighting acknowledgement"), ([0xc0, 0x83], "lighting engine"),
         ([0xc1], "lighting engine"), ([0xe0], "lighting engine"), ([0x52], "unverified write"),
-    ] + ([0x21, 0x22, 0x23, 0x24, 0x2d, 0x4f, 0x50, 0x51, 0x54, 0x55, 0x57,
-          0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x61] as [UInt8]).map { ([0x51, $0], "magnetic switch configuration") }
+    ]
+
+    private static let blockedSwitchCommands: [UInt8] = [
+        0x21, 0x22, 0x23, 0x24, 0x2d, 0x4f, 0x50, 0x51, 0x54, 0x55, 0x57,
+        0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x61
+    ]
+    static let blocked: [(prefix: [UInt8], reason: String)] =
+        fixedBlocked + blockedSwitchCommands.map { (prefix: [0x51, $0], reason: "magnetic switch configuration") }
 
     static func make(template: KeyboardTemplate) -> FramePolicy {
         let leds = Set(template.layout.keys.flatMap(\.resolvedLedIds))
