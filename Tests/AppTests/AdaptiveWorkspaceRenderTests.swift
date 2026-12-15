@@ -10,6 +10,87 @@ import Testing
 @MainActor
 struct AdaptiveWorkspaceRenderTests {
     @Test(.serialized, arguments: AppTheme.allCases)
+    func nativeOLEDEvidencePilot(theme: AppTheme) async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "NativeOLEDEvidence.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let template = try #require(TemplateRegistry(overrideDirectory: root).load().templates.first {
+            $0.id == "asus.rog.azoth-extreme-se.ansi"
+        })
+        let spec = try #require(template.oled)
+        let device = try SimulatedDevice(template: template, uploadStepDelay: .zero)
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults,
+                                 library: .init(directory: root))
+        studio.demo = true
+        studio.theme = theme
+        let choice = StudioModel.DeviceChoice(id: UUID(), device: device)
+        studio.choices = [choice]
+        studio.selection = choice.id
+        studio.assets = OledAssetRepository.builtIns
+        defer {
+            studio.stopMatrixRotation()
+            studio.statusTask?.cancel()
+        }
+        let roles = try #require(studio.matrixSlots)
+        let first = try #require(studio.displayAssets.first)
+        let second = try #require(studio.displayAssets.dropFirst().first)
+        let third = try #require(studio.displayAssets.dropFirst(2).first)
+        let lunar = OledAssetPair(name: "月光", a: first.id, b: second.id)
+        let rain = OledAssetPair(name: "雨声", a: second.id, b: third.id)
+        let unused = OledAssetPair(name: "未加入 · 晨光", a: third.id, b: first.id)
+        studio.oledAssetPairs = [lunar, rain, unused]
+
+        // Native renders of the actual view with isolated fixture state; not input automation.
+        try await check(OledTimedReplacement(studio: studio), theme, "pilot-01-empty-roster", 309, 280)
+        studio.addToPairRotationQueue([lunar.id])
+        try await check(OledTimedReplacement(studio: studio), theme, "pilot-02-one-candidate", 309, 320)
+        let before = await device.snapshot()
+        studio.runVisibleMatrixRotationPlan(timed: true)
+        #expect(studio.matrixRotationTask == nil && !studio.matrixRotating)
+
+        studio.matrixRotationDraft = .init(scope: .a, random: true, minutes: 15)
+        studio.addToPairRotationQueue([rain.id])
+        studio.matrixRotationDraft = .init(scope: .pair, random: false, minutes: 15)
+        try await check(OledRotationRosterSheet(studio: studio), theme, "pilot-03-roster-editor", 450, 380)
+
+        studio.runVisibleMatrixRotationPlan(timed: true)
+        let deadline = ContinuousClock.now + .seconds(8)
+        while studio.matrixRotating && studio.nextMatrixRotationDate == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(studio.visibleMatrixRotationPlan == .init(scope: .pair, random: false, minutes: 15))
+        #expect(studio.nextMatrixRotationDate != nil)
+        let after = await device.snapshot()
+        #expect(after.oledSlots[roles.a]?.receipt == first.receipt)
+        #expect(after.oledSlots[roles.b]?.receipt == second.receipt)
+        #expect(before.flashSaves == after.flashSaves)
+        try await check(OledTimedReplacement(studio: studio), theme, "pilot-04-running-inspector", 309, 320)
+        try await check(OledRotationRosterSheet(studio: studio), theme, "pilot-05-running-sheet", 450, 350)
+        try await check(LightingWorkspace(studio: studio, initialPage: .oled,
+                                          onOpenOledAssets: studio.requestOledAssetManager),
+                        theme, "pilot-06-running-window", 1110, 660)
+
+        studio.stopMatrixRotation()
+        // Fixture explicitly reproduces the acknowledged A / interrupted B split for visual review.
+        studio.mirror?.interruptedOledSlots = [roles.b]
+        studio.mirror?.interruptedOledReceipts[roles.b] = third.receipt
+        studio.currentOledSyncSlotIDs = [roles.a, roles.b]
+        studio.syncJob = .init(items: [
+            .init(slotID: roles.a, assetID: first.id, assetName: first.name, state: .succeeded),
+            .init(slotID: roles.b, assetID: third.id, assetName: third.name, state: .cancelled),
+        ])
+        try await check(OledAssetWorkspace(studio: studio, spec: spec, close: {}),
+                        theme, "pilot-07-interrupted-manager", 1110, 660)
+        try await check(OledSyncFooter(studio: studio), theme, "pilot-08-interrupted-footer", 344, 225)
+        #expect(await device.snapshot().flashSaves == before.flashSaves)
+    }
+
+    @Test(.serialized, arguments: AppTheme.allCases)
     func quickSwitcher(theme: AppTheme) async throws {
         _ = NSApplication.shared
         let unused = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

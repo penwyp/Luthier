@@ -1,0 +1,43 @@
+name: Luthier native OLED evidence pilot
+
+on:
+  push:
+    branches:
+      - 'dot/luthier-native-evidence-20261215'
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Render real AppKit OLED views
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Render synthetic fixtures with the native Swift app tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LUTHIER_PREVIEW_DIR="$RUNNER_TEMP/luthier-evidence/png"
+          mkdir -p "$LUTHIER_PREVIEW_DIR"
+          {
+            printf 'Commit: %s\n' "$GITHUB_SHA"
+            sw_vers
+            xcodebuild -version
+            swift --version
+          } | tee "$RUNNER_TEMP/luthier-evidence/toolchain.txt"
+          make test FILTER='nativeOLEDEvidencePilot|oledMatrixFitsMainWindowWithoutWriting|screenPlayback' 2>&1 | tee "$RUNNER_TEMP/luthier-evidence/test.log"
+          count=$(find "$LUTHIER_PREVIEW_DIR" -name '*pilot-*png' | wc -l | tr -d ' ')
+          printf 'Pilot PNG count: %s\n' "$count"
+          test "$count" -ge 8
+      - name: Return native PNGs and test logs, including failures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: luthier-native-ux-evidence
+          path: ${{ runner.temp }}/luthier-evidence
+          retention-days: 5
+          if-no-files-found: error
