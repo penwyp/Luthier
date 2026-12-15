@@ -322,7 +322,7 @@ struct KeymapWorkspace: View {
     private func generalSettings(_ layout: KeyboardLayout) -> some View {
         InspectorSection("整体设置", icon: "slider.horizontal.3") {
             setting("顶排用作 Mac 媒体键", "F1–F12 直接调亮度与音量，按住 Fn 恢复标准 F 键",
-                    Binding(get: { studio.remapConfig.macFunctionRowEnabled }, set: studio.setFunctionRow))
+                    Binding(get: { studio.remapConfig.macFunctionRowEnabled }, set: { studio.setFunctionRow($0) }))
             if studio.hidutilTarget != nil,
                let win = layout.keys.first(where: { $0.id == "MetaLeft" })?.hidUsage, win == 227,
                let alt = layout.keys.first(where: { $0.id == "AltLeft" })?.hidUsage, alt == 226 {
@@ -342,7 +342,7 @@ struct KeymapWorkspace: View {
             }
             Divider()
             setting("启用本机增强 (Luthier)", "支持启动 App、媒体键、组合键与指定 App 规则（作用于当前 Mac 的所有键盘）",
-                    Binding(get: { studio.remapConfig.l2Enabled }, set: studio.setL2Enabled))
+                    Binding(get: { studio.remapConfig.l2Enabled }, set: { studio.setL2Enabled($0) }))
         }
     }
 
@@ -1312,7 +1312,7 @@ struct KeymapWorkspace: View {
         } accessory: {
             if studio.knobs.count > 1 {
                 ThemedSelectMenu("选择旋钮", options: studio.knobs.map(\.id),
-                                 selection: Binding(get: { knob.id }, set: selectKnob), compact: true) { id in
+                                 selection: Binding(get: { knob.id }, set: { selectKnob($0) }), compact: true) { id in
                     studio.knobs.first { $0.id == id }.map(knobTitle) ?? id
                 }
             }
@@ -1489,7 +1489,7 @@ private struct AdvancedBindingEditor: View {
     @ViewBuilder private var macroFields: some View {
         FormRow("选择宏") {
             let ids = studio.boardMacros.map { Optional($0.id) } + [nil]
-            ThemedSelectMenu("选择宏", options: ids, selection: Binding(get: { savedMacro?.id }, set: selectMacro)) { id in
+            ThemedSelectMenu("选择宏", options: ids, selection: Binding(get: { savedMacro?.id }, set: { selectMacro($0) })) { id in
                 studio.boardMacros.first { $0.id == id }?.name ?? "新建宏"
             }
         }
