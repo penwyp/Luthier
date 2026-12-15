@@ -219,7 +219,25 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
         try require(template.capabilities.onboardEffects, "onboard effects")
         let frames = try RogFrame.lighting(effect)
         try await mutate("onboardEffects", profileChange: { $0.lighting = effect }) { device in
-            for frame in frames { try await device.ack(frame) }
+            let started = ContinuousClock.now
+            var fields = device.lightingContext
+            fields["effect"] = String(describing: effect.kind)
+            fields["brightness"] = String(effect.brightness)
+            fields["frames"] = String(frames.count)
+            for (index, frame) in frames.enumerated() {
+                do {
+                    try await device.ack(frame)
+                } catch {
+                    fields["failedFrame"] = String(index + 1)
+                    fields["command"] = frame.map { String(format: "%02X", $0) }.joined(separator: " ")
+                    fields["elapsed"] = String(describing: started.duration(to: .now))
+                    fields["error"] = String(describing: error)
+                    StudioLogger.shared.log("lighting.effectFailed", fields)
+                    throw error
+                }
+            }
+            fields["elapsed"] = String(describing: started.duration(to: .now))
+            StudioLogger.shared.log("lighting.effectAcknowledged", fields)
         }
     }
 
@@ -275,6 +293,24 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
         }
     }
 
+    private var lightingContext: [String: String] {
+        ["link": identity.link.rawValue, "firmware": firmware,
+         "profile": activeProfile.map { String($0) } ?? "unknown"]
+    }
+
+    private func setDirectMode(_ enabled: Bool) async throws {
+        var fields = lightingContext
+        fields["enabled"] = String(enabled)
+        do {
+            try await ack(RogFrame.softwareDirect(enabled))
+            StudioLogger.shared.log("lighting.directAcknowledged", fields)
+        } catch {
+            fields["error"] = String(describing: error)
+            StudioLogger.shared.log("lighting.directFailed", fields)
+            throw error
+        }
+    }
+
     private func acquireLease() async throws -> DirectLightingLease {
         guard activeLease == nil else { throw DeviceError.busy }
         guard let claim = try await store.claimDirectLease(serial: serial()) else { throw DeviceError.busy }
@@ -282,7 +318,7 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
         if claim.recovering { try await restoreOnboardLighting() }
 
         do {
-            try await ack(RogFrame.softwareDirect(true))
+            try await setDirectMode(true)
         } catch {
             // A lost ACK can mean the firmware entered direct mode. Leave the recovery marker until confirmed.
             let recovered = await Task { () -> Bool in
@@ -333,7 +369,7 @@ public actor RogDevice: KeyboardDevice, BatteryReporting, OnboardEffects, PerKey
     }
 
     private func restoreOnboardLighting() async throws {
-        try await ack(RogFrame.softwareDirect(false))
+        try await setDirectMode(false)
         let deadline = ContinuousClock.now + .seconds(5)
         repeat {
             let value = try await RogReply.byte(read(.softwareDirect), for: .softwareDirect)

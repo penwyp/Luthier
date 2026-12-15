@@ -245,7 +245,7 @@ actor ReportSession {
         if let pending, pending.role == report.role, report.receivedAt >= pending.startedAt {
             switch classifier.classify(payload: report.payload, expectedPrefix: pending.prefix) {
             case .nak:
-                complete(pending, result: .failure(TransportError.nak))
+                complete(pending, result: .failure(TransportError.nak), rejection: report.payload)
                 return
             case .matched:
                 complete(pending, result: .success(report.payload))
@@ -286,9 +286,25 @@ actor ReportSession {
         complete(pending, result: .failure(error))
     }
 
-    private func complete(_ pending: Pending, result: Result<[UInt8], Error>) {
+    private func complete(_ pending: Pending, result: Result<[UInt8], Error>, rejection: [UInt8]? = nil) {
         self.pending = nil
         pending.timer.cancel()
+        if case let .failure(error) = result, !(error is CancellationError) {
+            // Only protocol headers belong in diagnostics, never arbitrary HID reports.
+            func header(_ bytes: [UInt8]) -> String {
+                bytes.prefix(4).map { String(format: "%02X", $0) }.joined(separator: " ")
+            }
+            var fields = [
+                "role": pending.role.rawValue, "expectedPrefix": header(pending.prefix),
+                "elapsed": String(describing: pending.startedAt.duration(to: .now)),
+                "error": String(describing: error)
+            ]
+            if let rejection {
+                fields["replyPrefix"] = header(rejection)
+                fields["replyBytes"] = String(rejection.count)
+            }
+            StudioLogger.shared.log("hid.requestFailed", fields)
+        }
         pending.continuation.resume(with: result)
     }
 
