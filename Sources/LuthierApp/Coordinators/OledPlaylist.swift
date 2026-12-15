@@ -78,6 +78,10 @@ extension StudioModel {
         guard let key = displayPreferenceKey, template?.oled?.slots.contains(where: { $0.id == list.slot }) == true else {
             return
         }
+        if playlistLockedForRotation(list.slot), list != storedPlaylist(for: list.slot) {
+            message = "这条队列正在轮换。停止定时后再修改。"
+            return
+        }
         let selected = selectedPlaylistSlot
         var queues = oledPlaylists
         if list.slot == selected {

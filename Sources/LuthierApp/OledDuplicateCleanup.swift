@@ -10,6 +10,12 @@ extension StudioModel {
 
     func cleanDuplicates(_ pairs: [OledDuplicate]) async {
         guard canCleanDuplicates else { message = "请等素材保存、导入和同步完成后重试"; return }
+        let targetIDs = Set(pairs.map { $0.copy.id })
+        if let plan = matrixRotationSettings,
+           !targetIDs.isDisjoint(with: rotationAssetIDs(for: plan.scope)) {
+            message = "所选素材正在轮换。停止定时后再清理。"
+            return
+        }
         var replacements = [String: String]()
         let current = Dictionary(uniqueKeysWithValues: assets.map { ($0.id, $0) })
         for pair in pairs {
@@ -21,6 +27,11 @@ extension StudioModel {
             } catch { continue }
         }
         if !replacements.isEmpty {
+            // A timer may have started while the disk operation was suspended.
+            if let plan = matrixRotationSettings,
+               !Set(replacements.keys).isDisjoint(with: rotationAssetIDs(for: plan.scope)) {
+                stopMatrixRotation()
+            }
             // Keep every playlist occurrence, including deliberate repeats. Hardware receipts
             // still describe the IDs last uploaded and must not be rewritten here.
             oledAssetPairs = oledAssetPairs.map { $0.remapping(replacements) }

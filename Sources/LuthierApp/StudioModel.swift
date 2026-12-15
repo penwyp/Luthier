@@ -247,6 +247,14 @@ final class StudioModel {
             if let data = try? JSONEncoder().encode(oledAssetPairs) {
                 defaults.set(data, forKey: "luthier.oledAssetMatrix")
             }
+            if pairRotationLocked, let key = displayPreferenceKey {
+                let ids = oledPairQueues[key] ?? []
+                let previous = OledPairQueue.resolve(ids, in: oldValue)
+                if previous != OledPairQueue.resolve(ids, in: oledAssetPairs) {
+                    stopMatrixRotation()
+                    message = "轮换名单中的配对已变更，定时已停止。"
+                }
+            }
             let known = Set(oledAssetPairs.map(\.id))
             let pruned: [String: [UUID]] = oledPairQueues.compactMapValues { ids in
                 let valid = OledPairQueue.validIDs(ids, known: known)
@@ -258,6 +266,9 @@ final class StudioModel {
     /// Intentionally separate from definitions: pre-existing pairs do not opt in to rotation.
     var oledPairQueues: [String: [UUID]] {
         didSet { defaults.set(try? JSONEncoder().encode(oledPairQueues), forKey: "luthier.oledPairQueues") }
+    }
+    var matrixRotationDrafts: [String: OledMatrixRotationSettings] {
+        didSet { defaults.set(try? JSONEncoder().encode(matrixRotationDrafts), forKey: "luthier.oledRotationDrafts") }
     }
     var matrixLastRow: [OledMatrixScope: UUID] = [:]
     var matrixRotationSettings: OledMatrixRotationSettings?
@@ -369,6 +380,9 @@ final class StudioModel {
         } ?? []
         oledPairQueues = defaults.data(forKey: "luthier.oledPairQueues").flatMap {
             try? JSONDecoder().decode([String: [UUID]].self, from: $0)
+        } ?? [:]
+        matrixRotationDrafts = defaults.data(forKey: "luthier.oledRotationDrafts").flatMap {
+            try? JSONDecoder().decode([String: OledMatrixRotationSettings].self, from: $0)
         } ?? [:]
         oledPlaylists = defaults.data(forKey: "luthier.oledPlaylists").flatMap {
             try? JSONDecoder().decode([String: OledPlaylist].self, from: $0)

@@ -7,6 +7,20 @@ import Testing
 
 @MainActor
 struct OledAssetMatrixTests {
+    @Test func visibleRotationPlanUsesRunningSnapshotAndExplainsBlockedStart() throws {
+        let draft = OledMatrixRotationSettings(scope: .a, random: true, minutes: 15)
+        let active = OledMatrixRotationSettings(scope: .pair, random: false, minutes: 10)
+        #expect(OledMatrixRotationSettings.visible(draft: draft, running: nil) == draft)
+        #expect(OledMatrixRotationSettings.visible(draft: draft, running: active) == active)
+        let saved = try JSONEncoder().encode(["demo": draft])
+        let decoded = try JSONDecoder().decode([String: OledMatrixRotationSettings].self, from: saved)
+        #expect(decoded["demo"] == draft)
+        #expect(OledMatrixRotationSettings.timerBlocker(candidateCount: 0, canWrite: true) != nil)
+        #expect(OledMatrixRotationSettings.timerBlocker(candidateCount: 1, canWrite: true)?.contains("再加一项") == true)
+        #expect(OledMatrixRotationSettings.timerBlocker(candidateCount: 2, canWrite: false) != nil)
+        #expect(OledMatrixRotationSettings.timerBlocker(candidateCount: 2, canWrite: true) == nil)
+    }
+
     @Test func pairsOnlyUniqueSidesInEachFolder() {
         let rows = OledMatrixSelection.suggestions([
             ("02-A", "a", "/one"), ("02-b", "b", "/one"),

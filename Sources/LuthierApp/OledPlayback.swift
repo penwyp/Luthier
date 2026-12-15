@@ -132,10 +132,12 @@ struct OledPlaylistSheet: View {
 
     var body: some View {
         let plan = studio.playbackPlan(for: spec)
+        let locked = studio.playlistLockedForRotation(studio.selectedPlaylistSlot)
         VStack(spacing: 14) {
             HStack {
                 StudioSectionTitle(title: "播放列表", icon: "list.bullet")
-                Text("队列编辑和预览不写入键盘").font(.callout).foregroundStyle(theme.muted)
+                Text(locked ? "这条队列正在轮换，停止定时后可修改。" : "队列编辑和预览不写入键盘")
+                    .font(.callout).foregroundStyle(theme.muted)
                 Spacer()
                 Button("完成") { dismiss() }.oledToolButton().keyboardShortcut(.cancelAction)
             }
@@ -151,7 +153,7 @@ struct OledPlaylistSheet: View {
                                         clip(asset, frames: asset.timeline(for: spec).count)
                                         Label("加入", systemImage: "plus").foregroundStyle(theme.accentText)
                                     }.contentShape(Rectangle())
-                                }.buttonStyle(.plain)
+                                }.buttonStyle(.plain).disabled(locked)
                             }
                         }
                     }
@@ -166,12 +168,12 @@ struct OledPlaylistSheet: View {
                         ScrollView {
                             LazyVStack(spacing: 5) {
                                 ForEach(plan.assets.indices, id: \.self) { index in
-                                    row(plan, at: index)
+                                    row(plan, at: index, locked: locked)
                                 }
                             }
                         }
                         theme.line.frame(height: 1)
-                        PlaybackControls(studio: studio, plan: plan) { dismiss() }
+                        PlaybackControls(studio: studio, plan: plan) { dismiss() }.disabled(locked)
                     }
                 }
                 .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -218,7 +220,7 @@ struct OledPlaylistSheet: View {
         }
     }
 
-    private func row(_ plan: OledPlaybackPlan, at index: Int) -> some View {
+    private func row(_ plan: OledPlaybackPlan, at index: Int, locked: Bool) -> some View {
         HStack(spacing: 8) {
             Button { current = index } label: {
                 HStack {
@@ -227,11 +229,11 @@ struct OledPlaylistSheet: View {
                 }.contentShape(Rectangle())
             }
             Button { studio.oledPlaylist.assetIDs.swapAt(index, index - 1) } label: { Image(systemName: "chevron.up") }
-                .disabled(index == 0).help("上移").accessibilityLabel("上移")
+                .disabled(locked || index == 0).help("上移").accessibilityLabel("上移")
             Button { studio.oledPlaylist.assetIDs.swapAt(index, index + 1) } label: { Image(systemName: "chevron.down") }
-                .disabled(index + 1 == plan.assets.count).help("下移").accessibilityLabel("下移")
+                .disabled(locked || index + 1 == plan.assets.count).help("下移").accessibilityLabel("下移")
             Button { studio.oledPlaylist.assetIDs.remove(at: index) } label: { Image(systemName: "xmark.circle") }
-                .help("移除").accessibilityLabel("移除")
+                .disabled(locked).help("移除").accessibilityLabel("移除")
         }
         .buttonStyle(.plain).padding(8).inspectorCard(theme, selected: current == index)
     }

@@ -108,6 +108,11 @@ struct OledAssetWorkspace: View {
                presenting: pendingRemoval) { snapshot in
             Button("拆散配对", role: .destructive) {
                 let ids = Set(snapshot)
+                guard !ids.contains(where: studio.pairDefinitionLocked), !studio.isUploading else {
+                    studio.message = "所选有配对正在轮换或同步，请先停止。"
+                    pendingRemoval = []
+                    return
+                }
                 studio.oledAssetPairs.removeAll { ids.contains($0.id) }
                 selection.retain(Set(studio.oledAssetPairs.map(\.id)))
                 pendingRemoval = []
@@ -193,7 +198,7 @@ struct OledAssetWorkspace: View {
             Label(studio.connectionTitle, systemImage: "keyboard")
                 .font(.caption).foregroundStyle(theme.muted).lineLimit(1)
             if studio.matrixSlots != nil {
-                Button("轮换名单 · \(studio.pairRotationQueue.count)", systemImage: "list.number") {
+                Button("定时换片", systemImage: "list.number") {
                     showingRotationRoster = true
                 }
                 .oledToolButton().disabled(draft != nil)
@@ -299,9 +304,9 @@ struct OledAssetWorkspace: View {
                     .oledToolButton().disabled(selected.contains { assets[$0.a] == nil || assets[$0.b] == nil })
                 Button("加入轮换名单", systemImage: "list.badge.plus") {
                     studio.addToPairRotationQueue(selected.map(\.id))
-                }.oledToolButton().disabled(studio.matrixRotating || studio.isUploading)
+                }.oledToolButton().disabled(studio.pairRotationLocked || studio.isUploading)
                 Button("拆散所选…", systemImage: "rectangle.split.2x1") { pendingRemoval = selected.map(\.id) }
-                    .oledToolButton().disabled(studio.isUploading)
+                    .oledToolButton().disabled(studio.isUploading || selected.contains { studio.pairDefinitionLocked($0.id) })
             }
         }
         .disabled(draft != nil)
@@ -350,13 +355,14 @@ struct OledAssetWorkspace: View {
                     else { studio.removeFromPairRotationQueue([row.id]) }
                 }
                 .labelStyle(.iconOnly).oledToolButton(.icon)
-                .disabled(studio.matrixRotating || studio.isUploading)
+                .disabled(studio.pairRotationLocked || studio.isUploading)
                 .help(rotationOrder == nil ? "加入轮换名单，不会写入键盘" : "仅从轮换名单移除，保留这组配对")
                 Button("编辑 \(row.name)", systemImage: "pencil") {
                     searchFocused = false
                     draft = row
-                }.labelStyle(.iconOnly).oledToolButton(.icon).help("编辑配对")
-                    .disabled(studio.deletingAssetsTask != nil)
+                }.labelStyle(.iconOnly).oledToolButton(.icon)
+                    .help(studio.pairDefinitionLocked(row.id) ? "这组正在轮换，请先停止定时" : "编辑配对")
+                    .disabled(studio.deletingAssetsTask != nil || studio.pairDefinitionLocked(row.id))
                 Menu {
                     rowActions(row, lookup: lookup, eligible: eligible, visibleIDs: visibleIDs)
                 } label: {
@@ -379,11 +385,11 @@ struct OledAssetWorkspace: View {
             let membership = Set(studio.pairRotationQueue.map(\.id))
             Button(targets.count == 1 ? "加入轮换名单" : "将所选加入轮换名单", systemImage: "list.badge.plus") {
                 studio.addToPairRotationQueue(targets.map(\.id))
-            }.disabled(studio.matrixRotating || studio.isUploading || targets.allSatisfy { membership.contains($0.id) })
+            }.disabled(studio.pairRotationLocked || studio.isUploading || targets.allSatisfy { membership.contains($0.id) })
             if targets.contains(where: { membership.contains($0.id) }) {
                 Button("从轮换名单移除", systemImage: "minus.circle") {
                     studio.removeFromPairRotationQueue(targets.map(\.id))
-                }.disabled(studio.matrixRotating || studio.isUploading)
+                }.disabled(studio.pairRotationLocked || studio.isUploading)
             }
             Divider()
         }
@@ -392,16 +398,13 @@ struct OledAssetWorkspace: View {
                 .disabled(!studio.canApplyMatrix || !OledMatrixScope.a.includes(row, in: eligible))
             Button("仅应用触发") { studio.applyMatrixPair(row, scope: .b) }
                 .disabled(!studio.canApplyMatrix || !OledMatrixScope.b.includes(row, in: eligible))
-            Divider()
-            Button("上移") { move(row, by: -1) }.disabled(rows.first?.id == row.id)
-            Button("下移") { move(row, by: 1) }.disabled(rows.last?.id == row.id)
         }
         Button(targets.count > 1 ? "导出所选配对…" : "导出此组…") { studio.exportMatrixPackage(targets) }
             .disabled(targets.isEmpty || targets.contains { lookup[$0.a] == nil || lookup[$0.b] == nil })
         Button(targets.count > 1 ? "拆散所选配对…" : "拆散配对…", role: .destructive) {
             pendingRemoval = targets.map(\.id)
         }
-        .disabled(targets.isEmpty || studio.isUploading)
+        .disabled(targets.isEmpty || studio.isUploading || targets.contains { studio.pairDefinitionLocked($0.id) })
     }
 
     private func editor(_ draft: OledAssetPair, media: [OledAssetSummary], isNew: Bool) -> some View {
@@ -413,6 +416,10 @@ struct OledAssetWorkspace: View {
                 return
             }
             if let index = studio.oledAssetPairs.firstIndex(where: { $0.id == updated.id }) {
+                guard !studio.pairDefinitionLocked(updated.id) else {
+                    studio.message = "这组正在轮换，请先停止定时。"
+                    return
+                }
                 studio.oledAssetPairs[index] = updated
             } else {
                 _ = studio.addMatrixPairs([updated])
@@ -421,11 +428,6 @@ struct OledAssetWorkspace: View {
             self.draft = nil
         }
         .id(draft.id)
-    }
-
-    private func move(_ row: OledAssetPair, by delta: Int) {
-        guard let index = rows.firstIndex(where: { $0.id == row.id }), rows.indices.contains(index + delta) else { return }
-        studio.oledAssetPairs.swapAt(index, index + delta)
     }
 
     private func previewKey(_ row: OledAssetPair, left: Bool) -> String {

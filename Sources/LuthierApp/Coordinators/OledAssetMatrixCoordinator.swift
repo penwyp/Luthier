@@ -17,6 +17,39 @@ extension StudioModel {
             && !sleeping && !quitting
     }
 
+    var pairRotationLocked: Bool { matrixRotationSettings?.scope == .pair }
+
+    func pairDefinitionLocked(_ id: UUID) -> Bool {
+        guard pairRotationLocked, let key = displayPreferenceKey else { return false }
+        return oledPairQueues[key]?.contains(id) == true
+    }
+
+    func playlistLockedForRotation(_ slot: String) -> Bool {
+        guard let running = matrixRotationSettings, let roles = matrixSlots else { return false }
+        return (running.scope == .a && slot == roles.a) || (running.scope == .b && slot == roles.b)
+    }
+
+    var matrixRotationDraft: OledMatrixRotationSettings {
+        get { (displayPreferenceKey.flatMap { matrixRotationDrafts[$0] } ?? .init()).normalized }
+        set {
+            guard !matrixRotating, let key = displayPreferenceKey, matrixSlots != nil else { return }
+            let draft = newValue.normalized
+            if matrixRotationDrafts[key] != draft { matrixRotationDrafts[key] = draft }
+        }
+    }
+
+    var visibleMatrixRotationPlan: OledMatrixRotationSettings {
+        .visible(draft: matrixRotationDraft, running: matrixRotationSettings)
+    }
+
+    func runVisibleMatrixRotationPlan(timed: Bool) {
+        guard !matrixRotating, canApplyMatrix else { return }
+        let draft = matrixRotationDraft
+        let count = rotationCandidateCount(for: draft.scope)
+        guard count >= (timed ? 2 : 1) else { return }
+        changeMatrix(scope: draft.scope, random: draft.random, every: timed ? draft.minutes : nil)
+    }
+
     func addMatrixPairs(_ rows: [OledAssetPair]) -> Int {
         var updated = oledAssetPairs
         var count = 0
@@ -35,7 +68,7 @@ extension StudioModel {
 
     @discardableResult
     func addToPairRotationQueue(_ rowIDs: [UUID]) -> Int {
-        guard matrixSlots != nil, displayPreferenceKey != nil, !isUploading else { return 0 }
+        guard matrixSlots != nil, displayPreferenceKey != nil, !pairRotationLocked, !isUploading else { return 0 }
         let current = pairRotationQueue.map(\.id)
         let updated = OledPairQueue.validIDs(current + rowIDs, known: Set(oledAssetPairs.map(\.id)))
         if updated != current { savePairRotationQueue(updated) }
@@ -43,7 +76,7 @@ extension StudioModel {
     }
 
     func removeFromPairRotationQueue(_ rowIDs: [UUID]) {
-        guard !isUploading else { return }
+        guard !pairRotationLocked, !isUploading else { return }
         let removing = Set(rowIDs)
         let current = pairRotationQueue.map(\.id)
         let updated = current.filter { !removing.contains($0) }
@@ -51,13 +84,13 @@ extension StudioModel {
     }
 
     func movePairRotationQueueItem(at index: Int, by offset: Int) {
-        guard !isUploading else { return }
+        guard !pairRotationLocked, !isUploading else { return }
         var ids = pairRotationQueue.map(\.id)
         if OledQueueOrder.move(&ids, at: index, by: offset) { savePairRotationQueue(ids) }
     }
 
     func movePairRotationQueue(fromOffsets indexes: IndexSet, toOffset destination: Int) {
-        guard !isUploading else { return }
+        guard !pairRotationLocked, !isUploading else { return }
         let current = pairRotationQueue.map(\.id)
         guard !indexes.isEmpty, let last = indexes.last, last < current.count,
               (0...current.count).contains(destination) else { return }
@@ -181,8 +214,10 @@ extension StudioModel {
         guard canApplyMatrix, let key = displayPreferenceKey else { return }
         let choice = selection
         let interval = minutes.map { max(2, min(60, $0)) }
-        matrixRotationSettings = interval.map {
-            OledMatrixRotationSettings(scope: scope, random: random, minutes: $0)
+        if let interval {
+            let plan = OledMatrixRotationSettings(scope: scope, random: random, minutes: interval)
+            matrixRotationDraft = plan
+            matrixRotationSettings = plan
         }
         matrixRotationTask = Task { [weak self] in
             while !Task.isCancelled {

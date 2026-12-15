@@ -288,6 +288,66 @@ struct OledPlaylistTests {
         }
     }
 
+    @Test func timerDraftSurvivesReopeningAndRunningPlanLocksOnlyItsSource() async throws {
+        try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, spec in
+            defer { studio.stopMatrixRotation() }
+            let roles = try #require(studio.matrixSlots)
+            let x = studio.assets[0], y = studio.assets[1], z = studio.assets[2]
+            studio.appendToPlaylist([x.id], slot: roles.a)
+            studio.matrixRotationDraft = .init(scope: .a, random: true, minutes: 15)
+            let original = studio.matrixRotationDraft
+            let initial = await device.snapshot()
+            studio.runVisibleMatrixRotationPlan(timed: true)
+            #expect(studio.matrixRotationTask == nil && !studio.matrixRotating)
+            #expect(await device.snapshot() == initial)
+
+            studio.appendToPlaylist([y.id], slot: roles.a)
+            studio.runVisibleMatrixRotationPlan(timed: true)
+            #expect(studio.matrixRotationSettings == original)
+            #expect(studio.visibleMatrixRotationPlan == original)
+            studio.matrixRotationDraft = .init(scope: .pair, random: false, minutes: 5)
+            #expect(studio.visibleMatrixRotationPlan == original)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while studio.matrixRotating && studio.nextMatrixRotationDate == nil && ContinuousClock.now < deadline {
+                await Task.yield()
+            }
+            #expect(studio.nextMatrixRotationDate != nil)
+            studio.appendToPlaylist([z.id], slot: roles.a)
+            studio.appendToPlaylist([z.id], slot: roles.b)
+            #expect(studio.playlist(for: roles.a).assetIDs == [x.id, y.id])
+            #expect(studio.playlist(for: roles.b).assetIDs == [z.id])
+            #expect(studio.playbackPlan(for: spec, slot: roles.b).assets.map(\.id) == [z.id])
+
+            let reopened = StudioModel(workspaceNotifications: NotificationCenter(), defaults: studio.defaults, library: studio.library)
+            reopened.demo = true
+            reopened.choices = studio.choices
+            reopened.selection = studio.selection
+            reopened.assets = studio.assets
+            defer { reopened.statusTask?.cancel() }
+            #expect(reopened.visibleMatrixRotationPlan == original)
+            #expect(reopened.matrixRotationTask == nil && !reopened.matrixRotating)
+            studio.stopMatrixRotation()
+            #expect(studio.visibleMatrixRotationPlan == original)
+            studio.appendToPlaylist([z.id], slot: roles.a)
+            #expect(studio.playlist(for: roles.a).assetIDs == [x.id, y.id, z.id])
+
+            let row1 = OledAssetPair(name: "In roster", a: x.id, b: y.id)
+            let row2 = OledAssetPair(name: "Also in roster", a: y.id, b: z.id)
+            let outside = OledAssetPair(name: "Library only", a: z.id, b: x.id)
+            studio.oledAssetPairs = [row1, row2, outside]
+            studio.addToPairRotationQueue([row1.id, row2.id])
+            studio.matrixRotationDraft = .init(scope: .pair, random: false, minutes: 5)
+            studio.runVisibleMatrixRotationPlan(timed: true)
+            #expect(studio.pairDefinitionLocked(row1.id) && !studio.pairDefinitionLocked(outside.id))
+            studio.removeFromPairRotationQueue([row1.id])
+            #expect(studio.pairRotationQueue.map(\.id) == [row1.id, row2.id])
+            studio.oledAssetPairs[2].name = "Unrelated edit"
+            #expect(studio.matrixRotating)
+            studio.oledAssetPairs[0].b = z.id
+            #expect(!studio.matrixRotating && studio.nextMatrixRotationDate == nil)
+        }
+    }
+
     @Test func timedChangesUseSoloQueuesOrWholePairsAndHonorRoleSwap() async throws {
         try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, _ in
             defer { studio.stopMatrixRotation() }

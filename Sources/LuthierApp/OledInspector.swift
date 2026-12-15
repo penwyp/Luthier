@@ -1203,6 +1203,8 @@ private struct OledAssetCard: View {
     private func queueActions(_ ids: [String]) -> some View {
         ForEach(spec.slots, id: \.id) { slot in
             Button("加入\(studio.playbackRoleTitle(slot.id))队列") { studio.appendToPlaylist(ids, slot: slot.id) }
+                .disabled(studio.playlistLockedForRotation(slot.id))
+                .help(studio.playlistLockedForRotation(slot.id) ? "这条队列正在轮换，请先停止定时" : "只加入队列，不写入键盘")
         }
     }
 
@@ -1406,18 +1408,26 @@ private struct OledRecoveryRow: View {
         let role = studio.playbackRoleTitle(slot)
         let retryable = studio.canRetryInterruptedSlot(slot)
         let retryName = studio.interruptedOledRetryName(slot)
+        let canReset = studio.canResetInterruptedSlot(slot)
         VStack(alignment: .leading, spacing: 7) {
             Label("\(role)传输中断 · 内容待确认", systemImage: "exclamationmark.triangle")
                 .font(.caption.weight(.semibold)).foregroundStyle(theme.emphasisText)
             Text(retryName.map { "上次传输：\($0)。另一边已同步的内容保留。" }
                  ?? "找不到上次的素材或队列。连接就绪后可用黑屏恢复，再应用需要的素材。")
                 .font(.caption2).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+            if !canReset {
+                Text("键盘暂不可写，等连接恢复或当前操作结束后再试。")
+                    .font(.caption2).foregroundStyle(theme.muted)
+            } else if !retryable && retryName != nil {
+                Text("原素材正在保存。保存完成后可重试。")
+                    .font(.caption2).foregroundStyle(theme.muted)
+            }
             HStack(spacing: 6) {
                 Button("重试这边", systemImage: "arrow.clockwise") { studio.retryInterruptedSlot(slot) }
                     .oledToolButton(.primary).disabled(!retryable)
                     .accessibilityIdentifier("oled-retry-\(slot)")
                 Button("改成黑屏…", systemImage: "rectangle") { confirmingReset = true }
-                    .oledToolButton().disabled(!studio.canResetInterruptedSlot(slot))
+                    .oledToolButton().disabled(!canReset)
                     .accessibilityIdentifier("oled-reset-\(slot)")
             }
         }

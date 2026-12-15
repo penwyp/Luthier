@@ -1,6 +1,6 @@
 import Foundation
 
-enum OledMatrixScope: String, CaseIterable, Identifiable {
+enum OledMatrixScope: String, Codable, CaseIterable, Identifiable {
     case a, b, pair
     var id: Self { self }
     var title: String {
@@ -20,10 +20,28 @@ enum OledMatrixScope: String, CaseIterable, Identifiable {
     }
 }
 
-struct OledMatrixRotationSettings {
-    let scope: OledMatrixScope
-    let random: Bool
-    let minutes: Int
+struct OledMatrixRotationSettings: Codable, Equatable {
+    static let intervals = [2, 5, 10, 15, 30, 60]
+    var scope: OledMatrixScope = .pair
+    var random = false
+    var minutes = 5
+
+    var normalized: Self {
+        var plan = self
+        plan.minutes = max(2, min(60, minutes))
+        return plan
+    }
+
+    static func visible(draft: Self, running: Self?) -> Self {
+        (running ?? draft).normalized
+    }
+
+    static func timerBlocker(candidateCount: Int, canWrite: Bool) -> String? {
+        if candidateCount == 0 { return "先加入至少两项可用内容，才能开启定时。" }
+        if candidateCount == 1 { return "现在只有一项可用。再加一项才能开启定时。" }
+        if !canWrite { return "键盘暂不可同步。请等当前操作结束，或检查连接。" }
+        return nil
+    }
 }
 
 struct OledAssetPair: Codable, Identifiable, Equatable {

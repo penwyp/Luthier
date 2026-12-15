@@ -136,16 +136,19 @@ struct OledRotationRoster: View {
             .buttonStyle(.plain)
             .help("预览「\(entry.title)」，不会同步到键盘")
             .disabled(entry.assets.isEmpty)
-            Menu {
-                Button("上移", systemImage: "chevron.up") { move(entry, by: -1) }.disabled(entry.index == 0)
-                Button("下移", systemImage: "chevron.down") { move(entry, by: 1) }.disabled(entry.index + 1 == count)
-                Button("从名单移除", systemImage: "minus.circle") {
+            if !locked {
+                Button("将 \(entry.title) 上移", systemImage: "chevron.up") { move(entry, by: -1) }
+                    .labelStyle(.iconOnly).oledToolButton(.icon).disabled(entry.index == 0)
+                    .help("在名单中上移")
+                Button("将 \(entry.title) 下移", systemImage: "chevron.down") { move(entry, by: 1) }
+                    .labelStyle(.iconOnly).oledToolButton(.icon).disabled(entry.index + 1 == count)
+                    .help("在名单中下移")
+                Button("从名单移除 \(entry.title)", systemImage: "minus.circle") {
                     if let id = entry.pairID { studio.removeFromPairRotationQueue([id]) }
                     else if let slot { studio.removeFromPlaylist(at: entry.index, slot: slot) }
                 }
-            } label: {
-                OledToolMenuLabel(title: "\(entry.title) 的名单操作", icon: "ellipsis", iconOnly: true)
-            }.oledToolMenu().disabled(locked)
+                .labelStyle(.iconOnly).oledToolButton(.icon).help("从名单移除，不删除素材")
+            }
         }
         .padding(.vertical, 3).padding(.horizontal, 5).inspectorCard(theme, selected: entry.playing)
     }
@@ -157,8 +160,7 @@ struct OledRotationRoster: View {
 
     private func move(_ entry: Entry, by offset: Int) {
         if entry.pairID != nil {
-            studio.movePairRotationQueue(fromOffsets: IndexSet(integer: entry.index),
-                                         toOffset: entry.index + (offset > 0 ? 2 : -1))
+            studio.movePairRotationQueueItem(at: entry.index, by: offset)
         } else if let slot {
             studio.movePlaylistItem(at: entry.index, by: offset, slot: slot)
         }

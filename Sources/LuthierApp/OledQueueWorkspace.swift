@@ -103,44 +103,32 @@ struct OledQueueCards: View {
 struct OledTimedReplacement: View {
     @Environment(\.studioTheme) private var theme
     let studio: StudioModel
-    @State private var scope = OledMatrixScope.pair
-    @State private var random = false
-    @State private var minutes = 5
 
     var body: some View {
         let running = studio.matrixRotationSettings
-        let count = studio.rotationCandidateCount(for: scope)
-        let locked = studio.matrixRotating
+        let plan = studio.visibleMatrixRotationPlan
+        let count = studio.rotationCandidateCount(for: plan.scope)
+        let locked = running != nil
+        let timerBlocker = OledMatrixRotationSettings.timerBlocker(candidateCount: count, canWrite: studio.canApplyMatrix)
         VStack(alignment: .leading, spacing: 8) {
-            OledToolSegments(options: OledMatrixScope.allCases, selection: $scope) { $0.title }
-                .accessibilityLabel("换哪些画面")
-                .disabled(locked)
-            OledRotationRoster(studio: studio, scope: scope, locked: locked || studio.isUploading)
-            Divider()
-            HStack(spacing: 6) {
-                OledToolSegments(options: [false, true], selection: $random) { $0 ? "随机" : "顺序" }
-                    .frame(width: 107)
-                    .accessibilityLabel("选择换片顺序")
-                    .disabled(locked)
-                Spacer(minLength: 0)
-                Menu {
-                    ForEach([2, 5, 10, 15, 30, 60], id: \.self) { value in
-                        Button {
-                            minutes = value
-                        } label: {
-                            if minutes == value { Label("每 \(value) 分钟", systemImage: "checkmark") }
-                            else { Text("每 \(value) 分钟") }
-                        }
-                    }
-                } label: {
-                    OledToolMenuLabel(title: "每 \(minutes) 分钟", icon: "clock")
-                }
-                .oledToolMenu()
-                .disabled(locked)
-            }
             if let running {
-                Text("已开启 · \(running.scope.title) · \(running.random ? "随机" : "顺序") · 每 \(running.minutes) 分钟")
-                    .font(.caption).foregroundStyle(theme.accentText)
+                HStack {
+                    Label("正在运行 · \(running.scope.title)", systemImage: "timer")
+                        .font(.caption.weight(.semibold)).foregroundStyle(theme.accentText)
+                    Spacer(minLength: 4)
+                    Text("\(running.random ? "随机" : "顺序") · 每 \(running.minutes) 分钟")
+                        .font(.caption).foregroundStyle(theme.muted)
+                }
+                .accessibilityIdentifier("oled-running-rotation")
+            } else {
+                OledToolSegments(options: OledMatrixScope.allCases, selection: draftBinding(\.scope)) { $0.title }
+                    .accessibilityLabel("换哪些画面")
+            }
+
+            OledRotationRoster(studio: studio, scope: plan.scope, locked: locked || studio.isUploading)
+            Divider()
+
+            if locked {
                 if let date = studio.nextMatrixRotationDate {
                     HStack(spacing: 4) {
                         Text("下次换片")
@@ -148,34 +136,49 @@ struct OledTimedReplacement: View {
                     }
                     .font(.caption).foregroundStyle(theme.muted)
                 }
+                Button("停止定时换片", systemImage: "stop.fill") { studio.stopMatrixRotation() }
+                    .oledToolButton()
             } else {
-                Text(random ? "从名单随机取；有其他候选时不连着重复。" : "按名单顺序换片。开启定时会先换一次。")
-                    .font(.caption).foregroundStyle(theme.muted)
-            }
-            HStack(spacing: 6) {
-                if locked {
-                    Button("停止定时换片", systemImage: "stop.fill") { studio.stopMatrixRotation() }
-                        .oledToolButton()
-                } else {
-                    Button("换一次") { studio.changeMatrix(scope: scope, random: random) }
-                        .oledToolButton().disabled(!studio.canApplyMatrix || count == 0)
-                    Button("开启定时", systemImage: "timer") {
-                        studio.changeMatrix(scope: scope, random: random, every: minutes)
+                HStack(spacing: 6) {
+                    OledToolSegments(options: [false, true], selection: draftBinding(\.random)) { $0 ? "随机" : "顺序" }
+                        .frame(width: 107)
+                        .accessibilityLabel("选择换片顺序")
+                    Spacer(minLength: 0)
+                    Menu {
+                        ForEach(OledMatrixRotationSettings.intervals, id: \.self) { value in
+                            Button {
+                                studio.matrixRotationDraft.minutes = value
+                            } label: {
+                                if plan.minutes == value { Label("每 \(value) 分钟", systemImage: "checkmark") }
+                                else { Text("每 \(value) 分钟") }
+                            }
+                        }
+                    } label: {
+                        OledToolMenuLabel(title: "每 \(plan.minutes) 分钟", icon: "clock")
                     }
-                    .oledToolButton(.primary).disabled(!studio.canApplyMatrix || count < 2)
-                    .help("至少需要两个不同的可用候选；开启后先换一次；应用运行并连接键盘时按间隔换片")
+                    .oledToolMenu()
+                }
+                Text(timerBlocker ?? (plan.random
+                     ? "从名单随机取；有其他候选时不连着重复。开启后先换一次。"
+                     : "按名单顺序换片。开启后先换一次。"))
+                    .font(.caption).foregroundStyle(theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("oled-rotation-start-hint")
+                HStack(spacing: 6) {
+                    Button("换一次") { studio.runVisibleMatrixRotationPlan(timed: false) }
+                        .oledToolButton().disabled(!studio.canApplyMatrix || count == 0)
+                    Button("开启定时", systemImage: "timer") { studio.runVisibleMatrixRotationPlan(timed: true) }
+                        .oledToolButton(.primary).disabled(timerBlocker != nil)
                 }
             }
         }
-        .onAppear(perform: displayRunningSettings)
-        .onChange(of: studio.selection) { displayRunningSettings() }
     }
 
-    private func displayRunningSettings() {
-        guard let running = studio.matrixRotationSettings else { return }
-        scope = running.scope
-        random = running.random
-        minutes = running.minutes
+    private func draftBinding<Value>(_ key: WritableKeyPath<OledMatrixRotationSettings, Value>) -> Binding<Value> {
+        Binding(
+            get: { studio.matrixRotationDraft[keyPath: key] },
+            set: { studio.matrixRotationDraft[keyPath: key] = $0 }
+        )
     }
 }
 
@@ -203,7 +206,7 @@ struct OledSyncProgressRows: View {
                         Text(studio.playbackRoleTitle(item.slotID)).font(.caption.weight(.semibold)).fixedSize()
                         Text(item.assetName).lineLimit(1).truncationMode(.middle).foregroundStyle(theme.muted)
                         Spacer(minLength: 2)
-                        status(item.state)
+                        status(item.state, interrupted: studio.interruptedSlots.contains(item.slotID))
                     }
                     .font(.caption.monospacedDigit())
                     .accessibilityElement(children: .combine)
@@ -213,7 +216,7 @@ struct OledSyncProgressRows: View {
         }
     }
 
-    @ViewBuilder private func status(_ state: OledSlotSyncItem.State) -> some View {
+    @ViewBuilder private func status(_ state: OledSlotSyncItem.State, interrupted: Bool) -> some View {
         switch state {
         case .pending: Text("等待同步").foregroundStyle(theme.muted)
         case let .uploading(progress, _):
@@ -229,9 +232,10 @@ struct OledSyncProgressRows: View {
         case .succeeded:
             Label("已同步", systemImage: "checkmark.circle.fill").foregroundStyle(theme.accentText).fixedSize()
         case .cancelled:
-            Text("未完成").foregroundStyle(theme.muted)
+            Text(interrupted ? "传输中断" : "已取消")
+                .foregroundStyle(interrupted ? theme.emphasisText : theme.muted)
         case let .failed(reason):
-            Label("同步失败", systemImage: "exclamationmark.triangle").foregroundStyle(theme.emphasisText)
+            Label(interrupted ? "传输中断" : "同步失败", systemImage: "exclamationmark.triangle").foregroundStyle(theme.emphasisText)
                 .fixedSize().help(reason)
         }
     }
