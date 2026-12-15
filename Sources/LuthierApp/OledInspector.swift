@@ -266,6 +266,7 @@ struct OledInspector: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let studio: StudioModel
     let spec: OledSpec
+    let onOpenMatrix: (() -> Void)?
     @State private var draggingBrightness = false
     @State private var hardwareBrightness: Double = 100
 
@@ -325,7 +326,7 @@ struct OledInspector: View {
                 OledInteractionControls(studio: studio, spec: spec, idle: roles.idle, active: roles.active)
             }
         }
-        OledAssetGrid(studio: studio, spec: spec)
+        OledAssetGrid(studio: studio, spec: spec, onOpenMatrix: onOpenMatrix)
         if supportsSlots, spec.kind != .dotMatrix, !spec.slots.isEmpty {
             ThemedCollapsibleSection("槽位速度校准", icon: "speedometer") {
                 OledCalibrationRows(studio: studio, spec: spec).id(studio.selection)
@@ -876,10 +877,28 @@ enum OledAssetSort: String, CaseIterable {
     }
 }
 
+@MainActor
+func chooseOledMedia(studio: StudioModel, crop: OledCropMode = .cover, packagesOnly: Bool = false) {
+    guard let window = NSApp.keyWindow else { return }
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = !packagesOnly
+    panel.allowsMultipleSelection = true
+    panel.allowedContentTypes = packagesOnly ? [.oledPackage] : UTType.oledMedia + [.folder]
+    panel.prompt = "导入"
+    if !packagesOnly { panel.message = "选择文件或文件夹，自动扫描子文件夹" }
+    let device = studio.selection
+    Task {
+        guard await panel.beginSheetModal(for: window) == .OK, device == studio.selection else { return }
+        studio.importMedia(panel.urls, crop: crop)
+    }
+}
+
 struct OledAssetGrid: View {
     @Environment(\.studioTheme) private var theme
     let studio: StudioModel
     let spec: OledSpec
+    var onOpenMatrix: (() -> Void)? = nil
     @AppStorage("luthier.oledAssetSort") private var sort = OledAssetSort.newest
     @AppStorage("luthier.oledPlayAll") private var playAll = false
     @State private var targetDrop = false
@@ -888,31 +907,20 @@ struct OledAssetGrid: View {
     @State private var renameID: String?
     @State private var title = ""
 
-    private func chooseMedia(packagesOnly: Bool = false) {
-        guard let window = NSApp.keyWindow else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = !packagesOnly
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = packagesOnly ? [.oledPackage] : UTType.oledMedia + [.folder]
-        panel.prompt = "导入"
-        if !packagesOnly { panel.message = "选择文件或文件夹，自动扫描子文件夹" }
-        let device = studio.selection
-        Task {
-            guard await panel.beginSheetModal(for: window) == .OK, device == studio.selection else { return }
-            studio.importMedia(panel.urls, crop: crop)
-        }
-    }
-
     var body: some View {
-        @Bindable var folder = studio.folderImport
-        @Bindable var video = studio.videoImport
         let items = studio.displayAssets
         let selectedID = studio.oledPreviewSlot == nil ? studio.selectedOledAsset?.id : nil
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 StudioSectionTitle(title: "素材库", icon: "photo.on.rectangle")
                 Spacer()
+                if studio.matrixSlots != nil, let onOpenMatrix {
+                    StudioChip(title: studio.matrixRotating ? "A/B 更新中" : "A/B 配对",
+                               icon: "arrow.up.left.and.arrow.down.right", selected: studio.matrixRotating,
+                               compact: true, action: onOpenMatrix)
+                        .help("在主窗口展开 OLED 配对矩阵")
+                        .accessibilityIdentifier("oled-matrix-open")
+                }
                 if spec.kind == .dotMatrix {
                     ThemedSelectMenu("缩放", options: OledCropMode.allCases, selection: $crop, compact: true) {
                         $0.fitTitle
@@ -922,13 +930,13 @@ struct OledAssetGrid: View {
                 StudioChip(title: "去重", compact: true) { showCleanup = true }
                     .disabled(!studio.canCleanDuplicates || items.isEmpty)
                     .help("检查当前素材库，清理完整帧、时长和编辑参数相同的副本")
-                StudioChip(title: "导入", icon: "plus") { chooseMedia() }
+                StudioChip(title: "导入", icon: "plus") { chooseOledMedia(studio: studio, crop: crop) }
                     .disabled(studio.importMediaTask != nil)
                     .help("选择文件或文件夹，或直接拖入素材库")
                 Menu {
                     Button("导出全部素材包…", systemImage: "square.and.arrow.up") { studio.exportOledPackage() }
                         .disabled(studio.assets.isEmpty)
-                    Button("导入素材包…", systemImage: "square.and.arrow.down") { chooseMedia(packagesOnly: true) }
+                    Button("导入素材包…", systemImage: "square.and.arrow.down") { chooseOledMedia(studio: studio, crop: crop, packagesOnly: true) }
                         .disabled(studio.importMediaTask != nil)
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 28, height: 26)
@@ -939,7 +947,7 @@ struct OledAssetGrid: View {
             }
             if studio.importMediaTask != nil { OledImportProgress(studio: studio) }
             if items.isEmpty {
-                Button { chooseMedia() } label: {
+                Button { chooseOledMedia(studio: studio, crop: crop) } label: {
                     VStack(spacing: 8) {
                         Image(systemName: "photo.badge.plus").font(.title2).foregroundStyle(theme.accent)
                         Text("拖入文件或文件夹\n支持图片、GIF、APNG、MP4、MOV、M4V、WebM 或 .luthier-oled 素材包")
@@ -960,7 +968,6 @@ struct OledAssetGrid: View {
                                      icon: "arrow.up.arrow.down", compact: true) { $0.title }
                     if !spec.slots.isEmpty, studio.capability((any OledSlots).self) != nil {
                         OledPlaylistButton(studio: studio, spec: spec, compact: true)
-                        if studio.matrixSlots != nil { OledMatrixButton(studio: studio, spec: spec) }
                     }
                     Spacer(minLength: 0)
                     Toggle("缩略图动画", isOn: $playAll)
@@ -995,12 +1002,23 @@ struct OledAssetGrid: View {
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .sheet(isPresented: $showCleanup) { OledDuplicateCleanup(studio: studio) }
-        .sheet(item: $folder.batch, onDismiss: folder.dismissed) { batch in
-            OledFolderImportSheet(batch: batch, confirm: folder.confirm)
-        }
-        .sheet(item: $video.batch, onDismiss: video.dismissed) { batch in
-            OledVideoImportSheet(batch: batch) { video.confirm(($0, $1)) }
-        }
+    }
+}
+
+/// A single presentation host shared by the regular library and the expanded matrix.
+struct OledMediaImportSheets: ViewModifier {
+    let studio: StudioModel
+
+    func body(content: Content) -> some View {
+        @Bindable var folder = studio.folderImport
+        @Bindable var video = studio.videoImport
+        content
+            .sheet(item: $folder.batch, onDismiss: folder.dismissed) { batch in
+                OledFolderImportSheet(batch: batch, confirm: folder.confirm)
+            }
+            .sheet(item: $video.batch, onDismiss: video.dismissed) { batch in
+                OledVideoImportSheet(batch: batch) { video.confirm(($0, $1)) }
+            }
     }
 }
 

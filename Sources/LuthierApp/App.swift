@@ -211,39 +211,33 @@ private struct StudioWindow: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var studio: StudioModel
     @State private var page: StudioPage = .lighting
+    @State private var showingOledMatrix = false
     @State private var settings = false
     @State private var pickingDevice = false
     @State private var importing = false
     @State private var exporting = false
     @State private var exportDocument: LocalStudioDocument?
 
+    private var oledMatrixSpec: DisplaySpec? {
+        guard showingOledMatrix, page == .lighting, studio.matrixSlots != nil else { return nil }
+        return studio.template?.oled
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            if studio.template != nil {
-                ZStack {
-                    if page == .lighting { LightingWorkspace(studio: studio) }
-                    else {
-                        KeymapWorkspace(studio: studio) {
-                            studio.openOledWorkspace = true
-                            page = .lighting
-                        }
-                    }
-                }
-            } else {
-                ContentUnavailableView {
-                    Label(studio.reconnecting ? "正在查找键盘" : "未连接键盘", systemImage: "keyboard")
-                } description: {
-                    Text("连接键盘后会自动发现设备。")
-                } actions: {
-                    StudioChip(title: "重新发现键盘", icon: "arrow.clockwise") { studio.reload() }
-                        .disabled(studio.reconnecting)
-                    StudioChip(title: "打开演示模式", icon: "play.circle", selected: true) { studio.setDemo(true) }
-                }
-                .frame(maxHeight: .infinity)
+        let matrixSpec = oledMatrixSpec
+        ZStack {
+            studioContent
+                .opacity(matrixSpec == nil ? 1 : 0)
+                .allowsHitTesting(matrixSpec == nil)
+                .accessibilityHidden(matrixSpec != nil)
+                .disabled(matrixSpec != nil)
+            if let matrixSpec {
+                OledMatrixWorkspace(studio: studio, spec: matrixSpec) { showingOledMatrix = false }
+                    .id(studio.selection)
             }
         }
-        .overlay(alignment: .bottom) { notice }
+        .onChange(of: studio.selection) { showingOledMatrix = false }
+        .onChange(of: studio.template?.id) { showingOledMatrix = false }
         .background { studio.theme.background.ignoresSafeArea() }
         .background { WindowVisibilityObserver(studio: studio, lifecycle: lifecycle) }
         .onAppear {
@@ -259,10 +253,13 @@ private struct StudioWindow: View {
             if studio.openOledWorkspace { page = .lighting }
         }
         .onChange(of: page, initial: true) { _, current in
+            showingOledMatrix = false
             studio.isKeymapWorkspaceActive = current == .keymap
         }
         .background {
             WindowKeyMonitor(includeChildWindows: true) { event in
+                // Give the full-window manager normal keyboard navigation and editing.
+                guard oledMatrixSpec == nil else { return false }
                 // The demo popover needs to inspect the key before applying the same policy.
                 guard !(studio.demo && studio.testingInput) else { return false }
                 return KeyEventPolicy.shouldSwallowForLivePreview(event, studio: studio)
@@ -283,6 +280,7 @@ private struct StudioWindow: View {
                 .preferredColorScheme(studio.theme.scheme)
         }
         .modifier(ProfileSwitchDialog(studio: studio))
+        .modifier(OledMediaImportSheets(studio: studio))
         .onChange(of: studio.localFileAction) {
             guard let action = studio.localFileAction else { return }
             studio.localFileAction = nil
@@ -307,6 +305,36 @@ private struct StudioWindow: View {
             case let .failure(error): studio.present(error)
             }
         }
+    }
+
+    private var studioContent: some View {
+        VStack(spacing: 0) {
+            header
+            if studio.template != nil {
+                ZStack {
+                    if page == .lighting {
+                        LightingWorkspace(studio: studio, onOpenOledMatrix: { showingOledMatrix = true })
+                    } else {
+                        KeymapWorkspace(studio: studio) {
+                            studio.openOledWorkspace = true
+                            page = .lighting
+                        }
+                    }
+                }
+            } else {
+                ContentUnavailableView {
+                    Label(studio.reconnecting ? "正在查找键盘" : "未连接键盘", systemImage: "keyboard")
+                } description: {
+                    Text("连接键盘后会自动发现设备。")
+                } actions: {
+                    StudioChip(title: "重新发现键盘", icon: "arrow.clockwise") { studio.reload() }
+                        .disabled(studio.reconnecting)
+                    StudioChip(title: "打开演示模式", icon: "play.circle", selected: true) { studio.setDemo(true) }
+                }
+                .frame(maxHeight: .infinity)
+            }
+        }
+        .overlay(alignment: .bottom) { notice }
     }
 
     private var header: some View {

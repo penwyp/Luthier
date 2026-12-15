@@ -2,168 +2,220 @@ import KeyboardKit
 import OledStudio
 import SwiftUI
 
-struct OledMatrixButton: View {
-    let studio: StudioModel
-    let spec: DisplaySpec
-    @State private var open = false
-
-    var body: some View {
-        StudioChip(title: studio.matrixRotating ? "A/B 更新中" : "A/B 配对",
-                   icon: studio.matrixRotating ? "repeat" : "rectangle.split.2x1",
-                   selected: studio.matrixRotating, compact: true) { open = true }
-            .help("管理配对素材、应用到两个槽位，或按范围换组")
-            .sheet(isPresented: $open) { OledMatrixSheet(studio: studio, spec: spec) }
-            .onChange(of: studio.selection) { open = false }
-    }
-}
-
-private struct OledMatrixSheet: View {
+/// Expands inside the main window. Opening, closing or editing does not write to the keyboard.
+struct OledMatrixWorkspace: View {
     @Environment(\.studioTheme) private var theme
-    @Environment(\.dismiss) private var dismiss
     let studio: StudioModel
     let spec: DisplaySpec
+    let close: () -> Void
 
     @State private var scope: OledMatrixScope = .pair
     @State private var random = false
+    @State private var minutes = 5
     @State private var query = ""
     @State private var draft: OledAssetPair?
     @State private var removing: OledAssetPair?
+    @FocusState private var searchFocused: Bool
 
+    private let groupWidth: CGFloat = 186
+    private let actionWidth: CGFloat = 155
     private var rows: [OledAssetPair] { studio.oledAssetPairs }
-
-    private var media: [OledAssetSummary] {
-        studio.displayAssets.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
 
     var body: some View {
         let assets = Dictionary(uniqueKeysWithValues: studio.displayAssets.map { ($0.id, $0) })
-        let visible = query.isEmpty ? rows : rows.filter { row in
+        let media = studio.displayAssets.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let visible = keyword.isEmpty ? rows : rows.filter { row in
             [row.name, assets[row.a]?.name ?? "", assets[row.b]?.name ?? ""]
-                .contains { $0.localizedCaseInsensitiveContains(query) }
+                .contains { $0.localizedCaseInsensitiveContains(keyword) }
         }
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                StudioSectionTitle(title: "OLED 配对矩阵", icon: "rectangle.split.2x1")
-                Text("\(rows.count) 组").font(.caption.monospacedDigit()).foregroundStyle(theme.muted)
-                Spacer()
-                ThemedSecondaryButton("完成") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            controls
-            HStack {
-                TextField("搜索组名、A 或 B 素材", text: $query)
-                    .textFieldStyle(.roundedBorder)
-                Spacer(minLength: 12)
-                Button("按名称配对") { studio.pairExistingMatrixAssets() }
-                    .disabled(studio.displayAssets.isEmpty || studio.importMediaTask != nil)
-                Button("新建配对", systemImage: "plus") {
-                    draft = .init(name: "", a: "", b: "")
-                }.disabled(studio.displayAssets.isEmpty)
-                Menu("导出") {
-                    Button("导出所有配对…") { studio.exportMatrixPackage(rows) }.disabled(rows.isEmpty)
-                    Button("导出完整素材库…") { studio.exportOledPackage() }.disabled(studio.assets.isEmpty)
-                }.fixedSize()
+            heading
+            libraryBar(visibleCount: visible.count)
+            if let draft, !rows.contains(where: { $0.id == draft.id }) {
+                editor(draft, media: media, isNew: true)
             }
             if visible.isEmpty {
                 ContentUnavailableView(rows.isEmpty ? "还没有配对" : "没有匹配的配对",
                                        systemImage: "rectangle.split.2x1",
                                        description: Text(rows.isEmpty
-                                           ? "将键盘版 ZIP 解压后，从素材库导入文件夹。同目录唯一的同名 -A / -B 会自动成组。"
+                                           ? "导入素材后，可自由配对。同目录唯一的同名 -A / -B 会自动成组。"
                                            : "换个关键词，或清空搜索。"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                HStack(spacing: 12) {
-                    Text("配对组").frame(width: 135, alignment: .leading)
-                    Text("A 系列 → 槽 A").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("B 系列 → 槽 B").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("操作").frame(width: 114, alignment: .leading)
-                }.font(.caption.weight(.semibold)).foregroundStyle(theme.muted)
+                columns
                 ScrollView {
-                    LazyVStack(spacing: 7) {
-                        ForEach(visible) { row in matrixRow(row, lookup: assets) }
+                    LazyVStack(spacing: 8) {
+                        ForEach(visible) { row in
+                            if draft?.id == row.id, let draft {
+                                editor(draft, media: media, isNew: false)
+                            } else {
+                                matrixRow(row, lookup: assets)
+                            }
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            footer
+            rotationBar
+            if let slots = studio.matrixSlots {
+                HStack(spacing: 12) {
+                    slotSummary("槽 A", slot: slots.a, color: theme.accentText)
+                    slotSummary("槽 B", slot: slots.b, color: theme.emphasisText)
+                }
+            }
         }
-        .padding(20).frame(width: 770, height: 540)
-        .font(.callout).foregroundStyle(theme.text).background(theme.surface)
+        .padding(.horizontal, 24).padding(.top, 13).padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .font(.callout).foregroundStyle(theme.text).background(theme.background)
+        .accessibilityIdentifier("oled-matrix-workspace")
         .onAppear {
             if let running = studio.matrixRotationSettings {
                 scope = running.scope
                 random = running.random
+                minutes = running.minutes
             }
         }
-        .sheet(item: $draft) { value in
-            OledPairEditor(initial: value, assets: media, existing: rows) { updated in
-                if let index = studio.oledAssetPairs.firstIndex(where: { $0.id == updated.id }) {
-                    studio.oledAssetPairs[index] = updated
-                } else {
-                    _ = studio.addMatrixPairs([updated])
-                }
-                draft = nil
-            }
+        .onExitCommand {
+            if draft != nil { draft = nil }
+            else { close() }
         }
         .alert("拆散配对？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                presenting: removing) { row in
-            Button("拆散配对", role: .destructive) { studio.oledAssetPairs.removeAll { $0.id == row.id }; removing = nil }
+            Button("拆散配对", role: .destructive) {
+                studio.oledAssetPairs.removeAll { $0.id == row.id }
+                removing = nil
+            }
             Button("取消", role: .cancel) { removing = nil }
         } message: { _ in Text("只移除组关系，素材和键盘上已同步的内容会保留。") }
     }
 
-    private var controls: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Picker("更新范围", selection: $scope) {
-                    ForEach(OledMatrixScope.allCases) { Text($0.title).tag($0) }
-                }.pickerStyle(.segmented).frame(width: 242).disabled(studio.matrixRotating)
-                Picker("取组方式", selection: $random) {
-                    Text("顺序").tag(false)
-                    Text("随机").tag(true)
-                }.labelsHidden().frame(width: 88).disabled(studio.matrixRotating)
-                Spacer()
-                Button(random ? "抽一组" : "下一组") { studio.changeMatrix(scope: scope, random: random) }
-                    .disabled(!ready || studio.matrixRotating)
-                Menu(studio.matrixRotating ? "更新中 · 停止" : "定时更新") {
-                    if studio.matrixRotating {
-                        Button("停止定时更新") { studio.stopMatrixRotation() }
-                    } else {
-                        ForEach([2, 5, 10, 15, 30, 60], id: \.self) { value in
-                            Button("每 \(value) 分钟") {
-                                studio.changeMatrix(scope: scope, random: random, every: value)
-                            }.disabled(!ready)
-                        }
-                    }
-                }.fixedSize()
+    private var heading: some View {
+        HStack(spacing: 10) {
+            Text("Luthier").foregroundStyle(theme.muted)
+            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(theme.muted).accessibilityHidden(true)
+            Text("OLED 配对矩阵").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Label(studio.connectionTitle, systemImage: "keyboard")
+                .font(.caption).foregroundStyle(theme.muted).lineLimit(1)
+            Button(action: close) {
+                HStack(spacing: 7) {
+                    Text("退出全屏")
+                    Text("Esc").font(.caption.monospaced()).foregroundStyle(theme.muted)
+                }
             }
-            if let running = studio.matrixRotationSettings {
-                Label("\(running.scope.title) · \(running.random ? "随机" : "顺序") · 每 \(running.minutes) 分钟 · 应用开启期间",
-                      systemImage: "clock.arrow.circlepath").font(.caption).foregroundStyle(theme.accentText)
-            } else {
-                Text("整组更新保持 A/B 配对；单槽更新不改另一槽。随机每次独立抽取，可能重复。")
-                    .font(.caption).foregroundStyle(theme.muted)
-            }
+            .accessibilityLabel("退出全屏，返回素材库")
+            .accessibilityIdentifier("oled-matrix-close")
+            .help("退出应用内全屏（Esc）")
         }
-        .padding(12).inspectorCard(theme)
+        .padding(.leading, 70)
+        .frame(minHeight: 34)
     }
 
-    private var ready: Bool {
-        studio.canApplyMatrix && rows.contains { studio.matrixEligible($0, scope: scope) }
+    private func slotSummary(_ title: String, slot: String, color: Color) -> some View {
+        let name = studio.assignedAsset(slot)?.name ?? (studio.isPlaylistSlot(slot) ? "播放列表" : "未分配素材")
+        let status = slotStatus(slot, color: color)
+        return HStack(spacing: 10) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(color)
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(color.opacity(0.10), in: .rect(cornerRadius: 6))
+            Text(name).fontWeight(.medium).lineLimit(1).help(name)
+            Spacer(minLength: 8)
+            if let status {
+                Label(status.title, systemImage: status.icon)
+                    .font(.caption).foregroundStyle(status.color).fixedSize()
+            }
+        }
+        .padding(8).frame(minWidth: 0, maxWidth: .infinity).inspectorCard(theme)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func slotStatus(_ slot: String, color: Color) -> (title: String, icon: String, color: Color)? {
+        if case .uploading = studio.syncJob?.items.first(where: { $0.slotID == slot })?.state {
+            return ("同步中", "arrow.triangle.2.circlepath", color)
+        }
+        if studio.interruptedSlots.contains(slot) {
+            return ("同步中断", "exclamationmark.triangle", theme.emphasisText)
+        }
+        if studio.isOledSynced(slot) { return ("已同步", "checkmark.circle.fill", color) }
+        if studio.assignedAsset(slot) != nil || studio.isPlaylistSlot(slot) {
+            return ("待同步", "clock", theme.muted)
+        }
+        return nil
+    }
+
+    private func libraryBar(visibleCount: Int) -> some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(theme.muted).accessibilityHidden(true)
+                TextField("搜索组名、A 或 B 素材", text: $query)
+                    .textFieldStyle(.plain).focused($searchFocused)
+                    .accessibilityIdentifier("oled-matrix-search")
+                if !query.isEmpty {
+                    Button("清空搜索", systemImage: "xmark.circle.fill") { query = "" }
+                        .labelStyle(.iconOnly).buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7).inspectorCard(theme)
+            .frame(maxWidth: .infinity)
+            .disabled(draft != nil)
+            Text(visibleCount == rows.count ? "\(rows.count) 组" : "\(visibleCount) / \(rows.count) 组")
+                .font(.caption.monospacedDigit()).foregroundStyle(theme.muted)
+            Menu {
+                Button("导入文件或文件夹…") { chooseOledMedia(studio: studio) }
+                Button("导入素材包…") { chooseOledMedia(studio: studio, packagesOnly: true) }
+            } label: {
+                Label("导入", systemImage: "square.and.arrow.down")
+            }.fixedSize().disabled(studio.importMediaTask != nil || draft != nil)
+            Menu {
+                Button("导出所有配对…") { studio.exportMatrixPackage(rows) }.disabled(rows.isEmpty)
+                Button("导出完整素材库…") { studio.exportOledPackage() }.disabled(studio.assets.isEmpty)
+            } label: {
+                Label("导出", systemImage: "square.and.arrow.up")
+            }.fixedSize()
+            Button("按名称配对") { studio.pairExistingMatrixAssets() }
+                .disabled(studio.displayAssets.isEmpty || studio.importMediaTask != nil || draft != nil)
+            ThemedPrimaryButton("新建配对", icon: "plus") {
+                searchFocused = false
+                draft = .init(name: "", a: "", b: "")
+            }
+            .disabled(studio.displayAssets.isEmpty || draft != nil)
+            .accessibilityIdentifier("oled-matrix-create")
+        }
+    }
+
+    private var columns: some View {
+        HStack(spacing: 14) {
+            Text("配对组").frame(width: groupWidth, alignment: .leading)
+            Text("槽 A").frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(theme.accentText)
+            Text("槽 B").frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .foregroundStyle(theme.emphasisText)
+            Text("操作").frame(width: actionWidth, alignment: .leading)
+        }
+        .font(.caption.weight(.semibold)).foregroundStyle(theme.muted)
+        .padding(.horizontal, 12).accessibilityHidden(true)
     }
 
     private func matrixRow(_ row: OledAssetPair, lookup: [String: OledAssetSummary]) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(row.name).lineLimit(1).fontWeight(.semibold).help(row.name)
-                if studio.matrixLastRow[.pair] == row.id { Text("上次整组").font(.caption2).foregroundStyle(theme.accentText) }
-            }.frame(width: 135, alignment: .leading)
+                if studio.matrixLastRow[.pair] == row.id {
+                    Text("上次整组应用").font(.caption2).foregroundStyle(theme.accentText)
+                }
+            }.frame(width: groupWidth, alignment: .leading)
             cell(lookup[row.a], slot: studio.matrixSlots?.a)
             cell(lookup[row.b], slot: studio.matrixSlots?.b)
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 Button("应用 A+B") { studio.applyMatrixPair(row, scope: .pair) }
                     .disabled(!studio.canApplyMatrix || !studio.matrixEligible(row, scope: .pair))
-                    .help("一键同步两个槽位；硬件分别写入，失败时不显示整组成功")
+                    .help("同步两个槽位。若正在定时更新，将停止定时更新。")
+                Button("编辑 \(row.name)", systemImage: "pencil") {
+                    searchFocused = false
+                    draft = row
+                }.labelStyle(.iconOnly).help("编辑配对")
                 Menu {
-                    Button("编辑配对…") { draft = row }
                     Button("仅应用 A") { studio.applyMatrixPair(row, scope: .a) }
                         .disabled(!studio.canApplyMatrix || !studio.matrixEligible(row, scope: .a))
                     Button("仅应用 B") { studio.applyMatrixPair(row, scope: .b) }
@@ -175,10 +227,28 @@ private struct OledMatrixSheet: View {
                         .disabled(lookup[row.a] == nil || lookup[row.b] == nil)
                     Button("拆散配对…", role: .destructive) { removing = row }
                 } label: {
-                    Image(systemName: "ellipsis.circle").accessibilityLabel("配对操作")
-                }.menuIndicator(.hidden).fixedSize()
-            }.frame(width: 114, alignment: .leading)
-        }.padding(8).inspectorCard(theme)
+                    Image(systemName: "ellipsis.circle")
+                }.menuIndicator(.hidden).fixedSize().accessibilityLabel("\(row.name) 的配对操作")
+            }.frame(width: actionWidth, alignment: .leading)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .frame(minHeight: 82)
+        .inspectorCard(theme, selected: studio.matrixLastRow[.pair] == row.id)
+        .disabled(draft != nil)
+    }
+
+    private func editor(_ draft: OledAssetPair, media: [OledAssetSummary], isNew: Bool) -> some View {
+        OledPairEditor(initial: draft, assets: media, existing: rows, isNew: isNew,
+                       cancel: { self.draft = nil }) { updated in
+            if let index = studio.oledAssetPairs.firstIndex(where: { $0.id == updated.id }) {
+                studio.oledAssetPairs[index] = updated
+            } else {
+                _ = studio.addMatrixPairs([updated])
+                query = ""
+            }
+            self.draft = nil
+        }
+        .id(draft.id)
     }
 
     private func move(_ row: OledAssetPair, by delta: Int) {
@@ -187,10 +257,11 @@ private struct OledMatrixSheet: View {
     }
 
     private func cell(_ asset: OledAssetSummary?, slot: String?) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 10) {
             if let asset {
-                OledPoster(cache: studio.posters, asset: asset, spec: spec).frame(width: 56)
-                VStack(alignment: .leading, spacing: 2) {
+                OledPoster(cache: studio.posters, asset: asset, spec: spec)
+                    .containerRelativeFrame(.horizontal) { width, _ in min(200, max(120, width * 0.145)) }
+                VStack(alignment: .leading, spacing: 3) {
                     Text(asset.name).lineLimit(1).help(asset.name)
                     if let slot, studio.assignedAsset(slot)?.id == asset.id {
                         let synced = studio.isOledSynced(slot)
@@ -199,37 +270,87 @@ private struct OledMatrixSheet: View {
                     }
                 }
             } else {
-                Text("素材缺失 · 可编辑").font(.caption).foregroundStyle(.orange)
+                Label("素材缺失 · 可编辑", systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(theme.emphasisText)
             }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder private var footer: some View {
-        if studio.isUploading {
-            HStack {
+    private var rotationBar: some View {
+        let eligible = rows.filter { studio.matrixEligible($0, scope: scope) }
+        let count = OledMatrixSelection.candidates(eligible, for: scope).count
+        let ready = studio.canApplyMatrix && count > 0 && draft == nil
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                StudioSectionTitle(title: "快速更新", icon: "repeat")
+                Picker("更新范围", selection: $scope) {
+                    ForEach(OledMatrixScope.allCases) { Text($0.title).tag($0) }
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 244).disabled(studio.matrixRotating)
+                Picker("取样方式", selection: $random) {
+                    Text("顺序").tag(false)
+                    Text("随机").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 112).disabled(studio.matrixRotating)
+                Button(random ? "随机一次" : "顺序下一次") { studio.changeMatrix(scope: scope, random: random) }
+                    .disabled(!ready || studio.matrixRotating)
+                Spacer()
+                Picker("时间间隔", selection: $minutes) {
+                    ForEach([2, 5, 10, 15, 30, 60], id: \.self) { value in Text("每 \(value) 分钟").tag(value) }
+                }.labelsHidden().frame(width: 105).disabled(studio.matrixRotating)
+                if studio.matrixRotating {
+                    ThemedSecondaryButton("停止轮播") { studio.stopMatrixRotation() }
+                } else {
+                    ThemedPrimaryButton("开始轮播", icon: "timer") {
+                        studio.changeMatrix(scope: scope, random: random, every: minutes)
+                    }
+                    .disabled(!ready || count < 2)
+                    .help("定时至少需要两个不同的可用候选")
+                }
+            }
+            rotationStatus(count: count)
+        }
+        .padding(12).inspectorCard(theme, radius: 12)
+    }
+
+    private func rotationStatus(count: Int) -> some View {
+        HStack(spacing: 8) {
+            if studio.isUploading {
                 ProgressView().controlSize(.small)
                 Text("正在同步槽位…")
-                Spacer()
                 Button("取消本次同步") { studio.stopMatrixRotation(); studio.cancelUpload() }
-            }.font(.caption)
-        } else if let message = studio.message {
-            Text(message).font(.caption).foregroundStyle(theme.muted).lineLimit(2)
+            } else if let running = studio.matrixRotationSettings {
+                Label("\(running.scope.title) · \(running.random ? "随机" : "顺序") · 每 \(running.minutes) 分钟 · 应用开启期间",
+                      systemImage: "clock.arrow.circlepath").foregroundStyle(theme.accentText)
+            } else {
+                Text("\(count) 个可用候选 · 单槽不改变另一槽 · 随机允许重复 · 搜索不改变更新范围")
+            }
+            if studio.importMediaTask != nil {
+                Label("正在导入素材…", systemImage: "square.and.arrow.down")
+            }
+            Spacer(minLength: 0)
+            if let message = studio.message { Text(message).lineLimit(1).help(message) }
         }
+        .font(.caption).foregroundStyle(theme.muted)
+        .frame(minHeight: 24)
     }
 }
 
 private struct OledPairEditor: View {
     @Environment(\.studioTheme) private var theme
-    @Environment(\.dismiss) private var dismiss
     let assets: [OledAssetSummary]
     let existing: [OledAssetPair]
+    let isNew: Bool
+    let cancel: () -> Void
     let save: (OledAssetPair) -> Void
     @State private var row: OledAssetPair
     @State private var assetQuery = ""
+    @FocusState private var editingName: Bool
 
-    init(initial: OledAssetPair, assets: [OledAssetSummary], existing: [OledAssetPair], save: @escaping (OledAssetPair) -> Void) {
+    init(initial: OledAssetPair, assets: [OledAssetSummary], existing: [OledAssetPair], isNew: Bool,
+         cancel: @escaping () -> Void, save: @escaping (OledAssetPair) -> Void) {
         self.assets = assets
         self.existing = existing
+        self.isNew = isNew
+        self.cancel = cancel
         self.save = save
         _row = State(initialValue: initial)
     }
@@ -237,28 +358,34 @@ private struct OledPairEditor: View {
     var body: some View {
         let ids = Set(assets.map(\.id))
         let identical = existing.contains { $0.id != row.id && $0.a == row.a && $0.b == row.b }
-        VStack(alignment: .leading, spacing: 13) {
-            StudioSectionTitle(title: "编辑 A/B 配对", icon: "rectangle.split.2x1")
-            TextField("组名", text: $row.name).textFieldStyle(.roundedBorder)
-            TextField("筛选可选素材（A、B 可独立选择）", text: $assetQuery).textFieldStyle(.roundedBorder)
-            picker("槽 A", selection: $row.a, valid: ids.contains(row.a))
-            picker("槽 B", selection: $row.b, valid: ids.contains(row.b))
-            Button("交换 A 与 B", systemImage: "arrow.left.arrow.right") {
-                let oldA = row.a
-                row.a = row.b
-                row.b = oldA
-            }.disabled(row.a == row.b)
-            if identical { Text("这两个素材已经按相同顺序配对。").font(.caption).foregroundStyle(.orange) }
-            HStack {
-                Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                ThemedPrimaryButton("保存配对", icon: "checkmark") {
-                    row.name = row.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    save(row)
-                }.disabled(row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                           || !ids.contains(row.a) || !ids.contains(row.b) || identical)
+        let name = row.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                StudioSectionTitle(title: isNew ? "新建配对" : "编辑配对", icon: "rectangle.split.2x1")
+                TextField("组名", text: $row.name).textFieldStyle(.roundedBorder).focused($editingName)
+                TextField("筛选可选素材", text: $assetQuery).textFieldStyle(.roundedBorder)
             }
-        }.padding(20).frame(width: 420).foregroundStyle(theme.text).background(theme.surface)
+            HStack(spacing: 10) {
+                picker("槽 A", selection: $row.a, valid: ids.contains(row.a)).frame(maxWidth: .infinity)
+                Button("交换 A 与 B", systemImage: "arrow.left.arrow.right") {
+                    let oldA = row.a
+                    row.a = row.b
+                    row.b = oldA
+                }.labelStyle(.iconOnly).help("交换 A 与 B").disabled(row.a == row.b)
+                picker("槽 B", selection: $row.b, valid: ids.contains(row.b)).frame(maxWidth: .infinity)
+                Button("取消", action: cancel)
+                ThemedPrimaryButton("保存配对", icon: "checkmark") {
+                    row.name = name
+                    save(row)
+                }.disabled(name.isEmpty || !ids.contains(row.a) || !ids.contains(row.b) || identical)
+            }
+            if identical {
+                Text("这两个素材已经按相同顺序配对。").font(.caption).foregroundStyle(theme.emphasisText)
+            }
+        }
+        .padding(12).inspectorCard(theme, selected: true)
+        .onAppear { editingName = true }
+        .accessibilityIdentifier("oled-matrix-editor")
     }
 
     private func picker(_ title: String, selection: Binding<String>, valid: Bool) -> some View {

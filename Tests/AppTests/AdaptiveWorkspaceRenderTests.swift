@@ -91,6 +91,49 @@ struct AdaptiveWorkspaceRenderTests {
     }
 
     @Test(.serialized, arguments: AppTheme.allCases)
+    func oledMatrixFitsMainWindowWithoutWriting(theme: AppTheme) async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "MatrixRender.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let template = try #require(TemplateRegistry(overrideDirectory: root).load().templates.first {
+            $0.id == "asus.rog.azoth-extreme-se.ansi"
+        })
+        let spec = try #require(template.oled)
+        let device = try SimulatedDevice(template: template, uploadStepDelay: .zero)
+        let studio = StudioModel(workspaceNotifications: NotificationCenter(), defaults: defaults,
+                                 library: .init(directory: root))
+        studio.demo = true
+        let choice = StudioModel.DeviceChoice(id: UUID(), device: device)
+        studio.choices = [choice]
+        studio.selection = choice.id
+        studio.assets = OledAssetRepository.builtIns
+        defer { studio.statusTask?.cancel() }
+
+        let before = await device.snapshot()
+        let view = OledMatrixWorkspace(studio: studio, spec: spec, close: {})
+        try await check(view, theme, "OLED 矩阵空状态", 1110, 660)
+
+        let a = try #require(studio.displayAssets.first)
+        let b = try #require(studio.displayAssets.dropFirst().first)
+        studio.oledAssetPairs = [
+            .init(name: "夜间推进 · A/B", a: a.id, b: b.id),
+            .init(name: "长名称与失效素材 · 允许重新配对", a: b.id, b: "missing"),
+        ]
+        studio.slotAssignments = ["A": a.id]
+        try await check(view, theme, "OLED 矩阵", 1110, 660)
+        try await check(view, theme, "OLED 矩阵宽视图", 1440, 810)
+        let after = await device.snapshot()
+        #expect(after.oledSlots == before.oledSlots)
+        #expect(studio.slotAssignments == ["A": a.id])
+        #expect(studio.matrixRotationTask == nil)
+    }
+
+    @Test(.serialized, arguments: AppTheme.allCases)
     func adaptiveWorkspaces(theme: AppTheme) async throws {
         _ = NSApplication.shared
         // Use only bundled templates and in-memory devices. Don't start discovery,

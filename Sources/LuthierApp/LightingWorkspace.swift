@@ -36,6 +36,7 @@ struct LightingWorkspace: View {
     @Environment(\.studioTheme) private var theme
     @Environment(\.undoManager) private var windowUndo
     let studio: StudioModel
+    let onOpenOledMatrix: (() -> Void)?
     @State private var page: Page
     @State private var tool = Tool.brush
     private enum Start: String, CaseIterable {
@@ -63,8 +64,9 @@ struct LightingWorkspace: View {
     @State private var undoRevision = 0
     @State private var ripples: [KeyRipple] = []
 
-    init(studio: StudioModel, initialPage: Page? = nil) {
+    init(studio: StudioModel, initialPage: Page? = nil, onOpenOledMatrix: (() -> Void)? = nil) {
         self.studio = studio
+        self.onOpenOledMatrix = onOpenOledMatrix
         _page = State(initialValue: initialPage ?? (studio.dynamicEffectDescriptors.isEmpty ? .live : .onboard))
     }
 
@@ -113,10 +115,11 @@ struct LightingWorkspace: View {
             else if page == .frames { timeline }
         } inspector: {
             if page == .oled, let spec = template.oled {
-                VStack(alignment: .leading, spacing: 12) { OledInspector(studio: studio, spec: spec) }
-                    .modifier(OledPreviewBinding(studio: studio, spec: spec))
-            }
-            else { lightInspector(template) }
+                VStack(alignment: .leading, spacing: 12) {
+                    OledInspector(studio: studio, spec: spec, onOpenMatrix: onOpenOledMatrix)
+                }
+                .modifier(OledPreviewBinding(studio: studio, spec: spec))
+            } else { lightInspector(template) }
         } inspectorFooter: {
             if page == .oled, template.oled != nil, studio.capability((any OledSlots).self) != nil {
                 OledSyncFooter(studio: studio)
