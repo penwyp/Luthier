@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Luthier · 打字练习</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="studio.css"></head>
+<body>
+<header>
+<div class="brand"><svg class="logo" viewBox="0 0 36 36" fill="none" aria-hidden="true"><g transform="translate(5 4) skewX(-10)" fill="currentColor"><rect x="3" y="6" width="6" height="21" rx="2.5"/><rect x="12" y="1" width="6" height="19" rx="2.5"/><rect x="21" y="5" width="6" height="15" rx="2.5"/><rect x="12" y="23" width="15" height="5" rx="2.3"/></g></svg>Luthier<small>TYPING</small></div>
+<nav><button data-go="train" class="active"><i data-i="keys"></i>练习</button><button data-go="library"><i data-i="books"></i>素材库</button><button data-go="history"><i data-i="chart"></i>记录</button></nav>
+<div class="toptools"><button id="sound" title="键音设置"></button><span class="sep"></span><button class="square" aria-label="练习设置" id="settings" title="练习设置"><i data-i="sliders"></i></button><button class="square" id="full" title="全屏" aria-label="全屏"><i data-i="full"></i></button></div>
+</header>
+<main>
+<section id="train">
+<div class="row lessonbar"><div class="heading"><button id="choose" title="切换素材"><span class="book" id="book"></span><span id="title"></span><span class="chev"><i data-i="down"></i></span></button><button class="square" id="source" title="查看来源" hidden><i data-i="news"></i></button><button class="square" id="reset" aria-label="重新练习" title="从头练习"><i data-i="reset"></i></button></div>
+<div class="stats"><span id="streak" hidden></span><div class="stat"><b id="wpm">0</b><span id="unit">WPM</span></div><div class="stat"><b id="acc">—</b><span>准确率</span></div><div class="stat"><i data-i="clock"></i><b id="time">00:00</b></div></div></div>
+<div id="reading"><div id="reward" aria-hidden="true"></div><div id="paper" aria-label="练习文本"><div id="words"></div></div></div>
+<div class="progress"><div class="track"><i id="bar"></i></div><span id="count"></span></div>
+
+<div class="board"><svg id="keyboard" viewBox="0 0 1080 520" role="img" aria-label="75% ANSI 键盘，点按可输入"></svg><svg id="hands" viewBox="0 0 1080 520" aria-hidden="true"></svg><svg id="front" viewBox="0 0 1080 520" aria-hidden="true" style="pointer-events:none"></svg></div>
+<div class="foot"><div class="flex"><i data-i="keys"></i><span>ROG Azoth Extreme SE</span><span class="dim">/</span><span>75% ANSI</span></div><div class="flex"><span class="desk" id="status"></span><button id="pause"><kbd>Esc</kbd> 暂停</button></div></div>
+
+</section>
+<section id="library" class="page" hidden>
+<div class="row"><div><h1>素材库</h1><span class="muted" id="libInfo"></span></div><div class="flex"><button id="digest" class="ghost"><i data-i="news"></i>每日精选</button><button id="export" class="ghost"><i data-i="download"></i>导出自建库</button><button class="primary" id="import"><i data-i="plus"></i>导入素材</button></div></div>
+<div id="dailyPanel" hidden></div><div class="row filters"><div class="tabs" id="tabs"></div><div class="search"><i data-i="search"></i><input id="query" placeholder="搜索标题、正文或命令" type="search"></div></div><div class="listing" id="list"></div>
+</section>
+<section class="page" id="history" hidden><div class="row"><div><h1>练习记录</h1><span class="muted">保留最近 500 次已完成的练习。</span></div><button class="ghost" id="clear">清空记录</button></div><div id="records"></div></section>
+</main>
+<dialog id="prefs"><div class="row"><h2>练习设置</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>
+<div class="row field"><span>指法引导</span><select id="level"><option value="both">双手引导</option><option value="keys">仅亮键</option><option value="off">关闭提示</option></select></div>
+<div class="row field"><span>双手不透明度</span><input id="opacity" type="range" min="25" max="100"></div>
+<label class="row field">连击星光<input id="cheer" type="checkbox"></label>
+<div class="row field"><span>修饰键标注</span><select id="layout"><option value="mac">macOS</option><option value="pc">Windows</option></select></div>
+<label class="row field">要求对侧 Shift<input id="strict" type="checkbox"></label>
+<div class="dialogfoot"><button class="primary" data-close>完成</button></div></dialog>
+<dialog id="audioSet"><div class="row"><h2>敲击声音</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>
+<div class="row field">音色<select id="tone"><option value="wood">沉木</option><option value="clear">清脆</option><option value="soft">轻柔</option><option value="off">静音</option></select></div>
+<div class="row field">音量<input id="volume" type="range" min="0" max="100"></div>
+<label class="row field">释放回弹声<input id="up" type="checkbox"></label><label class="row field">错键提示音<input id="errorSound" type="checkbox"></label>
+<p>合成键音，空格、回车和字母键有不同的音高与余响。</p><div class="dialogfoot"><button id="try" class="ghost"><i data-i="sound"></i>试听</button><button class="primary" data-close>完成</button></div></dialog>
+<dialog id="importer"><div class="row"><h2>导入素材</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>
+<p>直接粘贴，或多选 UTF-8 文件。所有内容只作为文本练习，命令不会运行。请先移除密码、令牌与内部地址。</p>
+<div class="stack"><div class="row"><select id="kind"><option>文章</option><option>命令</option><option>代码</option><option>指法</option></select><input id="name" type="text" maxlength="100" placeholder="标题或批次名（可选）"></div>
+<textarea id="paste" rows="8" spellcheck="false" placeholder="粘贴中文或英文正文…"></textarea>
+<div class="row"><input hidden type="file" multiple id="files" accept=".txt,.md,.sh,.go,.py,.sql,.yaml,.yml,.js,.json"><button id="pick" class="ghost"><i data-i="upload"></i>选择文件</button><span id="fileNames" class="muted">TXT / MD / SH / JSON 等</span></div>
+<label class="flex"><input id="split" type="checkbox">每个非空行单独入库</label></div>
+<div class="note" id="rule"></div><p id="importNote"></p>
+<div class="dialogfoot"><button class="ghost" data-close>取消</button><button class="primary" id="save">确认入库</button></div></dialog>
+<dialog id="dailySettings">
+<div class="row"><h2>每日精选</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>
+<p>只保留有来源、值得读的短文。没有符合条件的内容就留空。</p>
+<label class="row field">每日更新<input type="checkbox" id="dailyOn"></label>
+<div class="field"><label for="topics">关注的话题</label><input style="width:100%" id="topics" placeholder="AI、开发工具、系统工程"></div>
+<div class="row field">正文语言<select id="lang"><option value="en">English</option><option value="zh">简体中文</option></select></div>
+<div class="row field">每天最多<select id="amount"><option value="1">1 篇</option><option value="2">2 篇</option><option value="3">3 篇</option></select></div>
+<p id="dailyState"></p><div class="dialogfoot"><button id="folder" hidden>打开交换目录</button><button id="saveDaily" class="primary">保存</button></div>
+</dialog>
+<dialog id="summary"><div class="row"><h2 id="sumTitle"></h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div><p id="sumName"></p><div id="summaryBody"></div><div class="dialogfoot" id="actions"></div></dialog>
+<div id="toast" hidden role="status"></div>
+<script src="layout.js"></script>
+<script src="lessons.js"></script>
+<script src="hands.js"></script>
+<script src="ime.js"></script>
+<script src="practice.js"></script>
+<script src="studio.js"></script>
+</body></html>

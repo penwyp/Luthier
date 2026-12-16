@@ -1,0 +1,539 @@
+const $=id=>document.getElementById(id),all=s=>[...document.querySelectorAll(s)];
+const icons={
+ star:'M12 2l3.1 6.5 7.1.9-5.2 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5.2-5 7.1-.9z',
+ like:'M8 10l4-5 1-3q4 0 2 7h5q2 0 1 4l-2 6q0 2-3 2H8zm-5 0h5v11H3z',
+ news:'M4 4h16v16H4zM7 8h10M7 12h4m3 0h3M7 16h4m3 0h3',
+ shrink:'M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4',
+keys:'M3 5h18q1 0 1 1v12q0 1-1 1H3q-1 0-1-1V6q0-1 1-1M6 9h.2m3.8 0h.2m3.8 0h.2m3.8 0h.2M6 12h.2m3.8 0h.2m3.8 0h.2m3.8 0h.2M8 15h8',
+books:'M4 4v16m4-16v16M12 5l4-1 4 15-4 1z',chart:'M4 20V10m7 10V4m7 16v-7',sliders:'M3 6h4m4 0h10M3 12h10m4 0h4M3 18h3m4 0h11M7 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+full:'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
+sound:'M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8M19 5q6 7 0 14',mute:'M3 9h4l5-4v14l-5-4H3zM16 10l5 5m0-5-5 5',
+down:'M6 9l6 6 6-6',reset:'M3 4v6h6M3 10a9 9 0 1 1 1 7',
+clock:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2',close:'M6 6l12 12M18 6 6 18',
+download:'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',upload:'M12 3v12m-5-7 5-5 5 5M4 16v4h16v-4',plus:'M4 12h16M12 4v16',
+search:'M10 3a7 7 0 1 0 0 14 7 7 0 1 0 0-14m5 12 6 6',文章:'M12 6q-3-3-10-2v15q7-1 10 2 3-3 10-2V4q-7-1-10 2v15',命令:'M4 6l6 6-6 6m8 0h8',代码:'M7 7l-5 5 5 5m10-10 5 5-5 5M14 4l-4 16',
+指法:'M6 12V5.5a1.5 1.5 0 0 1 3 0V11 3.5a1.5 1.5 0 0 1 3 0V11 4.5a1.5 1.5 0 0 1 3 0V11 7a1.5 1.5 0 0 1 3 0v8q0 7-6 7-4 0-6-4l-3-5q-1-3 2-2l2 2',play:'M6 4l13 8-13 8z',stop:'M6 6h12v12H6z',trash:'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',next:'M9 5l7 7-7 7'
+};
+function icon(s){return `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[s]}"/></svg>`}
+all('[data-i]').forEach(n=>n.outerHTML=icon(n.dataset.i));
+const esc=t=>String(t).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+let toastTimer;function toast(t){clearTimeout(toastTimer);$('toast').textContent=t;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,2700)}
+
+const native=!!window.webkit?.messageHandlers?.typing;
+function host(action,value=''){if(native)window.webkit.messageHandlers.typing.postMessage({action,value})}
+let durable=true,today=[];
+window.typingError=(message)=>{
+ if($('dailySettings').open)$('dailyState').textContent=message;
+ else if($('summary').open){const note=document.createElement('p');note.textContent=message;$('summaryBody').append(note)}
+ else toast(message)
+};
+function get(k,def){
+ try{return native?(window.initialTyping?.[k]??def):(JSON.parse(localStorage.getItem('luthier.typing.1.'+k))??def)}
+ catch{durable=false;return def}
+}
+function put(k,v){
+ try{
+  if(native)host(k,JSON.stringify(v));
+  else localStorage.setItem('luthier.typing.1.'+k,JSON.stringify(v));
+  return true
+ }catch{durable=false;return false}
+}
+let prefs={level:'both',opacity:98,cheer:true,layout:'mac',strict:false,tone:'wood',volume:55,up:true,errorSound:true,...get('prefs',{})};
+const cats=['文章','命令','代码','指法'];
+let custom=get('custom',[]),records=get('records',[]),category='全部',page='train';
+const library=()=>[...custom,...seedLessons];
+const refs={},shiftSet=new Set();
+function buildKeys(){
+let shapes=`<defs>
+<linearGradient id="chassis" x2="0" y2="1"><stop stop-color="#3b434c"/><stop offset=".05" stop-color="#222932"/><stop offset=".94" stop-color="#1a2026"/><stop offset="1" stop-color="#363c44"/></linearGradient>
+<linearGradient id="cap" x2="0.12" y2="1"><stop stop-color="#3c4550"/><stop offset="1" stop-color="#2c333d"/></linearGradient>
+<linearGradient id="lit" x2="0" y2="1"><stop stop-color="#b0ffe4"/><stop offset="1" stop-color="#64debb"/></linearGradient>
+<linearGradient id="dial"><stop stop-color="#343c43"/><stop offset=".38" stop-color="#818a93"/><stop offset="1" stop-color="#2d353d"/></linearGradient></defs>
+<rect x="38" y="0" width="1004" height="396" rx="21" fill="#090b0f" stroke="#363e47"/>
+<rect x="38" y="0" width="1004" height="390" rx="20" fill="url(#chassis)" stroke="#505a66"/>
+<rect x="49" y="10" width="982" height="369" rx="12" fill="#10141a" stroke="#0c1016" stroke-width="3"/>
+<rect x="890" y="16" width="98" height="44" rx="7" fill="#090d11" stroke="#2a3039"/>
+<g stroke="#76e5c5" stroke-width="3" stroke-linecap="round" transform="translate(939 38)">`;
+[3,6,10,5,3,7,4,2,5].forEach((n,i)=>shapes+=`<path opacity=".75" d="M${(i-4)*6} -${n}v${n*2}"/>`);
+shapes+='</g><rect x="996" y="16" width="26" height="44" fill="url(#dial)" rx="6"/>';
+for(let y=21;y<58;y+=4)shapes+=`<path d="M998 ${y}h22" stroke="#161a20" stroke-width="1.4"/>`;
+for(let {x,y,w,h,code,label,high} of keys){
+ const small=label.length>1||code.startsWith('F')||code==='Space',home=code==='KeyF'||code==='KeyJ';
+ shapes+=`<g class="key" data-code="${code}" transform="translate(${x} ${y})"><rect class="base" x="${-w/2-1}" y="${-h/2}" width="${w+2}" height="${h+1}" rx="8"/><g class="top"><rect class="cap" x="${-w/2+1}" y="${-h/2+.5}" width="${w-2}" height="${h-5}" rx="7"/>
+ <text class="legend main ${small?'small':''}" y="${high?7:-2}">${esc(label)}</text>
+ ${high?`<text class="legend sub" y="-13">${esc(high)}</text>`:''}
+ ${home?'<rect x="-8" y="14" width="16" height="2.4" rx="1.2" fill="#a6b7c8"/>':''}</g></g>`
+}
+$('keyboard').innerHTML=shapes;
+all('.key').forEach(k=>refs[k.dataset.code]=k)
+}
+buildKeys();
+const hands=makeHands($('hands'),centers);
+const fingerMap={};
+['QAZ1','WSX2','EDC3','RFVTGB45','','P0','OL9','IK8','UJMYHN67',''].forEach((s,i)=>{for(let c of s)fingerMap[byChar[c][0]]=i});
+Object.assign(fingerMap,{Backquote:0,Space:9,Comma:7,Period:6,ShiftLeft:0,ShiftRight:5});
+
+const finger=c=>fingerMap[c]??5;
+function applyLayout(){
+ for(const key of keys)if(key.mac)refs[key.code].querySelector('.main').textContent=prefs.layout==='mac'?key.mac:key.label;
+}
+function combo(ch){let [code,shift]=byChar[ch]||[];return [code,shift?(finger(code)<5?'ShiftRight':'ShiftLeft'):null]}
+let ctx,noise;
+function enableAudio(){
+ if(prefs.tone==='off'||!prefs.volume)return;
+ try{
+ if(!ctx){
+ ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+ noise=ctx.createBuffer(1,Math.ceil(ctx.sampleRate*.12),ctx.sampleRate);
+ let a=noise.getChannelData(0);for(let i=0;i<a.length;i++)a[i]=Math.random()*2-1;
+ }
+ if(ctx.state==='suspended')ctx.resume().catch(()=>{})
+ }catch{toast('当前浏览器无法播放 Web Audio 键音')}
+}
+function clickKey(c,up=false,wrong=false){
+ if(!ctx||prefs.tone==='off'||!prefs.volume||up&&!prefs.up)return;
+ const t=ctx.currentTime, a=prefs.volume/100*(up?.38:1),freq=({wood:390,clear:760,soft:290})[prefs.tone]*(up?1.45:1)*(c==='Space'?.57:c==='Enter'?.77:c?.startsWith('Shift')?.82:1)*(.966+Math.random()*.07);
+ const soft=prefs.tone==='soft',l=up?.023:soft?.04:c==='Space'?.078:.052;
+ function env(src,start,duration,v){
+ let g=ctx.createGain();g.gain.setValueAtTime(.0001,start);g.gain.exponentialRampToValueAtTime(Math.max(.0002,v*a),start+.0013);g.gain.exponentialRampToValueAtTime(.0001,start+duration);src.connect(g);g.connect(ctx.destination)}
+ function ring(f,v,start,dt){
+ let o=ctx.createOscillator();o.frequency.setValueAtTime(f*1.16,start);o.frequency.exponentialRampToValueAtTime(f,start+dt*.55);env(o,start,dt,v);o.start(start);o.stop(start+dt+.002)}
+ ring(freq,.32,t,l);ring(freq*2.4,.12,t+.002,l*.67);ring(freq*.61,.14,t+.004,l*1.1);
+ let b=ctx.createBufferSource(),filter=ctx.createBiquadFilter();filter.type='bandpass';filter.frequency.value=soft?1600:prefs.tone==='wood'?3200:6100;filter.Q.value=.7;b.buffer=noise;b.connect(filter);env(filter,t,up?.016:.033,soft?.16:.63);b.start(t,Math.random()*.025);b.stop(t+.05);
+ if(wrong&&prefs.errorSound){ring(182,.29,t+.018,.124);ring(141,.24,t+.088,.116)}
+}
+
+
+
+// A session is entirely local. Only completed aggregates leave this view.
+let lesson, run=emptyRun(), queue=[], started=null, elapsed=0, completed=false;
+let lines=[], bad=false, virtualShift=null, held=new Set(),wrongTimer,previousLine=-1,releaseTimers=new Map();
+let visibleIds=[], pendingResult=null, idleTimer, returnHands;
+const ime=makeIME({
+  active:()=>!!lesson && onPage()&&!completed&&isZh(lesson),
+  attempt:ch=>attempt(ch,null),
+  blocked:()=>toast('练习区不支持粘贴')
+});
+function millis(){return elapsed+(started===null?0:performance.now()-started)}
+function freeze(){elapsed=millis();started=null;document.body.classList.remove('typing')}
+function tick(){
+ const t=millis(),zh=isZh(lesson);
+ $('wpm').textContent=completed||t>=1000?speedFor(run.idx,t,zh):0;
+ $('unit').textContent=zh?'字/分':'WPM';
+ $('acc').textContent=run.tries?Math.round(run.idx/run.tries*100)+'%':'—';
+ $('time').textContent=clock(t,completed)
+}
+function clock(t,exact=false){
+ if(exact&&t<1000)return (t/1000).toFixed(2)+' s';
+ let s=Math.floor(t/1000);
+ return [Math.floor(s/60),s%60].map(v=>(''+v).padStart(2,'0')).join(':')
+}
+setInterval(()=>{if(started!==null)tick()},300);
+
+function reward(){
+ const n=run.streak;
+ $('streak').hidden=!prefs.cheer||n<10;
+ $('streak').innerHTML=icon('star')+n;
+ if(!prefs.cheer||!milestone(n)||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+ const stage=$('reward'), caret=$('words').querySelector('.here');
+ if(!caret)return;
+ const a=caret.getBoundingClientRect(),r=stage.getBoundingClientRect();
+ const x=Math.min(r.width-71,Math.max(71,a.left-r.left+a.width/2));
+ stage.replaceChildren();
+ const big=n>=25;
+ for(let i=0;i<(big?7:4);i++){
+  const el=document.createElement('i');
+  el.textContent=i%2?'✦':'★';el.style.left=x+'px';
+  el.style.fontSize=(10+Math.random()*7)+'px';stage.append(el);
+  const dx=(i%2?1:-1)*(big?40+i*6:13+i*8);
+  el.animate([{opacity:0,transform:'translate(-50%,0) scale(.35)'},
+    {opacity:1,offset:.24},{opacity:0,transform:`translate(${dx}px, -${22+Math.random()*18}px) rotate(${dx*1.5}deg) scale(.85)`}],
+   {duration:790,delay:i*30,fill:'both',easing:'ease-out'}).onfinish=()=>el.remove()
+ }
+ if(big){
+  const b=document.createElement('b');b.innerHTML=icon('like')+n;b.style.left=x+'px';stage.append(b);
+  b.animate([{opacity:0,transform:'translate(-50%,0)'},{opacity:1,offset:.18},{opacity:1,offset:.7},{opacity:0,transform:'translate(-50%,-31px)'}],{duration:1060,fill:'both'}).onfinish=()=>b.remove()
+ }
+}
+
+function measure(){
+ if(page!=='train'||!lesson)return;
+ const el=document.createElement('span');el.textContent=(isZh(lesson)?'中':'0').repeat(30);el.style.cssText='position:absolute;white-space:pre;visibility:hidden';$('paper').append(el);
+ const cols=Math.max(8,Math.floor(($('paper').clientWidth-4)/(el.getBoundingClientRect().width/30)));el.remove();
+ let s=lesson.text,i=0;lines=[];
+ while(i<s.length){
+  let part=s.slice(i,i+cols),n=part.indexOf('\n'),k=part.length;
+  if(n>=0)k=n+1;
+  else if(!isZh(lesson)&&i+k<s.length&&s[i+k]!==' '&&part.lastIndexOf(' ')>cols*.46)k=part.lastIndexOf(' ')+1;
+  lines.push([i,i+k]);i+=k
+ }
+ previousLine=-1;renderText()
+}
+function renderText(){
+ const s=lesson.text;
+ let l=lines.findIndex(([a,b])=>run.idx>=a&&run.idx<b);if(l<0)l=lines.length-1;
+ let top=Math.max(0,Math.min(l,lines.length-3));
+ function mark(v){return esc(v).replace(/\n/g,'<span class="return">↵</span>')}
+ const html=lines.slice(top,top+3).map(([a,b])=>{
+ let part=run.idx>=b?`<span class="ok">${mark(s.slice(a,b))}</span>`:run.idx<a?mark(s.slice(a,b)):`<span class="ok">${mark(s.slice(a,run.idx))}</span><span class="here${bad?' bad':''}">${esc(s[run.idx]===' '?'␣':s[run.idx]==='\n'?'↵':s[run.idx])}</span>${mark(s.slice(run.idx+1,b))}`;
+ return '<div>'+part+'</div>'}).join('');
+ $('words').innerHTML=html;
+ if(top>previousLine&&previousLine>=0&&!matchMedia('(prefers-reduced-motion: reduce)').matches)$('words').animate([{transform:'translateY(10px)'},{transform:'none'}],{duration:110});
+ previousLine=top;
+ $('count').textContent=run.idx+' / '+s.length;$('bar').style.width=(100*run.idx/s.length)+'%';
+}
+function highlight(){
+
+ const level=prefs.level,enabled=level!=='off';
+ const [code,shift]=isZh(lesson)?[]:combo(lesson.text[run.idx]);
+ hands.show(level==='both');$('hands').style.opacity=prefs.opacity/100;hands.cue(enabled?code:null,enabled?shift:null);
+ document.querySelectorAll('.key.expected').forEach(k=>k.classList.remove('expected'));
+ $('front').replaceChildren();
+ if(code&&enabled){
+ for(const c of [code,shift].filter(Boolean)){
+ const k=byCode[c],el=document.createElementNS('http://www.w3.org/2000/svg','text');
+ el.setAttribute('x',k.x);el.setAttribute('y',k.y-1);
+ el.setAttribute('text-anchor','middle');el.setAttribute('dominant-baseline','central');
+ el.setAttribute('style','font:'+ (k.label.length>1?'650 15px':'700 21px')+' -apple-system,BlinkMacSystemFont,Arial,sans-serif;fill:#0a4034;paint-order:stroke;stroke:#89efd4;stroke-width:2.4');
+ el.textContent=k.high?lesson.text[run.idx]:k.label;
+ $('front').append(el)
+ }}
+ if(code&&enabled){refs[code].classList.add('expected');if(shift)refs[shift].classList.add('expected')}
+}
+function showCurrent(){renderText();highlight();tick();ime.sync()}
+function lightShift(){
+ for(const c of ['ShiftLeft','ShiftRight'])refs[c].classList.toggle('held',shiftSet.has(c));
+ for(const k of keys)if(k.high){
+ let main=refs[k.code].querySelector('.main'),sub=refs[k.code].querySelector('.sub');
+ main.textContent=shiftSet.size?k.high:k.label;sub.textContent=shiftSet.size?k.label:k.high;
+ }
+}
+function keyDown(code,isBad=false){
+ if(!code)return;
+ if(releaseTimers.has(code)){clearTimeout(releaseTimers.get(code));releaseTimers.delete(code)}
+ held.add(code);refs[code]?.classList.add('down');hands.press(code);clickKey(code,false,isBad);
+ if(code.startsWith('Shift')){shiftSet.add(code);lightShift()}
+ if(isBad&&refs[code]){refs[code].classList.add('wrong');setTimeout(()=>refs[code].classList.remove('wrong'),220)}
+}
+function keyUp(code,quiet=false){
+ if(!held.delete(code))return;
+ if(code.startsWith('Shift')){shiftSet.delete(code);lightShift()}
+ if(!quiet)clickKey(code,true);hands.release(code);
+ const done=()=>{refs[code]?.classList.remove('down');releaseTimers.delete(code)};
+ if(quiet)done();else releaseTimers.set(code,setTimeout(done,55))
+}
+function flush(){clearTimeout(returnHands);for(let code of [...held])keyUp(code,true);virtualShift=null;shiftSet.clear();lightShift();clearTimeout(wrongTimer)}
+
+function loadLesson(item,sequence){
+ if(!item)return;
+ ime.cancel();flush();freeze();run=emptyRun();elapsed=0;lesson=item;completed=bad=false;
+ if(sequence)queue=sequence;
+ $('title').textContent=item.title;
+ $('source').hidden=!item.url;
+ $('streak').hidden=true;$('reward').replaceChildren();
+ $('paper').classList.toggle('han',isZh(item));
+ $('book').innerHTML=icon(item.category);
+ $('status').textContent=isZh(item)?'中文':'';
+ if(page!=='train')navigate('train');else{measure();highlight();tick();ime.sync()}
+}
+function attempt(ch,c){
+ if(completed)return false;
+ const goal=lesson.text[run.idx],[code,shift]=combo(goal);
+ const wrongSide=!isZh(lesson)&&prefs.strict&&((shift&&!shiftSet.has(shift))||code!==c);
+ if(started===null)started=performance.now();
+ bad=!scoreChar(run,goal,ch,!!wrongSide);
+ if(c)keyDown(c,bad);
+ else if(bad&&prefs.errorSound)clickKey('Enter',false,true);
+ clearTimeout(wrongTimer);clearTimeout(idleTimer);
+ document.body.classList.add('typing');
+ idleTimer=setTimeout(()=>document.body.classList.remove('typing'),1800);
+ $('status').textContent=bad&&wrongSide&&ch===goal?'请换另一侧 Shift':'';
+ if(bad){
+  $('reward').replaceChildren();
+  wrongTimer=setTimeout(()=>{bad=false;renderText()},300);
+ }
+ completed=run.idx>=lesson.text.length;
+ if(completed)freeze();
+ showCurrent();reward();
+ if(completed)finish();
+ return !bad
+}
+function openDialog(id){
+ ime.cancel();freeze();flush();
+ $(id).showModal()
+}
+function closeDialog(){document.querySelector('dialog[open]')?.close()}
+all('[data-close]').forEach(b=>b.onclick=closeDialog);
+all('dialog').forEach(d=>{
+ d.addEventListener('close',()=>{ime.sync()});
+ d.onclick=e=>{
+  const r=d.getBoundingClientRect();
+  if(!pendingResult&&e.target===d&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))d.close()
+ }
+});
+function summary(title,name,html,buttons){
+ $('summary').classList.toggle('complete',!!pendingResult);
+ $('sumTitle').textContent=title;$('sumName').textContent=name;
+ $('summaryBody').innerHTML=html;$('actions').replaceChildren();
+ for(let [label,fun,primary] of buttons){
+  let el=document.createElement('button');el.className=primary?'primary':'ghost';
+  el.innerHTML=label;
+  el.onclick=()=>{closeDialog();if(fun)fun()};
+  $('actions').append(el)
+ }
+ openDialog('summary')
+}
+function pause(){
+ freeze();summary('暂停',lesson.title,`<p>${run.idx} / ${lesson.text.length}　 · 　${clock(elapsed)}</p>`,[['重新开始',()=>loadLesson(lesson)],['继续练习',null,true]])
+}
+function advance(action){
+ if(!pendingResult)return;
+ const item=action==='next'?pendingResult.next:lesson;
+ pendingResult=null;closeDialog();loadLesson(item)
+}
+function finish(){
+ const top=Object.entries(run.errors).sort((a,b)=>b[1]-a[1]).slice(0,5);
+ const rec={id:lesson.id,title:lesson.title,at:Date.now(),t:Math.round(elapsed),count:run.idx,wpm:$('wpm').textContent,unit:$('unit').textContent,acc:$('acc').textContent,miss:run.tries-run.idx,weak:top,best:run.best};
+ records.unshift(rec);records=records.slice(0,500);
+ let saved=put('records',records);
+ const next=nextLesson(lesson,queue,library().concat(today));
+ pendingResult={next};
+ let result=`<div class="shine">${icon('star').repeat(rec.miss===0?3:run.idx/run.tries>=.95?2:1)}</div><div class="result"><div><b>${rec.wpm}</b><small>${rec.unit}</small></div><div><b>${rec.acc}</b><small>准确率</small></div><div><b>${rec.best}</b><small>最高连击</small></div><div><b>${clock(rec.t,true)}</b><small>用时</small></div></div>`;
+ if(top.length) result+='<p>'+top.map(([a,n])=>`<kbd>${esc(a===' '?'␣':a==='\n'?'↵':a)}</kbd> × ${n}`).join('　')+'</p>';
+ if(!saved)result+='<p>存储不可用，本次成绩只在当前页面保留。</p>';
+ result+=`<p class="note">下一篇 · ${esc(next.title)}</p>`;
+ summary('练习完成',lesson.title,result,[['其他键　重练',()=>advance('redo')],['<kbd>Enter ↵</kbd> 下一篇',()=>advance('next'),true]])
+}
+$('summary').addEventListener('cancel',e=>{if(pendingResult){e.preventDefault();advance('redo')}});
+$('pause').onclick=pause;$('reset').onclick=()=>loadLesson(lesson);$('choose').onclick=()=>navigate('library');
+function onPage(){return page==='train'&&!document.querySelector('dialog[open]')}
+document.addEventListener('keydown',e=>{
+ if(pendingResult){
+  if(e.metaKey||e.ctrlKey||e.altKey)return;
+  e.preventDefault();e.stopPropagation();
+  const mode=completionAction(e);if(mode)advance(mode);
+  return
+ }
+ if(!onPage()||e.metaKey||e.ctrlKey||e.altKey)return;
+ if(e.key==='Tab')return;
+ if(e.key==='Escape'&&!e.isComposing&&!ime.composing&&e.keyCode!==229){
+  if(document.fullscreenElement||document.webkitFullscreenElement)return;
+  if(document.body.classList.contains('windowFocus')){windowFocus(false);return}
+  e.preventDefault();if(!e.repeat)pause();return
+ }
+ if(e.target.tagName==='BUTTON'&&e.target.matches(':focus-visible')&&(e.key==='Enter'||e.key===' '))return;
+ if(isZh(lesson)){
+  if(!e.repeat&&byCode[e.code]){
+   enableAudio();
+   if(prefs.level==='both'){
+    clearTimeout(returnHands);
+    hands.cue(e.code,null);
+    returnHands=setTimeout(()=>hands.cue(null,null),240);
+   }
+   keyDown(e.code);
+   if(!started&&e.code!=='Backspace'&&!e.code.startsWith('Shift'))started=performance.now()
+  }
+  return
+ }
+ if(e.isComposing||e.keyCode===229||e.key==='Dead'){toast('请切换到 ABC 输入法');return}
+ if(e.key!=='Shift'&&e.key!=='Enter'&&e.key!=='Backspace'&&e.key.length!==1)return;
+ e.preventDefault();if(e.repeat||completed)return;
+ if(e.target.tagName==='BUTTON')e.target.blur();
+ enableAudio();
+ if(e.key==='Shift'||e.key==='Backspace'){keyDown(e.code);return}
+ if(e.getModifierState?.('CapsLock'))toast('Caps Lock 已开启');
+ attempt(e.key==='Enter'?'\n':e.key,e.code)
+},true);
+document.addEventListener('keyup',e=>{if(onPage())keyUp(e.code)});
+document.addEventListener('click',e=>e.target.closest('button')?.blur());
+function suspendTyping(){if(onPage()){freeze();flush()}}
+window.addEventListener('blur',suspendTyping);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)suspendTyping()});
+
+$('keyboard').addEventListener('pointerdown',e=>{
+ const c=e.target.closest('.key')?.dataset.code;if(!c||!onPage()||completed||isZh(lesson))return;
+ e.preventDefault();enableAudio();
+ if(c.startsWith('Shift')){
+  if(virtualShift)keyUp(virtualShift);
+  virtualShift=c===virtualShift?null:c;if(virtualShift)keyDown(virtualShift);return
+ }
+ if(c==='Escape'){pause();return}
+ const k=byCode[c],ch=c==='Enter'?'\n':c==='Space'?' ':k.label.length===1&&k.label.charCodeAt(0)<127?(shiftSet.size?k.high||k.label:k.label.toLowerCase()):'';
+ if(!ch){keyDown(c);setTimeout(()=>keyUp(c),65);return}
+ attempt(ch,c);
+ let v=virtualShift;virtualShift=null;setTimeout(()=>{keyUp(c);if(v)keyUp(v)},70)
+});
+
+
+function navigate(to){
+ ime.cancel();freeze();flush();page=to;
+ for(let n of ['train','library','history'])$(n).hidden=n!==to;
+ all('[data-go]').forEach(b=>b.classList.toggle('active',b.dataset.go===to));
+ if(to==='library')listLessons();else if(to==='history')historyView();else{measure();highlight();tick();ime.sync()}
+ window.scrollTo(0,0)
+}
+all('[data-go]').forEach(b=>b.onclick=()=>navigate(b.dataset.go));
+function listLessons(){
+ drawDaily();const entries=library(),q=$('query').value.toLowerCase().trim();
+ $('libInfo').textContent=`内置 ${seedLessons.length} 条 · 自建 ${custom.length} 条 · ${durable?'本地保存':'存储受限，请及时导出'}`;
+ $('export').disabled=!custom.length;
+ const test=(l,t)=>t==='中文'?isZh(l):t==='全部'||t==='自建'&&!l.id.startsWith('s')||l.category===t;
+ $('tabs').innerHTML=['全部',...cats,'中文','自建'].map(c=>`<button data-cat="${c}" class="${category===c?'active':''}">${c}<small>${entries.filter(l=>test(l,c)).length}</small></button>`).join('');
+ const result=entries.filter(l=>test(l,category)&&(!q||(l.title+'\n'+l.text).toLowerCase().includes(q)));
+ visibleIds=result.map(l=>l.id);$('list').innerHTML=result.map(l=>`<div class="item" data-id="${l.id}"><div class="book">${icon(l.category)}</div><div><h3>${esc(l.title)}</h3><p>${esc(l.text.slice(0,145))}</p></div><span class="pill">${l.id.startsWith('s')?'':'自建 · '}${l.category}</span><span class="number">${l.text.length} 字符</span>${l.id.startsWith('s')?'':`<button class="square del" title="删除此素材">${icon('trash')}</button>`}<button class="square go" title="开始练习">${icon('play')}</button></div>`).join('')||'<div class="empty">没有匹配的素材</div>'
+}
+$('tabs').onclick=e=>{let c=e.target.closest('button')?.dataset.cat;if(c){category=c;listLessons()}};
+$('query').oninput=listLessons;
+$('list').onclick=e=>{
+ const id=e.target.closest('.item')?.dataset.id,l=library().find(v=>v.id===id);if(!l)return;
+ if(e.target.closest('.del')){
+ summary('删除自建素材？',l.title,'<p>已完成的练习记录会保留。</p>',[['取消'],['删除',()=>{
+ custom=custom.filter(v=>v.id!==id);if(!put('custom',custom))toast('仅更新本次会话，未写入浏览器');if(lesson.id===id)loadLesson(seedLessons[0]);navigate('library')
+ },true]]);return}
+ loadLesson(l,category==='全部'&&!$('query').value.trim()?[]:visibleIds)
+};
+function historyView(){
+ const available=new Set(library().concat(today).map(l=>l.id));
+ $('clear').disabled=!records.length;
+ $('records').innerHTML=records.map((r,i)=>`<div class="record"><div>${esc(r.title)}<small>${new Date(r.at).toLocaleString('zh-CN')} · ${r.count} 字符</small></div><span>${esc(r.wpm)} ${esc(r.unit||'WPM')}</span><span>${esc(r.acc)}<small>${r.miss} 次错键</small></span><span>${r.t<1000?(r.t/1000).toFixed(2)+' s':clock(r.t)}</span><button data-record="${i}" class="ghost" ${available.has(r.id)?'':'disabled'}>再练</button></div>`).join('')||'<div class="empty">完成第一篇练习后，成绩会显示在这里。</div>'
+}
+$('records').onclick=e=>{const r=records[e.target.closest('button')?.dataset.record];if(r)loadLesson(library().concat(today).find(l=>l.id===r.id),[])};
+$('clear').onclick=()=>summary('清空成绩？','此操作仅清空本机的练习记录。','',[['取消'],['清空',()=>{records=[];if(!put('records',[]))toast('未写入浏览器');historyView()},true]]);
+function updateRule(){
+ const cmd=$('kind').value==='命令';$('split').checked=cmd;
+ $('paste').placeholder=cmd?'git status --short\nkubectl get pods -n demo-dev\nhelm list -A':'粘贴中文或英文正文…';
+ $('rule').textContent='文章会合并段内换行，代码保留换行，Tab 转为 4 个空格。支持中文、英文和常见标点。JSON 文件支持自建库的导出格式。'
+}
+$('import').onclick=()=>{$('importNote').textContent='';$('kind').value=cats.includes(category)?category:'文章';updateRule();openDialog('importer')};
+$('kind').onchange=updateRule;$('pick').onclick=()=>$('files').click();
+$('files').onchange=()=>{$('fileNames').textContent=$('files').files.length?$('files').files.length+' 个文件':'TXT / MD / SH / JSON 等'};
+function normalizeText(s){
+ if(isZh({text:s}))return s.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').replace(/\t/g,'    ').replace(/[ \u3000]+$/gm,'').replace(/^\n+|\n+$/g,'');
+ return s.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').replace(/[\u00a0\u202f]/g,' ').replace(/[“”]/g,'"').replace(/[’‘]/g,"'").replace(/[–—]/g,'-').replace(/…/g,'...').replace(/\t/g,'    ').replace(/ +$/gm,'').replace(/^\n+|\n+$/g,'')}
+function uniqueId(){return 'u'+Date.now().toString(36)+Math.random().toString(36).slice(2,12)}
+$('save').onclick=async()=>{
+ let note=$('importNote'),kind=$('kind').value,batch=$('name').value.trim(),items=[],seen=new Set(library().map(l=>l.text)),dupes=0,files=[...$('files').files],paste=$('paste').value;
+ note.textContent='';note.className='';$('save').disabled=true;
+ function insert(title,cat,raw){
+ if(!cats.includes(cat)||typeof raw!=='string')throw Error('JSON 每条需包含 title、category 和 text。');
+ let body=normalizeText(raw);
+ if(!body.trim())return;
+ let unsupported=validateInput(body);
+ if(unsupported.length)throw Error((title||'文本')+' 含未支持的字符 '+unsupported.slice(0,8).join(' ')+'。请清理后重新导入，本批尚未写入。');
+ if(body.length>60000)throw Error('单条上限 60,000 字符，请分篇导入。');
+ if(seen.has(body)){dupes++;return}
+ seen.add(body);items.push({id:uniqueId(),title:String(title||body.trim().slice(0,55)).slice(0,110),category:cat,text:body})
+ }
+ function add(raw,label){
+ let t=normalizeText(raw);
+ if($('split').checked){
+ let i=0;for(let l of t.split('\n'))if(l.trim()){i++;insert(label?label+' · '+i:l.trim().slice(0,60),kind,l.trim())}
+ }else{
+ if(kind==='文章')t=t.trim().replace(/\n[ \n]*\n/g,'\u0001').replace(/ *\n */g,' ').replace(/\u0001/g,'\n\n');
+ insert(label,kind,t)
+ }}
+ try{
+ if(paste.length+files.reduce((n,f)=>n+f.size,0)>2000000||files.length>200)throw Error('每批最多 200 个文件，合计约 2 MB。');
+ if(paste.trim())add(paste,batch);
+ for(let f of files){
+ let raw=await f.text();
+ if(/\.json$/i.test(f.name)){
+ let data;try{data=JSON.parse(raw)}catch{throw Error(f.name+' 无法解析为 JSON。')}
+ let arr=Array.isArray(data)?data:data?.lessons;
+ if(!Array.isArray(arr))throw Error('JSON 格式应为练习数组，或包含 lessons 数组。');
+ for(let l of arr)insert(l?.title,l?.category,l?.text);
+ }else add(raw,[batch,f.name.replace(/\.[^.]+$/,'')].filter(Boolean).join(' · '))
+ }
+ if(items.length+custom.length>3000)throw Error('自建库上限 3,000 条，请精简本批素材。');
+ if(!items.length)throw Error(dupes?'已跳过 '+dupes+' 条重复内容，无新增。':'请粘贴正文或选择文件。');
+ let next=items.concat(custom);let ok=put('custom',next);custom=next;
+ $('files').value='';$('name').value='';$('paste').value='';$('files').onchange();closeDialog();
+ category='自建';$('query').value='';listLessons();toast('新增 '+items.length+' 条，跳过重复 '+dupes+' 条'+(ok?'':' · 存储受限，仅本页有效，请导出'))
+ }catch(e){note.className='error';note.textContent=e.message}finally{$('save').disabled=false}
+};
+$('export').onclick=()=>{
+ if(native){host('export',JSON.stringify({version:1,lessons:custom.map(({title,category,text})=>({title,category,text}))},null,2));return}
+ const blob=new Blob([JSON.stringify({version:1,lessons:custom.map(({title,category,text})=>({title,category,text}))},null,2)],{type:'application/json'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='Luthier-Lessons.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+};
+function syncPrefs(){
+ for(let [k,v] of Object.entries(prefs))if($(k)){$(k)[typeof v==='boolean'?'checked':'value']=v}
+ $('sound').innerHTML=icon(prefs.tone==='off'||!prefs.volume?'mute':'sound')+'<span>'+(!prefs.volume?'静音':$('tone').selectedOptions[0].textContent)+'</span>';
+ applyLayout();if(lesson)highlight()
+}
+for(let k of Object.keys(prefs))if($(k))$(k).oninput=e=>{
+ let el=e.target;prefs[k]=el.type==='checkbox'?el.checked:(el.type==='range'||k==='speed')?+el.value:el.value;
+ put('prefs',prefs);syncPrefs();if(k==='tone'){enableAudio();clickKey('KeyA')}
+};
+$('try').onclick=()=>{if(!prefs.volume||prefs.tone==='off')return;enableAudio();['KeyF','KeyJ','Space','Enter'].forEach((k,i)=>{setTimeout(()=>clickKey(k),i*190);setTimeout(()=>clickKey(k,true),i*190+80)})};
+$('sound').onclick=()=>openDialog('audioSet');
+$('settings').onclick=()=>openDialog('prefs');
+
+let subscription=get('daily',{enabled:false,language:'en',topics:[],limit:2});
+let dailyStatus='';
+function drawDaily(){
+ const panel=$('dailyPanel');
+ panel.hidden=!today.length||category!=='全部'||!!$('query').value;
+ panel.innerHTML=`<p class="accent">每日精选</p>`+today.map((item,i)=>`<button class="card" data-brief="${i}">${icon('news')}<div><strong>${esc(item.title)}</strong><small>${esc(item.source)} · ${esc(item.publishedAt.slice(0,10))} · ${esc(item.topic)}</small></div>${icon('next')}</button>`).join('');
+}
+$('dailyPanel').onclick=e=>{
+ const item=today[e.target.closest('button')?.dataset.brief];
+ if(item)loadLesson(item,today.map(i=>i.id))
+};
+$('source').onclick=()=>{
+ if(!lesson.url)return;
+ summary('来源',lesson.title,`<p>${esc(lesson.source)} · ${esc(lesson.publishedAt.slice(0,10))}</p><p class="note">${esc(lesson.url)}</p>`,[['关闭'],['打开原文',()=>host('source',lesson.url),true]])
+};
+window.typingDaily=(info)=>{
+ if(!subscription.enabled)return;
+ today=info.items.map(i=>({...i,category:'文章'}));
+ dailyStatus=({waiting:'等待 DS Search 返回素材。',ready:'今日已收录 '+today.length+' 篇。修改设置次日生效。',empty:'今日没有符合条件的素材。',disabled:'未启用。'})[info.status]||'';
+ $('dailyState').textContent=dailyStatus;
+ if(page==='library')drawDaily()
+};
+$('digest').onclick=()=>{
+ $('dailyOn').checked=subscription.enabled;
+ $('topics').value=subscription.topics.join('、');
+ $('lang').value=subscription.language;$('amount').value=subscription.limit;
+ $('dailyState').textContent=native?(dailyStatus||'启用后由本机交换目录接收 DS Search 的输出。'):'浏览器版只保存偏好。自动接收素材需在 Mac 版连接 DS Search 适配器。';
+ $('folder').hidden=!native;openDialog('dailySettings')
+};
+$('folder').onclick=()=>host('folder');
+$('saveDaily').onclick=()=>{
+ const topics=[...new Set($('topics').value.split(/[、,\n，]/).map(v=>v.trim()).filter(Boolean))];
+ if(topics.length>5||topics.some(v=>v.length>40||/[<>]|https?:\/\/|www\./i.test(v))){
+  $('dailyState').textContent='最多 5 个纯文本话题，使用逗号分开，每个不超过 40 字。';return
+ }
+ subscription={enabled:$('dailyOn').checked,topics,language:$('lang').value,limit:+$('amount').value};
+ if(!put('daily',subscription)){$('dailyState').textContent='设置未保存，存储不可用。';return}
+ if(!subscription.enabled){today=[];dailyStatus='';drawDaily()}else if(native){category='全部';$('query').value='';listLessons()}
+ closeDialog()
+};
+function windowFocus(on){
+ document.body.classList.toggle('windowFocus',on);
+ syncFull(on);
+ if(on){$('full').title='退出专注模式';$('full').setAttribute('aria-label','退出专注模式');toast('浏览器限制了全屏，已切换到窗口内专注模式')}
+}
+function syncFull(full){
+ document.body.classList.toggle('focusMode',full);
+ $('full').title=full?'退出全屏':'全屏';$('full').setAttribute('aria-label',$('full').title);
+ $('full').innerHTML=icon(full?'shrink':'full');
+ requestAnimationFrame(()=>{measure();ime.sync()})
+}
+window.typingFullscreen=syncFull;
+$('full').onclick=async()=>{
+ if(native){host('fullscreen');return}
+ if(document.body.classList.contains('windowFocus')){windowFocus(false);return}
+ try{
+  if(document.fullscreenElement)await document.exitFullscreen();
+  else if(document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen();
+  else if(document.webkitFullscreenElement)document.webkitExitFullscreen();
+  else if(document.documentElement.webkitRequestFullscreen)document.documentElement.webkitRequestFullscreen();
+  else windowFocus(true)
+ }catch{windowFocus(true)}
+};
+document.addEventListener('fullscreenchange',()=>syncFull(!!document.fullscreenElement));
+document.addEventListener('webkitfullscreenchange',()=>syncFull(!!document.webkitFullscreenElement));
+window.addEventListener('resize',measure);
+syncPrefs();loadLesson(seedLessons[0]);
+if(native)host('ready');

@@ -22,6 +22,13 @@ struct LuthierApplication: App {
 
     var body: some Scene {
         workspace
+        Window("打字练习", id: "typing") {
+            TypingStudioView()
+                .frame(minWidth: 820, minHeight: 580)
+                .onAppear { lifecycle.typingOpen = true }
+                .onDisappear { lifecycle.typingOpen = false }
+        }
+        .defaultSize(width: 1280, height: 840)
         MenuBarExtra {
             MenuBarQuickSwitcher(studio: studio)
         } label: {
@@ -42,6 +49,10 @@ struct LuthierApplication: App {
         .defaultSize(width: 1330, height: 820)
         .windowStyle(.hiddenTitleBar)
         .commands {
+            CommandGroup(after: .newItem) {
+                Button("打字练习") { openWindow(id: "typing") }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
+            }
             CommandGroup(replacing: .saveItem) {
                 Button(studio.interruptedSlots.isEmpty ? "保存到键盘" : studio.saveTitle) {
                     studio.saveOrRecover(using: openWindow)
@@ -64,12 +75,13 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
     private var signals: [any DispatchSourceSignal] = []
     private var terminating = false
     var startInBackground = UserDefaults.standard.bool(forKey: "luthier.startInBackground")
+    var typingOpen = false { didSet { updateDock() } }
     var windowOpen = false { didSet { updateDock() } }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func updateDock() {
-        let visible = studio.dockVisibility == .always || (studio.dockVisibility == .window && windowOpen)
+        let visible = studio.dockVisibility == .always || (studio.dockVisibility == .window && (windowOpen || typingOpen))
         let policy: NSApplication.ActivationPolicy = visible ? .regular : .accessory
         if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
     }
@@ -102,6 +114,7 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
             source.resume()
             signals.append(source)
         }
+        TypingBriefService.shared.start()
         Task { await studio.start() }
     }
 
@@ -208,6 +221,7 @@ private struct WindowVisibilityObserver: NSViewRepresentable {
 
 private struct StudioWindow: View {
     let lifecycle: StudioLifecycle
+    @Environment(\.openWindow) private var showWorkspace
     @Environment(\.dismiss) private var dismiss
     @Bindable var studio: StudioModel
     @State private var page: StudioPage = .lighting
@@ -381,6 +395,9 @@ private struct StudioWindow: View {
             Spacer(minLength: 0)
             HStack(spacing: 4) {
                 StudioChip(title: StudioPage.lighting.rawValue, icon: "sparkles", selected: page == .lighting) { page = .lighting }
+                StudioChip(title: "", icon: "keyboard") { showWorkspace(id: "typing") }
+                    .help("打字练习 ⇧⌘T")
+                    .accessibilityLabel("打字练习")
                 StudioChip(title: StudioPage.keymap.rawValue, icon: "command", selected: page == .keymap) { page = .keymap }
             }
             .fixedSize()

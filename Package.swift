@@ -42,7 +42,7 @@ let package = Package(
         ]),
         .executableTarget(name: "LuthierApp", dependencies: [
             "KeyboardKit", "HIDTransport", "DriverRegistry", "DriverSimulated", "StateStore", "LightingEngine", "OledStudio", "MacRemap",
-        ], resources: [.copy("Resources/AppIcons")]),
+        ], resources: [.copy("Resources/AppIcons"), .copy("Resources/Typing")]),
         .testTarget(name: "AppTests", dependencies: [
             "LuthierApp", "KeyboardKit", "HIDTransport", "DriverASUSRog", "DriverGenericMac", "DriverSimulated", "LightingEngine", "MacRemap", "OledStudio",
         ]),

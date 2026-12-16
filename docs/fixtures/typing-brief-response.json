@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "requestID": "EC8A9EA7-A987-4DA2-AACA-7782FF290045",
+  "day": "2026-12-16",
+  "items": [
+    {
+      "language": "en",
+      "topic": "AI",
+      "title": "Local fixture | Comparing two models",
+      "source": "Offline example",
+      "url": "https://example.org/luthier/model-comparison",
+      "publishedAt": "2026-12-16T07:00:00+08:00",
+      "relevance": 0.91,
+      "text": "This sample describes a fictional team comparing two language models on a set of programming tasks. Each model receives the same prompt and files. The team measures how long each solution takes and how many tests it passes. This passage is for offline typing practice only."
+    }
+  ]
+}
