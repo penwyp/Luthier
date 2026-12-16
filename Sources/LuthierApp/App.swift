@@ -12,6 +12,7 @@ struct LuthierApplication: App {
     private var studio: StudioModel { lifecycle.studio }
     @Environment(\.openWindow) private var openWindow
     @AppStorage("luthier.menuBattery") private var menuBattery = true
+    @State private var page: StudioPage = .lighting
 
     init() {
         if CommandLine.arguments.contains("--check-permissions") {
@@ -22,13 +23,6 @@ struct LuthierApplication: App {
 
     var body: some Scene {
         workspace
-        Window("打字练习", id: "typing") {
-            TypingStudioView()
-                .frame(minWidth: 820, minHeight: 580)
-                .onAppear { lifecycle.typingOpen = true }
-                .onDisappear { lifecycle.typingOpen = false }
-        }
-        .defaultSize(width: 1280, height: 840)
         MenuBarExtra {
             MenuBarQuickSwitcher(studio: studio)
         } label: {
@@ -43,22 +37,25 @@ struct LuthierApplication: App {
 
     private var workspace: some Scene {
         Window("Luthier", id: "studio") {
-            StudioWindow(lifecycle: lifecycle, studio: studio)
+            StudioWindow(lifecycle: lifecycle, studio: studio, page: $page)
                 .frame(minWidth: 1110, minHeight: 660)
         }
         .defaultSize(width: 1330, height: 820)
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after: .newItem) {
-                Button("打字练习") { openWindow(id: "typing") }
-                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                Button(StudioPage.typing.rawValue) {
+                    page = .typing
+                    openWindow(id: "studio")
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
             }
             CommandGroup(replacing: .saveItem) {
                 Button(studio.interruptedSlots.isEmpty ? "保存到键盘" : studio.saveTitle) {
                     studio.saveOrRecover(using: openWindow)
                 }
                     .keyboardShortcut("s", modifiers: .command)
-                    .disabled(!studio.isBoardDirty && studio.interruptedSlots.isEmpty)
+                    .disabled(page == .typing || (!studio.isBoardDirty && studio.interruptedSlots.isEmpty))
             }
         }
     }
@@ -75,13 +72,12 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
     private var signals: [any DispatchSourceSignal] = []
     private var terminating = false
     var startInBackground = UserDefaults.standard.bool(forKey: "luthier.startInBackground")
-    var typingOpen = false { didSet { updateDock() } }
     var windowOpen = false { didSet { updateDock() } }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func updateDock() {
-        let visible = studio.dockVisibility == .always || (studio.dockVisibility == .window && (windowOpen || typingOpen))
+        let visible = studio.dockVisibility == .always || (studio.dockVisibility == .window && windowOpen)
         let policy: NSApplication.ActivationPolicy = visible ? .regular : .accessory
         if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
     }
@@ -133,6 +129,7 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
 private enum StudioPage: String {
     case lighting = "动画与灯光"
     case keymap = "键位与 Mac 增强"
+    case typing = "打字练习"
 }
 
 enum KeyEventPolicy {
@@ -221,10 +218,11 @@ private struct WindowVisibilityObserver: NSViewRepresentable {
 
 private struct StudioWindow: View {
     let lifecycle: StudioLifecycle
-    @Environment(\.openWindow) private var showWorkspace
     @Environment(\.dismiss) private var dismiss
     @Bindable var studio: StudioModel
-    @State private var page: StudioPage = .lighting
+    @Binding var page: StudioPage
+    @State private var hasOpenedTyping = false
+    @State private var typingFocus = false
     @State private var showingOledAssets = false
     @State private var settings = false
     @State private var pickingDevice = false
@@ -279,14 +277,20 @@ private struct StudioWindow: View {
         .onChange(of: studio.openOledAssetManager, initial: true) { _, requested in
             guard requested else { return }
             showingOledAssets = studio.consumeOledAssetManagerRequest()
+            if showingOledAssets { page = .lighting }
         }
         .onChange(of: page, initial: true) { _, current in
             studio.isKeymapWorkspaceActive = current == .keymap
+            if current == .typing {
+                showingOledAssets = false
+                settings = false
+                pickingDevice = false
+            }
         }
         .background {
             WindowKeyMonitor(includeChildWindows: true) { event in
-                // Give the full-window manager normal keyboard navigation and editing.
-                guard oledAssetSpec == nil else { return false }
+                // Neither typing nor asset editing should feed the live-preview key filter.
+                guard page != .typing, oledAssetSpec == nil else { return false }
                 // The demo popover needs to inspect the key before applying the same policy.
                 guard !(studio.demo && studio.testingInput) else { return false }
                 return KeyEventPolicy.shouldSwallowForLivePreview(event, studio: studio)
@@ -344,33 +348,54 @@ private struct StudioWindow: View {
     }
 
     private var studioContent: some View {
-        VStack(spacing: 0) {
-            header
-            if studio.template != nil {
-                ZStack {
-                    if page == .lighting {
-                        LightingWorkspace(studio: studio, onOpenOledAssets: studio.requestOledAssetManager)
-                    } else {
-                        KeymapWorkspace(studio: studio) {
-                            studio.openOledWorkspace = true
-                            page = .lighting
-                        }
-                    }
-                }
+        let typing = page == .typing
+        return VStack(spacing: 0) {
+            if typing && typingFocus {
+                // Keep the hidden-title-bar window draggable and clear of the traffic lights.
+                TypingDragSurface().frame(height: 28)
             } else {
-                ContentUnavailableView {
-                    Label(studio.reconnecting ? "正在查找键盘" : "未连接键盘", systemImage: "keyboard")
-                } description: {
-                    Text("连接键盘后会自动发现设备。")
-                } actions: {
-                    StudioChip(title: "重新发现键盘", icon: "arrow.clockwise") { studio.reload() }
-                        .disabled(studio.reconnecting)
-                    StudioChip(title: "打开演示模式", icon: "play.circle", selected: true) { studio.setDemo(true) }
-                }
-                .frame(maxHeight: .infinity)
+                header
             }
+            ZStack {
+                if !typing { deviceWorkspace }
+                // Lazily keep one practice session across tab changes. No device is required.
+                if typing || hasOpenedTyping {
+                    TypingStudioView(isActive: typing, setTypingFocus: { typingFocus = $0 })
+                        .onAppear { hasOpenedTyping = true }
+                        .opacity(typing ? 1 : 0)
+                        .allowsHitTesting(typing)
+                        .accessibilityHidden(!typing)
+                        .disabled(!typing)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .overlay(alignment: .bottom) { notice }
+        .overlay(alignment: .bottom) { if !typing { notice } }
+    }
+
+    @ViewBuilder
+    private var deviceWorkspace: some View {
+        if studio.template != nil {
+            if page == .lighting {
+                LightingWorkspace(studio: studio, onOpenOledAssets: studio.requestOledAssetManager)
+            } else {
+                KeymapWorkspace(studio: studio) {
+                    studio.openOledWorkspace = true
+                    page = .lighting
+                }
+            }
+        } else {
+            ContentUnavailableView {
+                Label(studio.reconnecting ? "正在查找键盘" : "未连接键盘", systemImage: "keyboard")
+            } description: {
+                Text("连接键盘后会自动发现设备。")
+            } actions: {
+                StudioChip(title: "重新发现键盘", icon: "arrow.clockwise") { studio.reload() }
+                    .disabled(studio.reconnecting)
+                StudioChip(title: "打开演示模式", icon: "play.circle", selected: true) { studio.setDemo(true) }
+            }
+            .frame(maxHeight: .infinity)
+        }
     }
 
     private var header: some View {
@@ -395,16 +420,21 @@ private struct StudioWindow: View {
             Spacer(minLength: 0)
             HStack(spacing: 4) {
                 StudioChip(title: StudioPage.lighting.rawValue, icon: "sparkles", selected: page == .lighting) { page = .lighting }
-                StudioChip(title: "", icon: "keyboard") { showWorkspace(id: "typing") }
-                    .help("打字练习 ⇧⌘T")
-                    .accessibilityLabel("打字练习")
                 StudioChip(title: StudioPage.keymap.rawValue, icon: "command", selected: page == .keymap) { page = .keymap }
+                StudioChip(title: StudioPage.typing.rawValue, icon: "keyboard", selected: page == .typing) { page = .typing }
+                    .help("打字练习 ⇧⌘T")
             }
             .fixedSize()
             Spacer(minLength: 0)
 
-            ProfilePills(studio: studio)
-            BoardSaveButton(studio: studio)
+            HStack(spacing: 12) {
+                ProfilePills(studio: studio)
+                BoardSaveButton(studio: studio)
+            }
+            .opacity(page == .typing ? 0 : 1)
+            .allowsHitTesting(page != .typing)
+            .accessibilityHidden(page == .typing)
+            .disabled(page == .typing)
             StudioChip(title: "", icon: studio.theme.isDark ? "moon" : "sun.max") {
                 studio.theme = studio.theme.isDark ? .sakuraCream : .obsidianPro
             }
@@ -466,6 +496,15 @@ private struct StudioWindow: View {
             }
         }
     }
+}
+
+private struct TypingDragSurface: NSViewRepresentable {
+    final class DragView: NSView {
+        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    }
+
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ view: DragView, context: Context) {}
 }
 
 struct ProfilePills: View {

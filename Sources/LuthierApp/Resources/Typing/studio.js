@@ -1,5 +1,6 @@
 const $=id=>document.getElementById(id),all=s=>[...document.querySelectorAll(s)];
 const icons={
+ focus:'M4 8V5a1 1 0 0 1 1-1h3m8 0h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3m-8 0H5a1 1 0 0 1-1-1v-3M8 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0',
  star:'M12 2l3.1 6.5 7.1.9-5.2 5 1.2 7-6.2-3.3-6.2 3.3 1.2-7-5.2-5 7.1-.9z',
  like:'M8 10l4-5 1-3q4 0 2 7h5q2 0 1 4l-2 6q0 2-3 2H8zm-5 0h5v11H3z',
  news:'M4 4h16v16H4zM7 8h10M7 12h4m3 0h3M7 16h4m3 0h3',
@@ -38,7 +39,7 @@ function put(k,v){
   return true
  }catch{durable=false;return false}
 }
-let prefs={level:'both',opacity:98,cheer:true,layout:'mac',strict:false,tone:'wood',volume:55,up:true,errorSound:true,...get('prefs',{})};
+let prefs={autoInput:true,skin:'mist',rows:0,level:'both',opacity:98,cheer:true,layout:'mac',strict:false,tone:'wood',volume:55,up:true,errorSound:true,...get('prefs',{})};
 const cats=['文章','命令','代码','指法'];
 let custom=get('custom',[]),records=get('records',[]),category='全部',page='train';
 const library=()=>[...custom,...seedLessons];
@@ -68,7 +69,7 @@ $('keyboard').innerHTML=shapes;
 all('.key').forEach(k=>refs[k.dataset.code]=k)
 }
 buildKeys();
-const hands=makeHands($('hands'),centers);
+const hands=makeHands($('hands'),centers,prefs.skin);
 const fingerMap={};
 ['QAZ1','WSX2','EDC3','RFVTGB45','','P0','OL9','IK8','UJMYHN67',''].forEach((s,i)=>{for(let c of s)fingerMap[byChar[c][0]]=i});
 Object.assign(fingerMap,{Backquote:0,Space:9,Comma:7,Period:6,ShiftLeft:0,ShiftRight:5});
@@ -130,58 +131,125 @@ function clock(t,exact=false){
 }
 setInterval(()=>{if(started!==null)tick()},300);
 
-function reward(){
- const n=run.streak;
- $('streak').hidden=!prefs.cheer||n<10;
- $('streak').innerHTML=icon('star')+n;
- if(!prefs.cheer||!milestone(n)||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
- const stage=$('reward'), caret=$('words').querySelector('.here');
- if(!caret)return;
- const a=caret.getBoundingClientRect(),r=stage.getBoundingClientRect();
- const x=Math.min(r.width-71,Math.max(71,a.left-r.left+a.width/2));
- stage.replaceChildren();
- const big=n>=25;
- for(let i=0;i<(big?7:4);i++){
-  const el=document.createElement('i');
-  el.textContent=i%2?'✦':'★';el.style.left=x+'px';
-  el.style.fontSize=(10+Math.random()*7)+'px';stage.append(el);
-  const dx=(i%2?1:-1)*(big?40+i*6:13+i*8);
-  el.animate([{opacity:0,transform:'translate(-50%,0) scale(.35)'},
-    {opacity:1,offset:.24},{opacity:0,transform:`translate(${dx}px, -${22+Math.random()*18}px) rotate(${dx*1.5}deg) scale(.85)`}],
-   {duration:790,delay:i*30,fill:'both',easing:'ease-out'}).onfinish=()=>el.remove()
- }
- if(big){
-  const b=document.createElement('b');b.innerHTML=icon('like')+n;b.style.left=x+'px';stage.append(b);
-  b.animate([{opacity:0,transform:'translate(-50%,0)'},{opacity:1,offset:.18},{opacity:1,offset:.7},{opacity:0,transform:'translate(-50%,-31px)'}],{duration:1060,fill:'both'}).onfinish=()=>b.remove()
- }
+let rowCount = 5;
+let tabActive = true;
+let focusMode = false;
+
+function reward() {
+  if (!prefs.cheer || !milestone(run.streak) ||
+      matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const anchor = $('words').querySelector('.here');
+  const stars = $('words').querySelectorAll('.earn');
+  const origin = stars[stars.length - 1] || anchor;
+  if (!origin) return;
+  const rect = origin.getBoundingClientRect(), bounds = $('reading').getBoundingClientRect();
+  const stage = $('reward');
+  const x = rect.left + rect.width / 2 - bounds.left;
+  const y = rect.top - bounds.top - 6;
+  stage.replaceChildren();
+  for (let i = 0; i < 6; i++) {
+    const el = document.createElement('i');
+    el.textContent = '✦';
+    el.style.left = x + 'px';
+    el.style.top = y + 'px';
+    el.style.fontSize = (i % 2 ? 11 : 8) + 'px';
+    stage.append(el);
+    const dx = (i % 2 ? 1 : -1) * (12 + i * 6);
+    el.animate([
+      { opacity: 0, transform:'translate(-50%, -50%) scale(.25)' },
+      { opacity: 1, offset: .24 },
+      { opacity: 0, transform:`translate(${dx}px, -${8 + i % 3 * 3}px) rotate(${dx}deg)` }
+    ],{duration:680,delay:i*18,fill:'both',easing:'ease-out'}).onfinish = () => el.remove();
+  }
+  if (run.streak >= 25) {
+    const badge = document.createElement('b');
+    badge.innerHTML = icon('like') + run.streak;
+    badge.style.top = y - 11 + 'px';
+    badge.style.left = Math.min(bounds.width - 44, x + 14) + 'px';
+    stage.append(badge);
+    badge.animate([{opacity:0},{opacity:1,offset:.2},{opacity:1,offset:.7},{opacity:0}],
+                  {duration:980,fill:'both'}).onfinish = () => badge.remove();
+  }
+}
+
+function fitStage() {
+  const width = innerWidth, height = innerHeight;
+  const mobile = width < 701;
+  const header = focusMode ? 0 : document.querySelector('header').offsetHeight;
+  const room = height - header;
+  const maxRows = room > 960 ? 7 : room > 735 ? 6 : 5;
+  const chosen = [5,6,7].includes(Number(prefs.rows)) ? Number(prefs.rows) : 0;
+  rowCount = chosen || (focusMode ? maxRows : Math.max(5, maxRows - 1));
+  const available = room - (focusMode ? 85 : mobile ? 164 : 122);
+  const lh = Math.max(mobile ? 33 : 30, Math.min(focusMode ? 59 : 50,
+    Math.floor((available - Math.min(width * .38, available * (focusMode ? .48 : .57))) / rowCount)));
+  const fontSize = Math.min(mobile ? 18 : focusMode ? 31 : 27, Math.max(17, Math.floor(lh * .55)));
+  const kbH = Math.max(mobile ? 150 : 156, available - lh * rowCount);
+  const stage = $('train').style;
+  stage.setProperty('--rows', rowCount);
+  stage.setProperty('--lh', lh+'px');
+  stage.setProperty('--type-size', fontSize+'px');
+  stage.setProperty('--kb-width', Math.round(Math.min(kbH*1080/520, focusMode ? 825 : 970))+'px');
 }
 
 function measure(){
- if(page!=='train'||!lesson)return;
- const el=document.createElement('span');el.textContent=(isZh(lesson)?'中':'0').repeat(30);el.style.cssText='position:absolute;white-space:pre;visibility:hidden';$('paper').append(el);
- const cols=Math.max(8,Math.floor(($('paper').clientWidth-4)/(el.getBoundingClientRect().width/30)));el.remove();
- let s=lesson.text,i=0;lines=[];
- while(i<s.length){
-  let part=s.slice(i,i+cols),n=part.indexOf('\n'),k=part.length;
-  if(n>=0)k=n+1;
-  else if(!isZh(lesson)&&i+k<s.length&&s[i+k]!==' '&&part.lastIndexOf(' ')>cols*.46)k=part.lastIndexOf(' ')+1;
-  lines.push([i,i+k]);i+=k
- }
- previousLine=-1;renderText()
+  if (page !== 'train' || !lesson || !tabActive || !innerWidth) return;
+  fitStage();
+  const zh = isZh(lesson), sample = document.createElement('span');
+  sample.textContent = (zh ? '中' : '0').repeat(30);
+  sample.style.cssText = 'position:absolute;white-space:pre;visibility:hidden';
+  $('paper').append(sample);
+  const cell = sample.getBoundingClientRect().width / 30;
+  sample.remove();
+  if (!cell) return;
+  const cols = Math.max(8, Math.floor(($('paper').clientWidth - 5) / cell));
+  const s = lesson.text;
+  lines = [];
+  for (let i = 0; i < s.length;) {
+    const part = s.slice(i, i + cols), n = part.indexOf('\n');
+    let k = part.length;
+    if (n >= 0) k = n + 1;
+    else if (!zh && i+k < s.length && s[i+k] !== ' ' && part.lastIndexOf(' ') > cols*.46)
+      k = part.lastIndexOf(' ') + 1;
+    lines.push([i,i+k]);
+    i += k;
+  }
+  previousLine = -1;
+  $('reward').replaceChildren();
+  renderText();
 }
-function renderText(){
- const s=lesson.text;
- let l=lines.findIndex(([a,b])=>run.idx>=a&&run.idx<b);if(l<0)l=lines.length-1;
- let top=Math.max(0,Math.min(l,lines.length-3));
- function mark(v){return esc(v).replace(/\n/g,'<span class="return">↵</span>')}
- const html=lines.slice(top,top+3).map(([a,b])=>{
- let part=run.idx>=b?`<span class="ok">${mark(s.slice(a,b))}</span>`:run.idx<a?mark(s.slice(a,b)):`<span class="ok">${mark(s.slice(a,run.idx))}</span><span class="here${bad?' bad':''}">${esc(s[run.idx]===' '?'␣':s[run.idx]==='\n'?'↵':s[run.idx])}</span>${mark(s.slice(run.idx+1,b))}`;
- return '<div>'+part+'</div>'}).join('');
- $('words').innerHTML=html;
- if(top>previousLine&&previousLine>=0&&!matchMedia('(prefers-reduced-motion: reduce)').matches)$('words').animate([{transform:'translateY(10px)'},{transform:'none'}],{duration:110});
- previousLine=top;
- $('count').textContent=run.idx+' / '+s.length;$('bar').style.width=(100*run.idx/s.length)+'%';
+
+function renderText() {
+  const s = lesson.text;
+  let at = lines.findIndex(([a,b]) => run.idx >= a && run.idx < b);
+  if (at < 0) at = lines.length - 1;
+  const [top,end] = visibleLines(at, lines.length, rowCount);
+  const anchors = prefs.cheer ? starAnchors(run.idx, run.streak) : [];
+  const mark = v => esc(v).replace(/\n/g,'<span class="return">↵</span>');
+  const typed = (a,b) => {
+    let html = '', cursor = a;
+    for (const n of anchors) {
+      if (n < a || n >= b) continue;
+      html += mark(s.slice(cursor,n)) + `<span class="earn">${mark(s[n])}<i aria-hidden="true">★</i></span>`;
+      cursor = n + 1;
+    }
+    return '<span class="ok">'+html+mark(s.slice(cursor,b))+'</span>';
+  };
+  $('words').innerHTML = lines.slice(top,end).map(([a,b]) => {
+    if (run.idx >= b) return '<div>'+typed(a,b)+'</div>';
+    if (run.idx < a) return '<div>'+mark(s.slice(a,b))+'</div>';
+    const ch = s[run.idx], label = ch === ' ' ? '␣' : ch === '\n' ? '↵' : ch;
+    return `<div>${typed(a,run.idx)}<span class="here${bad?' bad':''}">${esc(label)}</span>${mark(s.slice(run.idx+1,b))}</div>`;
+  }).join('');
+  if (top > previousLine && previousLine >= 0 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    $('reward').replaceChildren();
+    $('words').animate([{transform:'translateY(12px)'},{transform:'none'}],{duration:115});
+  }
+  previousLine = top;
+  $('count').textContent = run.idx+' / '+s.length;
+  $('bar').style.width = (100*run.idx/s.length)+'%';
 }
+
 function highlight(){
 
  const level=prefs.level,enabled=level!=='off';
@@ -224,17 +292,21 @@ function keyUp(code,quiet=false){
 }
 function flush(){clearTimeout(returnHands);for(let code of [...held])keyUp(code,true);virtualShift=null;shiftSet.clear();lightShift();clearTimeout(wrongTimer)}
 
+function syncInputSource(){
+ if(native)host('inputSource',inputLanguage(lesson,prefs.autoInput,onPage()&&!completed));
+}
+$('autoInputRow').hidden=!native;
 function loadLesson(item,sequence){
  if(!item)return;
  ime.cancel();flush();freeze();run=emptyRun();elapsed=0;lesson=item;completed=bad=false;
  if(sequence)queue=sequence;
  $('title').textContent=item.title;
  $('source').hidden=!item.url;
- $('streak').hidden=true;$('reward').replaceChildren();
+ $('reward').replaceChildren();
  $('paper').classList.toggle('han',isZh(item));
  $('book').innerHTML=icon(item.category);
  $('status').textContent=isZh(item)?'中文':'';
- if(page!=='train')navigate('train');else{measure();highlight();tick();ime.sync()}
+ if(page!=='train')navigate('train');else{measure();highlight();tick();ime.sync();syncInputSource()}
 }
 function attempt(ch,c){
  if(completed)return false;
@@ -260,12 +332,19 @@ function attempt(ch,c){
 }
 function openDialog(id){
  ime.cancel();freeze();flush();
- $(id).showModal()
+ // A modal normally restores focus to its opener. During practice that would
+ // cause the first Space or Enter to reopen the dialog instead of typing.
+ if(onPage()&&document.activeElement?.matches('button'))document.activeElement.blur();
+ $(id).showModal();
+ syncInputSource()
 }
 function closeDialog(){document.querySelector('dialog[open]')?.close()}
 all('[data-close]').forEach(b=>b.onclick=closeDialog);
 all('dialog').forEach(d=>{
- d.addEventListener('close',()=>{ime.sync()});
+ d.addEventListener('close',()=>{
+  if(onPage()&&document.activeElement?.matches('button'))document.activeElement.blur();
+  ime.sync();syncInputSource()
+ });
  d.onclick=e=>{
   const r=d.getBoundingClientRect();
   if(!pendingResult&&e.target===d&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))d.close()
@@ -306,8 +385,12 @@ function finish(){
 }
 $('summary').addEventListener('cancel',e=>{if(pendingResult){e.preventDefault();advance('redo')}});
 $('pause').onclick=pause;$('reset').onclick=()=>loadLesson(lesson);$('choose').onclick=()=>navigate('library');
-function onPage(){return page==='train'&&!document.querySelector('dialog[open]')}
+function onPage(){return tabActive&&page==='train'&&!document.querySelector('dialog[open]')}
 document.addEventListener('keydown',e=>{
+ if(!tabActive)return;
+ if(onPage()&&(e.metaKey||e.ctrlKey)&&e.shiftKey&&e.code==='KeyF'){
+  e.preventDefault();if(!e.repeat)setFocusMode(!focusMode);return
+ }
  if(pendingResult){
   if(e.metaKey||e.ctrlKey||e.altKey)return;
   e.preventDefault();e.stopPropagation();
@@ -317,8 +400,8 @@ document.addEventListener('keydown',e=>{
  if(!onPage()||e.metaKey||e.ctrlKey||e.altKey)return;
  if(e.key==='Tab')return;
  if(e.key==='Escape'&&!e.isComposing&&!ime.composing&&e.keyCode!==229){
+  if(focusMode){e.preventDefault();if(!e.repeat)setFocusMode(false);return}
   if(document.fullscreenElement||document.webkitFullscreenElement)return;
-  if(document.body.classList.contains('windowFocus')){windowFocus(false);return}
   e.preventDefault();if(!e.repeat)pause();return
  }
  if(e.target.tagName==='BUTTON'&&e.target.matches(':focus-visible')&&(e.key==='Enter'||e.key===' '))return;
@@ -366,11 +449,13 @@ $('keyboard').addEventListener('pointerdown',e=>{
 
 
 function navigate(to){
+ if(focusMode&&to!=='train')setFocusMode(false);
+ $('styles').hidden=$('focus').hidden=to!=='train';
  ime.cancel();freeze();flush();page=to;
  for(let n of ['train','library','history'])$(n).hidden=n!==to;
  all('[data-go]').forEach(b=>b.classList.toggle('active',b.dataset.go===to));
  if(to==='library')listLessons();else if(to==='history')historyView();else{measure();highlight();tick();ime.sync()}
- window.scrollTo(0,0)
+ syncInputSource();window.scrollTo(0,0)
 }
 all('[data-go]').forEach(b=>b.onclick=()=>navigate(b.dataset.go));
 function listLessons(){
@@ -462,78 +547,92 @@ function syncPrefs(){
  applyLayout();if(lesson)highlight()
 }
 for(let k of Object.keys(prefs))if($(k))$(k).oninput=e=>{
- let el=e.target;prefs[k]=el.type==='checkbox'?el.checked:(el.type==='range'||k==='speed')?+el.value:el.value;
- put('prefs',prefs);syncPrefs();if(k==='tone'){enableAudio();clickKey('KeyA')}
+ let el=e.target;prefs[k]=el.type==='checkbox'?el.checked:(el.type==='range'||k==='rows')?+el.value:el.value;
+ put('prefs',prefs);syncPrefs();if(k==='rows'||k==='cheer')measure();if(k==='tone'){enableAudio();clickKey('KeyA')}
 };
 $('try').onclick=()=>{if(!prefs.volume||prefs.tone==='off')return;enableAudio();['KeyF','KeyJ','Space','Enter'].forEach((k,i)=>{setTimeout(()=>clickKey(k),i*190);setTimeout(()=>clickKey(k,true),i*190+80)})};
 $('sound').onclick=()=>openDialog('audioSet');
 $('settings').onclick=()=>openDialog('prefs');
 
-let subscription=get('daily',{enabled:false,language:'en',topics:[],limit:2});
-let dailyStatus='';
-function drawDaily(){
- const panel=$('dailyPanel');
- panel.hidden=!today.length||category!=='全部'||!!$('query').value;
- panel.innerHTML=`<p class="accent">每日精选</p>`+today.map((item,i)=>`<button class="card" data-brief="${i}">${icon('news')}<div><strong>${esc(item.title)}</strong><small>${esc(item.source)} · ${esc(item.publishedAt.slice(0,10))} · ${esc(item.topic)}</small></div>${icon('next')}</button>`).join('');
+
+// Focus is a layout decision, independent of macOS fullscreen state.
+function setFocusMode(enabled) {
+  focusMode = enabled && page === 'train';
+  document.body.classList.toggle('focusMode', focusMode);
+  $('focus').setAttribute('aria-pressed', String(focusMode));
+  $('focus').innerHTML = icon('focus')+'<span>'+(focusMode?'退出专注':'专注')+'</span>';
+  $('focus').title = (focusMode?'退出专注':'专注模式')+'  ⇧⌘F';
+  host('focus', String(focusMode));
+  measure();
+  requestAnimationFrame(() => {measure();ime.sync()});
 }
-$('dailyPanel').onclick=e=>{
- const item=today[e.target.closest('button')?.dataset.brief];
- if(item)loadLesson(item,today.map(i=>i.id))
-};
-$('source').onclick=()=>{
- if(!lesson.url)return;
- summary('来源',lesson.title,`<p>${esc(lesson.source)} · ${esc(lesson.publishedAt.slice(0,10))}</p><p class="note">${esc(lesson.url)}</p>`,[['关闭'],['打开原文',()=>host('source',lesson.url),true]])
-};
-window.typingDaily=(info)=>{
- if(!subscription.enabled)return;
- today=info.items.map(i=>({...i,category:'文章'}));
- dailyStatus=({waiting:'等待 DS Search 返回素材。',ready:'今日已收录 '+today.length+' 篇。修改设置次日生效。',empty:'今日没有符合条件的素材。',disabled:'未启用。'})[info.status]||'';
- $('dailyState').textContent=dailyStatus;
- if(page==='library')drawDaily()
-};
-$('digest').onclick=()=>{
- $('dailyOn').checked=subscription.enabled;
- $('topics').value=subscription.topics.join('、');
- $('lang').value=subscription.language;$('amount').value=subscription.limit;
- $('dailyState').textContent=native?(dailyStatus||'启用后由本机交换目录接收 DS Search 的输出。'):'浏览器版只保存偏好。自动接收素材需在 Mac 版连接 DS Search 适配器。';
- $('folder').hidden=!native;openDialog('dailySettings')
-};
-$('folder').onclick=()=>host('folder');
-$('saveDaily').onclick=()=>{
- const topics=[...new Set($('topics').value.split(/[、,\n，]/).map(v=>v.trim()).filter(Boolean))];
- if(topics.length>5||topics.some(v=>v.length>40||/[<>]|https?:\/\/|www\./i.test(v))){
-  $('dailyState').textContent='最多 5 个纯文本话题，使用逗号分开，每个不超过 40 字。';return
- }
- subscription={enabled:$('dailyOn').checked,topics,language:$('lang').value,limit:+$('amount').value};
- if(!put('daily',subscription)){$('dailyState').textContent='设置未保存，存储不可用。';return}
- if(!subscription.enabled){today=[];dailyStatus='';drawDaily()}else if(native){category='全部';$('query').value='';listLessons()}
- closeDialog()
-};
-function windowFocus(on){
- document.body.classList.toggle('windowFocus',on);
- syncFull(on);
- if(on){$('full').title='退出专注模式';$('full').setAttribute('aria-label','退出专注模式');toast('浏览器限制了全屏，已切换到窗口内专注模式')}
-}
-function syncFull(full){
- document.body.classList.toggle('focusMode',full);
- $('full').title=full?'退出全屏':'全屏';$('full').setAttribute('aria-label',$('full').title);
- $('full').innerHTML=icon(full?'shrink':'full');
- requestAnimationFrame(()=>{measure();ime.sync()})
+$('focus').onclick = () => setFocusMode(!focusMode);
+function syncFull(full) {
+  document.body.classList.toggle('fullscreen',full);
+  $('full').title = full?'退出全屏':'全屏';
+  $('full').setAttribute('aria-label',$('full').title);
+  $('full').innerHTML=icon(full?'shrink':'full');
+  requestAnimationFrame(()=>{measure();ime.sync()})
 }
 window.typingFullscreen=syncFull;
+window.typingActive=active=>{
+  tabActive=active;
+  if(!active){
+    freeze();flush();ime.cancel();
+    if($('dailySettings').open) $('dailySettings').close();
+  } else {
+    requestAnimationFrame(()=>{measure();ime.sync();syncInputSource()});
+  }
+};
 $('full').onclick=async()=>{
- if(native){host('fullscreen');return}
- if(document.body.classList.contains('windowFocus')){windowFocus(false);return}
- try{
-  if(document.fullscreenElement)await document.exitFullscreen();
-  else if(document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen();
-  else if(document.webkitFullscreenElement)document.webkitExitFullscreen();
-  else if(document.documentElement.webkitRequestFullscreen)document.documentElement.webkitRequestFullscreen();
-  else windowFocus(true)
- }catch{windowFocus(true)}
+  if(native){host('fullscreen');return}
+  try {
+    if(document.fullscreenElement)await document.exitFullscreen();
+    else if(document.webkitFullscreenElement)document.webkitExitFullscreen();
+    else if(document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen();
+    else if(document.documentElement.webkitRequestFullscreen)document.documentElement.webkitRequestFullscreen();
+    else throw new Error();
+  } catch {toast('此预览不支持系统全屏，可切换到专注模式。')}
 };
 document.addEventListener('fullscreenchange',()=>syncFull(!!document.fullscreenElement));
 document.addEventListener('webkitfullscreenchange',()=>syncFull(!!document.webkitFullscreenElement));
 window.addEventListener('resize',measure);
-syncPrefs();loadLesson(seedLessons[0]);
-if(native)host('ready');
+
+function openHands(){
+  openDialog('handPicker');
+  const grid=$('handGrid');
+  if(!grid.childElementCount){
+    for(const style of window.typingHandStyles){
+      const button=document.createElement('button');
+      button.dataset.style=style.id;
+      button.innerHTML=`<svg viewBox="130 112 685 385" aria-hidden="true"></svg><span>${esc(style.name)}</span>`;
+      const svg=button.querySelector('svg');
+      grid.append(button);
+      const preview=makeHands(svg,centers,style.id);
+      preview.preview('KeyR');
+      button.onclick=()=>{
+        prefs.skin=style.id;
+        put('prefs',prefs);
+        hands.setStyle(style.id);
+        highlight();
+        updatePicker();
+      };
+    }
+  }
+  updatePicker();
+}
+function updatePicker(){
+  for(const el of $('handGrid').children){
+    el.setAttribute('aria-pressed',String(el.dataset.style===prefs.skin));
+  }
+  $('selectedHand').textContent=window.typingHandStyles.find(x=>x.id===prefs.skin)?.name||'';
+}
+$('styles').onclick=openHands;
+$('handPicker').addEventListener('close',()=>{
+  if(prefs.level!=='both'&&$('handPicker').dataset.changed==='yes'){
+    prefs.level='both';put('prefs',prefs);syncPrefs()
+  }
+  delete $('handPicker').dataset.changed
+});
+$('handGrid').addEventListener('click',e=>{if(e.target.closest('button'))$('handPicker').dataset.changed='yes'});
+document.body.classList.toggle('native',native);

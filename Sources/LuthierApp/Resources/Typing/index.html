@@ -5,13 +5,13 @@
 <body>
 <header>
 <div class="brand"><svg class="logo" viewBox="0 0 36 36" fill="none" aria-hidden="true"><g transform="translate(5 4) skewX(-10)" fill="currentColor"><rect x="3" y="6" width="6" height="21" rx="2.5"/><rect x="12" y="1" width="6" height="19" rx="2.5"/><rect x="21" y="5" width="6" height="15" rx="2.5"/><rect x="12" y="23" width="15" height="5" rx="2.3"/></g></svg>Luthier<small>TYPING</small></div>
-<nav><button data-go="train" class="active"><i data-i="keys"></i>练习</button><button data-go="library"><i data-i="books"></i>素材库</button><button data-go="history"><i data-i="chart"></i>记录</button></nav>
-<div class="toptools"><button id="sound" title="键音设置"></button><span class="sep"></span><button class="square" aria-label="练习设置" id="settings" title="练习设置"><i data-i="sliders"></i></button><button class="square" id="full" title="全屏" aria-label="全屏"><i data-i="full"></i></button></div>
+<nav><button data-go="train" class="active"><i data-i="keys"></i>练习</button><button data-go="library"><i data-i="books"></i>素材库</button><button data-go="history"><i data-i="chart"></i>记录</button><button id="briefButton" title="每日精选"><i data-i="news"></i>精选</button></nav>
+<div class="toptools"><button id="styles" class="square" title="手型样式" aria-label="手型样式"><i data-i="指法"></i></button><button id="sound" title="键音设置"></button><span class="sep"></span><button class="square" aria-label="练习设置" id="settings" title="练习设置"><i data-i="sliders"></i></button><button id="focus" title="专注模式  ⇧⌘F" aria-pressed="false"><i data-i="focus"></i><span>专注</span></button><button class="square" id="full" title="全屏" aria-label="全屏"><i data-i="full"></i></button></div>
 </header>
 <main>
 <section id="train">
 <div class="row lessonbar"><div class="heading"><button id="choose" title="切换素材"><span class="book" id="book"></span><span id="title"></span><span class="chev"><i data-i="down"></i></span></button><button class="square" id="source" title="查看来源" hidden><i data-i="news"></i></button><button class="square" id="reset" aria-label="重新练习" title="从头练习"><i data-i="reset"></i></button></div>
-<div class="stats"><span id="streak" hidden></span><div class="stat"><b id="wpm">0</b><span id="unit">WPM</span></div><div class="stat"><b id="acc">—</b><span>准确率</span></div><div class="stat"><i data-i="clock"></i><b id="time">00:00</b></div></div></div>
+<div class="stats"><div class="stat"><b id="wpm">0</b><span id="unit">WPM</span></div><div class="stat"><b id="acc">—</b><span>准确率</span></div><div class="stat"><i data-i="clock"></i><b id="time">00:00</b></div></div></div>
 <div id="reading"><div id="reward" aria-hidden="true"></div><div id="paper" aria-label="练习文本"><div id="words"></div></div></div>
 <div class="progress"><div class="track"><i id="bar"></i></div><span id="count"></span></div>
 
@@ -26,10 +26,12 @@
 <section class="page" id="history" hidden><div class="row"><div><h1>练习记录</h1><span class="muted">保留最近 500 次已完成的练习。</span></div><button class="ghost" id="clear">清空记录</button></div><div id="records"></div></section>
 </main>
 <dialog id="prefs"><div class="row"><h2>练习设置</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>
+<label class="row field">可视行数<select id="rows"><option value="0">自动</option><option value="5">5 行</option><option value="6">6 行</option><option value="7">7 行</option></select></label>
 <div class="row field"><span>指法引导</span><select id="level"><option value="both">双手引导</option><option value="keys">仅亮键</option><option value="off">关闭提示</option></select></div>
 <div class="row field"><span>双手不透明度</span><input id="opacity" type="range" min="25" max="100"></div>
 <label class="row field">连击星光<input id="cheer" type="checkbox"></label>
 <div class="row field"><span>修饰键标注</span><select id="layout"><option value="mac">macOS</option><option value="pc">Windows</option></select></div>
+<label id="autoInputRow" class="row field" hidden>按素材自动切换中英文输入法<input id="autoInput" type="checkbox"></label>
 <label class="row field">要求对侧 Shift<input id="strict" type="checkbox"></label>
 <div class="dialogfoot"><button class="primary" data-close>完成</button></div></dialog>
 <dialog id="audioSet"><div class="row"><h2>敲击声音</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>
@@ -45,14 +47,69 @@
 <label class="flex"><input id="split" type="checkbox">每个非空行单独入库</label></div>
 <div class="note" id="rule"></div><p id="importNote"></p>
 <div class="dialogfoot"><button class="ghost" data-close>取消</button><button class="primary" id="save">确认入库</button></div></dialog>
-<dialog id="dailySettings">
-<div class="row"><h2>每日精选</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>
-<p>只保留有来源、值得读的短文。没有符合条件的内容就留空。</p>
-<label class="row field">每日更新<input type="checkbox" id="dailyOn"></label>
-<div class="field"><label for="topics">关注的话题</label><input style="width:100%" id="topics" placeholder="AI、开发工具、系统工程"></div>
-<div class="row field">正文语言<select id="lang"><option value="en">English</option><option value="zh">简体中文</option></select></div>
-<div class="row field">每天最多<select id="amount"><option value="1">1 篇</option><option value="2">2 篇</option><option value="3">3 篇</option></select></div>
-<p id="dailyState"></p><div class="dialogfoot"><button id="folder" hidden>打开交换目录</button><button id="saveDaily" class="primary">保存</button></div>
+<dialog id="handPicker" aria-labelledby="handTitle">
+  <div class="row"><h2 id="handTitle">手型样式</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>
+  <div id="handGrid"></div>
+  <div class="row"><span class="muted" id="selectedHand"></span><button class="primary" data-close>完成</button></div>
+</dialog>
+<dialog id="dailySettings" aria-labelledby="briefTitle">
+  <div class="row"><h2 id="briefTitle">每日精选</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>
+  <div class="sheets" id="dailyTabs">
+    <button data-sheet="topicsPane">话题订阅</button>
+    <button data-sheet="servicePane">服务与模型</button>
+    <button data-sheet="promptPane">提示词</button>
+  </div>
+  <section id="topicsPane" class="pane">
+    <div id="todayList" hidden></div>
+    <label class="row field">每日更新<input type="checkbox" id="dailyOn"></label>
+    <div class="field">
+      <label for="topics">关注话题 <small class="muted" id="topicTotal"></small></label>
+      <div id="topicBox"><div id="chips"></div><input id="topics" placeholder="输入话题，回车添加" autocomplete="off" maxlength="240">
+        <button type="button" class="square" id="addTopic" title="添加话题" aria-label="添加话题"><i data-i="plus"></i></button>
+      </div>
+      <div id="suggestions"></div>
+    </div>
+    <div class="row field">
+      <label for="lang">正文语言</label>
+      <select id="lang"><option value="en">English</option><option value="zh">简体中文</option></select>
+    </div>
+    <div class="row field"><label for="amount">每日上限</label>
+      <select id="amount"><option value="1">1 篇</option><option value="2">2 篇</option><option value="3">3 篇</option></select>
+    </div>
+    <p>只选近 48 小时内有出处的新内容，找不到合适的就留空。</p>
+  </section>
+  <section id="servicePane" class="pane" hidden>
+    <div class="row field"><label for="delivery">获取方式</label>
+      <select id="delivery"><option value="api">搜索 API + AI 整理</option><option value="folder">本地文件交接</option></select>
+    </div>
+    <div id="folderBox" hidden><p>由外部程序按本机协议提供已经整理好的短文。</p>
+      <button id="folder" class="ghost">打开交换目录</button></div>
+    <div id="serviceFields">
+      <label for="searchURL">搜索服务 · 完整地址</label>
+      <input type="url" id="searchURL" autocomplete="off" spellcheck="false" placeholder="https://search.example.org/search">
+      <div class="secret"><input type="password" id="searchKey" aria-label="搜索服务 API Key" autocomplete="new-password" placeholder="搜索服务 API Key（可选）"><button data-remove="search" hidden>移除</button></div>
+      <label for="modelURL">模型服务 · OpenAI 兼容 Base URL</label>
+      <input type="url" id="modelURL" autocomplete="off" spellcheck="false" placeholder="https://api.example.org/v1">
+      <div class="secret"><input type="password" aria-label="模型服务 API Key" id="modelKey" placeholder="模型服务 API Key（可选）" autocomplete="new-password"><button data-remove="model" hidden>移除</button></div>
+      <div class="modelLine">
+        <input aria-label="整理模型" id="model" placeholder="输入模型 ID 或发现模型" list="models" autocomplete="off" spellcheck="false">
+        <datalist id="models"></datalist>
+        <button class="ghost" id="discover">发现模型</button>
+      </div>
+      <select id="modelSelect" aria-label="选择模型" hidden></select>
+      <p id="securityNote">密钥分开保存在 macOS 钥匙串中。搜索服务接收话题，模型只接收候选资料和整理要求。</p>
+    </div>
+  </section>
+  <section id="promptPane" class="pane" hidden>
+    <div class="row field"><label for="prompt">内容整理要求</label><button id="restore">恢复默认</button></div>
+    <textarea id="prompt" rows="9" spellcheck="false" maxlength="4000"></textarea>
+    <p>应用会自动追加话题、输出语言、篇数、来源编号与 JSON 格式要求。文件交接模式由外部程序处理。</p>
+  </section>
+  <div id="dailyState" role="status"></div>
+  <div class="row bottomActions">
+    <button id="checkDaily" class="ghost">保存并更新</button>
+    <div class="flex"><button data-close>取消</button><button id="saveDaily" class="primary">保存</button></div>
+  </div>
 </dialog>
 <dialog id="summary"><div class="row"><h2 id="sumTitle"></h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div><p id="sumName"></p><div id="summaryBody"></div><div class="dialogfoot" id="actions"></div></dialog>
 <div id="toast" hidden role="status"></div>
@@ -62,4 +119,5 @@
 <script src="ime.js"></script>
 <script src="practice.js"></script>
 <script src="studio.js"></script>
+<script src="brief.js"></script>
 </body></html>

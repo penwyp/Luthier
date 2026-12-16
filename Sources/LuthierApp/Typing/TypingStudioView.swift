@@ -4,8 +4,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
-/// A separate window keeps studio shortcuts and hardware previews out of practice.
+/// One retained practice tab. Inactive tabs stop counting time and relinquish keyboard focus.
 struct TypingStudioView: NSViewRepresentable {
+    let isActive: Bool
+    let setTypingFocus: (Bool) -> Void
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
@@ -19,6 +22,8 @@ struct TypingStudioView: NSViewRepresentable {
         view.allowsBackForwardNavigationGestures = false
         view.uiDelegate = context.coordinator
         context.coordinator.view = view
+        context.coordinator.isActive = isActive
+        context.coordinator.setTypingFocus = setTypingFocus
         if let index = Bundle.module.url(forResource: "index", withExtension: "html", subdirectory: "Typing") {
             context.coordinator.index = index.standardizedFileURL
             view.navigationDelegate = context.coordinator
@@ -29,10 +34,23 @@ struct TypingStudioView: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: WKWebView, context: Context) {}
+    func updateNSView(_ view: WKWebView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.setTypingFocus = setTypingFocus
+        guard coordinator.isActive != isActive else { return }
+        coordinator.isActive = isActive
+        if !isActive, let responder = view.window?.firstResponder as? NSView,
+           responder === view || responder.isDescendant(of: view) {
+            view.window?.makeFirstResponder(nil)
+        }
+        view.isHidden = !isActive
+        coordinator.syncActivity()
+    }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
         view.configuration.userContentController.removeScriptMessageHandler(forName: "typing")
+        coordinator.discovery?.cancel()
+        coordinator.inputSource.restore()
         NotificationCenter.default.removeObserver(coordinator)
         view.uiDelegate = nil
         view.navigationDelegate = nil
@@ -43,6 +61,49 @@ struct TypingStudioView: NSViewRepresentable {
     final class Coordinator: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate {
         weak var view: WKWebView?
         var index: URL?
+        var isActive = false
+        var setTypingFocus: ((Bool) -> Void)?
+        var discovery: Task<Void, Never>?
+        private var ready = false
+        let inputSource = TypingInputSource()
+        private var language = ""
+        private var lastInputHint: String?
+
+        private func syncInputSource() {
+            guard isActive, ready, !language.isEmpty, NSApp.isActive, view?.window?.isKeyWindow == true else {
+                inputSource.restore()
+                return
+            }
+            let hint = inputSource.activate(language)
+            if let hint, hint != lastInputHint { send("typingError", hint) }
+            lastInputHint = hint
+        }
+
+        @objc private func inputWindowChanged(_ note: Notification) {
+            if note.name == NSWindow.didResignKeyNotification || note.name == NSApplication.didResignActiveNotification {
+                inputSource.restore()
+            } else {
+                syncInputSource()
+            }
+        }
+
+        func syncActivity() {
+            guard ready else { return }
+            if !isActive {
+                language = ""
+                inputSource.restore()
+                discovery?.cancel()
+            }
+            send("typingActive", isActive)
+            if isActive {
+                Task { @MainActor [weak self] in
+                    guard let self, self.isActive, let view = self.view, !view.isHidden else { return }
+                    view.window?.makeFirstResponder(view)
+                    self.syncInputSource()
+                }
+            }
+        }
+
         private var sources = Set<String>()
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
@@ -59,10 +120,18 @@ struct TypingStudioView: NSViewRepresentable {
             do {
                 switch action {
                 case "ready":
+                    ready = true
                     observeWindow()
+                    send("typingPrompt", TypingProvider.defaultPrompt)
+                    syncActivity()
                     service.client = self
                     service.poll()
-                    if let view { view.window?.makeFirstResponder(view) }
+                case "inputSource":
+                    guard isActive, ["en", "zh", ""].contains(value) else { return }
+                    language = value
+                    syncInputSource()
+                case "focus":
+                    if isActive { setTypingFocus?(value == "true") }
                 case "fullscreen":
                     view?.window?.toggleFullScreen(nil)
                 case "folder":
@@ -73,10 +142,13 @@ struct TypingStudioView: NSViewRepresentable {
                     NSWorkspace.shared.open(url)
                 case "export":
                     saveExport(value)
-                case "daily":
-                    let settings = try JSONDecoder().decode(DailyBrief.Settings.self, from: Data(value.utf8))
-                    try TypingStorage.save(action, json: value)
-                    service.configure(settings)
+                case "configure":
+                    if isActive { service.configure(from: Data(value.utf8)) }
+                    else { send("typingSaved", ["error": "已离开打字练习，请重新保存。"]) }
+                case "keyInfo":
+                    if isActive { try keyInfo(Data(value.utf8)) }
+                case "discover":
+                    if isActive { try discover(Data(value.utf8)) }
                 case "prefs", "records", "custom":
                     try TypingStorage.save(action, json: value)
                 default:
@@ -87,8 +159,65 @@ struct TypingStudioView: NSViewRepresentable {
             }
         }
 
+        private struct KeyRequest: Decodable, Sendable {
+            let ticket: Int
+            let modelURL, searchURL: String
+        }
+
+        private struct KeyState: Encodable, Sendable {
+            let ticket: Int
+            let model, search: Bool
+        }
+
+        private struct ModelRequest: Decodable, Sendable {
+            let ticket: Int
+            let modelURL, key: String
+        }
+
+        private struct ModelList: Encodable {
+            let ticket: Int
+            let ids: [String]
+            let error: String?
+        }
+
+        private func keyInfo(_ data: Data) throws {
+            let request = try JSONDecoder().decode(KeyRequest.self, from: data)
+            Task { [weak self] in
+                let state = await Task.detached(priority: .userInitiated) {
+                    KeyState(ticket: request.ticket,
+                             model: TypingProvider.hasKey(.model, url: request.modelURL),
+                             search: TypingProvider.hasKey(.search, url: request.searchURL))
+                }.value
+                self?.send("typingKeys", state)
+            }
+        }
+
+        private func discover(_ data: Data) throws {
+            let request = try JSONDecoder().decode(ModelRequest.self, from: data)
+            discovery?.cancel()
+            discovery = Task { [weak self] in
+                let reply: ModelList
+                do {
+                    let ids = try await TypingProvider().models(modelURL: request.modelURL, key: request.key)
+                    reply = ModelList(ticket: request.ticket, ids: ids, error: nil)
+                } catch {
+                    let reason = (error as? TypingProvider.Failure)?.errorDescription ?? "模型发现失败，请检查服务配置。"
+                    reply = ModelList(ticket: request.ticket, ids: [], error: reason)
+                }
+                if !Task.isCancelled { self?.send("typingModels", reply) }
+            }
+        }
+
         private func observeWindow() {
             NotificationCenter.default.removeObserver(self)
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(inputWindowChanged(_:)),
+                                                       name: name, object: view?.window)
+            }
+            for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(inputWindowChanged(_:)),
+                                                       name: name, object: NSApp)
+            }
             for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
                 NotificationCenter.default.addObserver(self, selector: #selector(fullscreenChanged(_:)),
                                                        name: name, object: view?.window)

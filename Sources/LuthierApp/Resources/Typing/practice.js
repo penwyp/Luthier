@@ -39,3 +39,39 @@ function scoreChar(state,goal,actual,wrongSide=false){
   return true
 }
 function emptyRun(){return {idx:0,tries:0,streak:0,best:0,errors:{}}}
+
+// Stars belong to characters, not pixels. Reflow and a moving viewport cannot
+// detach a star from the five-character group which earned it.
+function starAnchors(idx, streak) {
+  const completedGroups = Math.floor(streak / 5);
+  const first = idx - streak;
+  const anchors = [];
+  for (let i = Math.max(0, completedGroups - 5); i < completedGroups; i++) {
+    anchors.push(first + i * 5 + 2);
+  }
+  return anchors;
+}
+function visibleLines(current, total, count) {
+  const before = count >= 6 ? 2 : 1;
+  const top = Math.max(0, Math.min(current - before, total - count));
+  return [top, Math.min(total, top + count)];
+}
+function parseTopics(existing, draft) {
+  const result = [...existing];
+  for (const item of draft.split(/[、,，;\n；]/)) {
+    const t = item.trim();
+    if (!t || result.some(v => v.toLowerCase() === t.toLowerCase())) continue;
+    if (t.length > 40 || /[<>]|https?:\/\/|www\.|[\u0000-\u001f]/i.test(t))
+      throw new Error('请使用不超过 40 字的纯文本话题。');
+    if (result.length === 5) throw new Error('最多添加 5 个话题，请先移除一个。');
+    result.push(t);
+  }
+  return result;
+}
+
+// Switch only at lesson boundaries. Punctuation, intermediate pinyin and
+// mixed-language terms inside a paragraph must not change the input source.
+function inputLanguage(item, enabled, practicing) {
+  if (!item || !enabled || !practicing) return '';
+  return isZh(item) ? 'zh' : 'en';
+}

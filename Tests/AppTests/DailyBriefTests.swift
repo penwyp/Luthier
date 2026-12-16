@@ -53,6 +53,73 @@ final class DailyBriefTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("2026-12-17/request.json").path))
     }
 
+    func testLegacySubscriptionsStayOfflineAndSettingsExcludeCredentialFields() throws {
+        let legacy = try JSONEncoder().encode(settings)
+        var old = try JSONDecoder().decode(TypingDailySettings.self, from: legacy)
+        try old.validate(manual: false)
+        XCTAssertEqual(old.mode, .folder)
+        XCTAssertEqual(old.topics, ["Storage"])
+
+        let payload = Data("""
+            {"enabled":false,"mode":"api","topics":[" AI ","AI"],"language":"en","limit":2,
+             "credentials":{"model":"never-persist"},
+             "provider":{"model":"","modelURL":"https://model.example.org/v1/","searchURL":"",
+                         "prompt":"edit","searchKey":"never-persist"}}
+            """.utf8)
+        var draft = try JSONDecoder().decode(TypingDailySettings.self, from: payload)
+        try draft.validate(manual: false)
+        XCTAssertEqual(draft.topics, ["AI"])
+        XCTAssertEqual(draft.provider.modelURL, "https://model.example.org/v1")
+        XCTAssertThrowsError(try draft.validate(manual: true))
+        draft.provider.model = "example-chat"
+        draft.provider.searchURL = "https://search.example.org/news"
+        try draft.validate(manual: true)
+        XCTAssertFalse(draft.enabled)
+        let encoded = try JSONEncoder().encode(draft)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("never-persist"))
+        draft.provider.searchURL += "?token=not-allowed"
+        XCTAssertThrowsError(try draft.validate(manual: false))
+    }
+
+    func testOnlineCheckIgnoresDiskRepliesAndSendsOnlyTheValidatedBatchToWebKit() throws {
+        let pending = try mailbox.poll(settings, now: now, input: .provider(nil))
+        let data = try XCTUnwrap(pending.pendingRequest)
+        let request = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let id = try requestID()
+        XCTAssertEqual(request["requestID"] as? String, id)
+        XCTAssertEqual(request["topics"] as? [String], ["Storage"])
+        let ui = try JSONEncoder().encode(pending)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: ui) as? [String: Any])
+        XCTAssertEqual(Set(fields.keys), Set(["day", "items", "status"]))
+
+        try respond([], for: id)
+        let next = try mailbox.poll(settings, now: now, input: .provider(nil))
+        XCTAssertEqual(next.status, "waiting")
+        let payload: [String: Any] = ["version": 1, "requestID": id, "day": pending.day, "items": [article()]]
+        let reply = try JSONSerialization.data(withJSONObject: payload)
+        let result = try mailbox.poll(settings, now: now, input: .provider(reply))
+        XCTAssertEqual(result.items.first?.title, "Cache benchmarks")
+        let replay = try mailbox.poll(settings, now: now, input: .provider(nil))
+        XCTAssertEqual(replay.status, "ready")
+        XCTAssertNil(replay.pendingRequest)
+        XCTAssertEqual(result.items.first?.id, replay.items.first?.id)
+    }
+
+    func testOnlineCheckRejectsStaleAndMalformedReplies() throws {
+        let pending = try mailbox.poll(settings, now: now, input: .provider(nil))
+        let payload: [String: Any] = ["version": 1, "requestID": try requestID(), "day": pending.day,
+                                      "items": [article()]]
+        let reply = try JSONSerialization.data(withJSONObject: payload)
+        var revised = settings
+        revised.limit = 1
+        _ = try mailbox.poll(revised, now: now, input: .provider(nil))
+        XCTAssertEqual(try mailbox.poll(revised, now: now, input: .provider(reply)).status, "waiting")
+        XCTAssertThrowsError(try mailbox.poll(revised, now: now, input: .provider(Data())))
+        let tomorrow = try mailbox.poll(revised, now: now.addingTimeInterval(1), input: .provider(reply))
+        XCTAssertEqual(tomorrow.status, "waiting")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: today.appendingPathComponent("accepted.json").path))
+    }
+
     func testChangeBeforeAcceptanceIgnoresStaleReplyAndAllowsEmptyDay() throws {
         _ = try mailbox.poll(settings, now: now)
         let old = try requestID()

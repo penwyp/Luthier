@@ -61,3 +61,39 @@ test('WPM and Chinese characters/min use correct elapsed intervals',()=>{
   assert.equal(ctx.speedFor(51,10000,true),300);
   assert.equal(ctx.speedFor(1,500,true),'—');
 });
+
+test('a five-character star follows its group and falls out of the recent window',()=>{
+  assert.deepEqual([...ctx.starAnchors(4,4)],[]);
+  assert.deepEqual([...ctx.starAnchors(5,5)],[2]);
+  assert.deepEqual([...ctx.starAnchors(29,29)],[2,7,12,17,22]);
+  assert.deepEqual([...ctx.starAnchors(30,30)],[7,12,17,22,27]);
+  assert.deepEqual([...ctx.starAnchors(30,0)],[]);
+  assert.deepEqual([...ctx.starAnchors(36,6)],[32]);
+});
+test('reading window keeps current line, context and last lines in bounds',()=>{
+  assert.deepEqual([...ctx.visibleLines(0,3,6)],[0,3]);
+  assert.deepEqual([...ctx.visibleLines(6,14,5)],[5,10]);
+  assert.deepEqual([...ctx.visibleLines(7,14,6)],[5,11]);
+  for(const count of [5,6,7])for(let i=0;i<60;i++){
+    const [a,b]=ctx.visibleLines(i,60,count);
+    assert.ok(a<=i&&b>i&&a>=0&&b<=60&&b-a===count);
+  }
+});
+test('tag parsing is atomic, handles pasted lists and de-duplicates case variants',()=>{
+  const tags=['AI','系统工程'];
+  assert.deepEqual([...ctx.parseTopics(tags,'ai、  芯片 ，开源\n开发工具;')],['AI','系统工程','芯片','开源','开发工具']);
+  for(const draft of ['a,b,c,d','x'.repeat(41),'<a>','https://example.com','a\tb'])
+    assert.throws(()=>ctx.parseTopics(tags,draft));
+  assert.deepEqual(tags,['AI','系统工程']);
+});
+
+test('input source follows the lesson only while practicing and enabled',()=>{
+  const source=(text,language)=>ctx.inputLanguage({text,language},true,true);
+  assert.equal(source('One line.'),'en');
+  assert.equal(source('git status -sb'),'en');
+  assert.equal(source('今天练习 Swift。'),'zh');
+  assert.equal(source('AI 2026','zh'),'zh');
+  assert.equal(ctx.inputLanguage({text:'Hello'},false,true),'');
+  assert.equal(ctx.inputLanguage({text:'你好'},true,false),'');
+  assert.equal(ctx.inputLanguage(null,true,true),'');
+});

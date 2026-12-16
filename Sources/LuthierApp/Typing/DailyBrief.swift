@@ -1,8 +1,18 @@
 import Foundation
 
-/// Local DS Search handoff. No URLSession, credentials, shell, or global keyboard access.
-/// The app schedules poll on a utility queue. Both sides of the mailbox use atomic renames.
+/// Shared validation and once-a-day cache for file exchange and online editing.
+/// Only the file exchange mode accepts a response from disk.
 struct DailyBrief: Sendable {
+    enum Input: Sendable {
+        case folder
+        case provider(Data?)
+
+        var isOnline: Bool {
+            if case .provider = self { return true }
+            return false
+        }
+    }
+
     struct Settings: Codable, Sendable {
         var enabled: Bool
         var topics: [String]
@@ -24,6 +34,9 @@ struct DailyBrief: Sendable {
     struct Result: Codable, Sendable {
         let day, status: String
         let items: [Item]
+        // Only native code needs the request. It never crosses the WebKit bridge.
+        var pendingRequest: Data? = nil
+        enum CodingKeys: CodingKey { case day, status, items }
     }
 
     private struct Request: Codable {
@@ -50,7 +63,7 @@ struct DailyBrief: Sendable {
         let items: [Candidate]
     }
 
-    private struct Failure: LocalizedError {
+    struct Failure: LocalizedError {
         let errorDescription: String?
         init(_ message: String) { errorDescription = message }
     }
@@ -61,7 +74,7 @@ struct DailyBrief: Sendable {
 
     init(directory: URL) { self.directory = directory }
 
-    func poll(_ settings: Settings, now: Date = Date()) throws -> Result {
+    func poll(_ settings: Settings, now: Date = Date(), input: Input = .folder) throws -> Result {
         let day = Self.dayString(now)
         guard settings.enabled else { return Result(day: day, status: "disabled", items: []) }
         Self.lock.lock()
@@ -70,7 +83,7 @@ struct DailyBrief: Sendable {
         let acceptedFile = folder.appendingPathComponent("accepted.json")
         let requestFile = folder.appendingPathComponent("request.json")
         let responseFile = folder.appendingPathComponent("response.json")
-        let waiting = Result(day: day, status: "waiting", items: [])
+        var waiting = Result(day: day, status: "waiting", items: [])
         let fm = FileManager.default
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
@@ -84,24 +97,39 @@ struct DailyBrief: Sendable {
                   saved.items.count <= saved.request.limit,
                   saved.items.allSatisfy({ validate($0, against: saved.request, now: saved.acceptedAt) != nil })
             else { throw Failure("当日素材缓存未通过校验") }
-            return result(for: saved)
+            return result(for: saved, online: input.isOnline)
         }
 
         let topics = try Self.cleanedTopics(settings.topics)
         guard ["en", "zh"].contains(settings.language), (1...3).contains(settings.limit) else {
             throw Failure("请选择中文或英文，每日 1 至 3 篇")
         }
-        let prior = try read(Request.self, from: requestFile)
-        guard let request = prior, request.version == 1, request.day == day,
-              request.timeZone == Self.zone, request.language == settings.language,
-              request.topics == topics, request.limit == settings.limit,
-              UUID(uuidString: request.requestID) != nil else {
-            let next = Request(version: 1, requestID: UUID().uuidString, day: day, timeZone: Self.zone,
-                               language: settings.language, topics: topics, limit: settings.limit)
-            try write(next, to: requestFile)
-            return waiting
+        let request: Request
+        if let prior = try read(Request.self, from: requestFile),
+           prior.version == 1, prior.day == day, prior.timeZone == Self.zone,
+           prior.language == settings.language, prior.topics == topics, prior.limit == settings.limit,
+           UUID(uuidString: prior.requestID) != nil {
+            request = prior
+        } else {
+            request = Request(version: 1, requestID: UUID().uuidString, day: day, timeZone: Self.zone,
+                              language: settings.language, topics: topics, limit: settings.limit)
+            try write(request, to: requestFile)
+            if !input.isOnline { return waiting }
         }
-        guard let response = try read(Response.self, from: responseFile) else { return waiting }
+
+        let response: Response
+        switch input {
+        case .folder:
+            guard let file = try read(Response.self, from: responseFile) else { return waiting }
+            response = file
+        case .provider(nil):
+            waiting.pendingRequest = try JSONEncoder().encode(request)
+            return waiting
+        case .provider(let data?):
+            guard data.count <= 131_072, let online = try? JSONDecoder().decode(Response.self, from: data)
+            else { throw Failure("无法解析每日精选结果。") }
+            response = online
+        }
         guard response.requestID == request.requestID, response.day == day else { return waiting }
         guard response.version == 1, response.items.count <= 12 else {
             throw Failure("每日素材需要 v1 格式，候选不得超过 12 条")
@@ -134,14 +162,16 @@ struct DailyBrief: Sendable {
             if selected.count == request.limit { break }
         }
         let accepted = Accepted(request: request, acceptedAt: now, items: selected)
+        try Task.checkCancellation()
         try write(accepted, to: acceptedFile)
-        return result(for: accepted)
+        return result(for: accepted, online: input.isOnline)
     }
 
-    private func result(for saved: Accepted) -> Result {
+    private func result(for saved: Accepted, online: Bool) -> Result {
         let day = saved.request.day
+        let namespace = online ? "brief.api" : "brief"
         let items = saved.items.enumerated().map { index, c in
-            Item(id: "brief.\(day).\(index + 1)", title: c.title, text: c.text, language: c.language,
+            Item(id: "\(namespace).\(day).\(index + 1)", title: c.title, text: c.text, language: c.language,
                  source: c.source, url: c.url, publishedAt: c.publishedAt, topic: c.topic)
         }
         return Result(day: day, status: items.isEmpty ? "empty" : "ready", items: items)
@@ -156,7 +186,7 @@ struct DailyBrief: Sendable {
         return f.string(from: date)
     }
 
-    private static func cleanedTopics(_ topics: [String]) throws -> [String] {
+    static func cleanedTopics(_ topics: [String]) throws -> [String] {
         var labels: [String] = []
         for topic in topics {
             let label = topic.trimmingCharacters(in: .whitespacesAndNewlines)
