@@ -97,3 +97,92 @@ test('input source follows the lesson only while practicing and enabled',()=>{
   assert.equal(ctx.inputLanguage({text:'你好'},true,false),'');
   assert.equal(ctx.inputLanguage(null,true,true),'');
 });
+
+function recordFor(item, points) {
+  return {id:item.id, count:item.text.length, revision:ctx.lessonRevision(item.text), points};
+}
+
+test('rank retries by position, count strict Shift, cap at eight and keep reading order',()=>{
+  const run=ctx.emptyRun();
+  for(let i=0;i<10;i++){
+    ctx.scoreChar(run,'A','x');
+    if(i===9)ctx.scoreChar(run,'A','A',true);
+    ctx.scoreChar(run,'A','A');
+  }
+  assert.equal(run.errors.A,11);
+  assert.equal(run.misses.get(9),2);
+  assert.deepEqual([...ctx.reviewPositions(run.misses)],[0,1,2,3,4,5,6,9]);
+  assert.deepEqual([...ctx.reviewPositions(ctx.emptyRun().misses)],[]);
+});
+
+test('nearby mistakes share context and distant snippets require no separator',()=>{
+  const item={id:'cmd',text:'git fetch origin development && git status'};
+  const points=[1,2,item.text.length-1];
+  const drill=ctx.reviewLesson(item,recordFor(item,points));
+  assert.equal(drill.text,'git fetchstatus');
+  assert.deepEqual([...drill.review.breaks],[9,15]);
+  assert.deepEqual([...drill.review.targets],[1,2,14]);
+  assert.equal(drill.review.original,item);
+  assert.equal(ctx.nextLesson(drill.review.original,['cmd','next'],[item,{id:'next'}]).id,'next');
+});
+
+test('a review keeps real whitespace and the original input source for mixed text',()=>{
+  const item={id:'mixed',text:'中文跟打，然后输入一段英文 git add .\n git status'};
+  const points=[item.text.indexOf('\n'),item.text.indexOf('\n')+1];
+  const drill=ctx.reviewLesson(item,recordFor(item,points));
+  assert.deepEqual(Array.from(drill.review.targets,n=>drill.text[n]),['\n',' ']);
+  assert.equal(ctx.isZh({text:drill.text}),false);
+  assert.equal(ctx.inputLanguage(drill,true,true),'zh');
+  assert.equal(drill.review.breaks.length,1);
+});
+
+test('old results, edited or missing originals and corrupt offsets cannot launch a review',()=>{
+  const item={id:'old',text:'abcdef'}, rec=recordFor(item,[3]);
+  assert.ok(ctx.matchesLesson(item,{id:item.id,count:6}));
+  assert.equal(ctx.reviewLesson(item,{id:item.id,count:6}),null);
+  assert.equal(ctx.reviewLesson({...item,text:'abcdefg'},rec),null);
+  assert.equal(ctx.reviewLesson({...item,text:'abcDef'},rec),null);
+  assert.equal(ctx.reviewLesson(undefined,rec),null);
+  for(const points of [[],[2,2],[6],[-1],[2,1],[3.2],['3'],null])
+    assert.equal(ctx.reviewLesson(item,{...rec,points}),null);
+  assert.ok(ctx.reviewLesson(item,JSON.parse(JSON.stringify(rec))));
+});
+
+test('review is scored against original positions only and cannot restore cleared history',()=>{
+  const item={id:'a',text:'abcdefg'}, record={...recordFor(item,[1,4]),acc:'75%'};
+  const {review}=ctx.reviewLesson(item,record);
+  const records=[record];
+  ctx.saveReviewScore(records,review,new Map([[0,1],[4,2]]));
+  assert.equal(records.length,1);
+  assert.equal(record.passed,1);
+  assert.equal(record.acc,'75%');
+  records.length=0;
+  const result=ctx.saveReviewScore(records,review,new Map());
+  assert.equal(result.passed,2);
+  assert.equal(result.retained,false);
+  assert.equal(record.passed,1);
+  assert.equal(records.length,0);
+});
+
+test('unseen selection visits every remaining row once and skips deleted items',()=>{
+  const items=Array.from({length:600},(_,i)=>({id:'s'+i}));
+  const ids=items.map(l=>l.id);
+  const newer={id:ids[0],acc:'99%'}, older={id:ids[0],acc:'95%'};
+  assert.equal(ctx.latestResults([newer,older]).get(ids[0]),newer);
+  const remaining=ctx.remainingLessons(ids,'s300');
+  assert.equal(remaining.length,599);
+  assert.equal(remaining.at(-1),'s299');
+  assert.equal(remaining.includes('s300'),false);
+  assert.equal(ctx.nextRemaining(remaining,items.filter(l=>l.id!=='s301')),items[302]);
+  assert.equal(ctx.nextRemaining(ctx.remainingLessons(['s1'],'s1'),items),null);
+});
+
+test('every built-in lesson preserves target order and has bounded excerpts',()=>{
+  for(const item of ctx.seedLessons){
+    const points=[...new Set(Array.from({length:8},(_,i)=>Math.floor(i*(item.text.length-1)/7)))];
+    const drill=ctx.reviewLesson(item,recordFor(item,points));
+    assert.deepEqual(Array.from(drill.review.targets,n=>drill.text[n]),points.map(p=>item.text[p]),item.title);
+    assert.equal(drill.review.breaks.at(-1),drill.text.length);
+    assert.ok(drill.text.length<=21*points.length);
+  }
+});

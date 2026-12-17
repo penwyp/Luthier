@@ -16,7 +16,7 @@ const status = (message, error=false) => {
 };
 function drawDaily() {
   const panel=$('dailyPanel');
-  panel.hidden=!today.length||category!=='全部'||!!$('query').value;
+  panel.hidden=!today.length||$('unseen').checked||category!=='全部'||!!$('query').value;
   panel.innerHTML=`<p class="accent">每日精选</p>`+today.map((item,i)=>
     `<button class="card" data-brief="${i}">${icon('news')}<div><strong>${esc(item.title)}</strong>
     <small>${esc(item.source)} · ${esc(item.publishedAt.slice(0,10))} · ${esc(item.topic)}</small></div>${icon('next')}</button>`).join('');
@@ -37,6 +37,7 @@ window.typingDaily=info=>{
   if($('dailySettings').open&&!saving) status(dailyStatus);
   showToday();
   if(page==='library')drawDaily();
+  if(page==='history')historyView();
 };
 window.typingProviderStatus=info=>{
   dailyStatus=info.message;

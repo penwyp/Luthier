@@ -108,6 +108,8 @@ function clickKey(c,up=false,wrong=false){
 
 // A session is entirely local. Only completed aggregates leave this view.
 let lesson, run=emptyRun(), queue=[], started=null, elapsed=0, completed=false;
+let remaining = null; // Only "仅无记录" uses a finite queue.
+
 let lines=[], bad=false, virtualShift=null, held=new Set(),wrongTimer,previousLine=-1,releaseTimers=new Map();
 let visibleIds=[], pendingResult=null, idleTimer, returnHands;
 const ime=makeIME({
@@ -206,10 +208,11 @@ function measure(){
   const s = lesson.text;
   lines = [];
   for (let i = 0; i < s.length;) {
-    const part = s.slice(i, i + cols), n = part.indexOf('\n');
+    const boundary = lesson.review?.breaks.find(end => end > i) ?? s.length;
+    const part = s.slice(i, Math.min(i + cols,boundary)), n = part.indexOf('\n');
     let k = part.length;
     if (n >= 0) k = n + 1;
-    else if (!zh && i+k < s.length && s[i+k] !== ' ' && part.lastIndexOf(' ') > cols*.46)
+    else if (!zh && i+k < boundary && s[i+k] !== ' ' && part.lastIndexOf(' ') > cols*.46)
       k = part.lastIndexOf(' ') + 1;
     lines.push([i,i+k]);
     i += k;
@@ -226,6 +229,16 @@ function renderText() {
   const [top,end] = visibleLines(at, lines.length, rowCount);
   const anchors = prefs.cheer ? starAnchors(run.idx, run.streak) : [];
   const mark = v => esc(v).replace(/\n/g,'<span class="return">↵</span>');
+  const upcoming = (a,b) => {
+    if (!lesson.review) return mark(s.slice(a,b));
+    let html = '';
+    for (const n of lesson.review.targets) {
+      if (n < a || n >= b) continue;
+      html += mark(s.slice(a,n)) + `<span class="target">${mark(s[n])}</span>`;
+      a = n+1;
+    }
+    return html+mark(s.slice(a,b));
+  };
   const typed = (a,b) => {
     let html = '', cursor = a;
     for (const n of anchors) {
@@ -237,9 +250,10 @@ function renderText() {
   };
   $('words').innerHTML = lines.slice(top,end).map(([a,b]) => {
     if (run.idx >= b) return '<div>'+typed(a,b)+'</div>';
-    if (run.idx < a) return '<div>'+mark(s.slice(a,b))+'</div>';
+    if (run.idx < a) return '<div>'+upcoming(a,b)+'</div>';
     const ch = s[run.idx], label = ch === ' ' ? '␣' : ch === '\n' ? '↵' : ch;
-    return `<div>${typed(a,run.idx)}<span class="here${bad?' bad':''}">${esc(label)}</span>${mark(s.slice(run.idx+1,b))}</div>`;
+    const target = lesson.review?.targets.includes(run.idx) ? ' target' : '';
+    return `<div>${typed(a,run.idx)}<span class="here${bad?' bad':''}${target}">${esc(label)}</span>${upcoming(run.idx+1,b)}</div>`;
   }).join('');
   if (top > previousLine && previousLine >= 0 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     $('reward').replaceChildren();
@@ -296,10 +310,13 @@ function syncInputSource(){
  if(native)host('inputSource',inputLanguage(lesson,prefs.autoInput,onPage()&&!completed));
 }
 $('autoInputRow').hidden=!native;
-function loadLesson(item,sequence){
+function loadLesson(item,sequence,unseenOnly=false){
  if(!item)return;
  ime.cancel();flush();freeze();run=emptyRun();elapsed=0;lesson=item;completed=bad=false;
- if(sequence)queue=sequence;
+ if(sequence){
+  remaining=unseenOnly?remainingLessons(sequence,item.id):null;
+  queue=unseenOnly?[]:sequence;
+ }
  $('title').textContent=item.title;
  $('source').hidden=!item.url;
  $('reward').replaceChildren();
@@ -354,8 +371,9 @@ function summary(title,name,html,buttons){
  $('summary').classList.toggle('complete',!!pendingResult);
  $('sumTitle').textContent=title;$('sumName').textContent=name;
  $('summaryBody').innerHTML=html;$('actions').replaceChildren();
- for(let [label,fun,primary] of buttons){
+ for(let [label,fun,primary,style] of buttons){
   let el=document.createElement('button');el.className=primary?'primary':'ghost';
+  if(style)el.classList.add(style);
   el.innerHTML=label;
   el.onclick=()=>{closeDialog();if(fun)fun()};
   $('actions').append(el)
@@ -367,21 +385,54 @@ function pause(){
 }
 function advance(action){
  if(!pendingResult)return;
- const item=action==='next'?pendingResult.next:lesson;
- pendingResult=null;closeDialog();loadLesson(item)
+ const {next,drill}=pendingResult;
+ pendingResult=null;
+ closeDialog();
+ if(action==='review'&&drill)return loadLesson(drill);
+ if(action!=='next')return loadLesson(lesson);
+ if(!next){
+  loadLesson(lesson.review?.original||lesson,[]);
+  navigate('library');
+  toast('这组素材已练完');
+  return;
+ }
+ if(remaining)remaining=remaining.slice(remaining.indexOf(next.id)+1);
+ loadLesson(next)
 }
+
 function finish(){
  const top=Object.entries(run.errors).sort((a,b)=>b[1]-a[1]).slice(0,5);
  const rec={id:lesson.id,title:lesson.title,at:Date.now(),t:Math.round(elapsed),count:run.idx,wpm:$('wpm').textContent,unit:$('unit').textContent,acc:$('acc').textContent,miss:run.tries-run.idx,weak:top,best:run.best};
- records.unshift(rec);records=records.slice(0,500);
- let saved=put('records',records);
- const next=nextLesson(lesson,queue,library().concat(today));
- pendingResult={next};
+ const review=lesson.review;
+ let saved=true, drill=null, feedback='';
+ if(review){
+  const {passed,retained}=saveReviewScore(records,review,run.misses);
+  feedback=`<p class="accent">原错处首遍通过 ${passed} / ${review.targets.length} 处</p>`;
+  if(retained)saved=put('records',records);
+ }else{
+  rec.revision=lessonRevision(lesson.text);
+  rec.points=reviewPositions(run.misses);
+  records.unshift(rec);records=records.slice(0,500);
+  saved=put('records',records);
+  drill=reviewLesson(lesson,rec);
+  if(drill){
+   const scope=run.misses.size>rec.points.length?'优先复练最常错的 '+rec.points.length+' 处':'可带上下文复练';
+   feedback=`<p>共 ${run.misses.size} 处错误，${scope} · ${drill.text.length} 字符</p>`;
+  }
+ }
+ const catalog=library().concat(today);
+ const next=remaining ? nextRemaining(remaining,catalog) :
+   nextLesson(review?.original||lesson,queue,catalog);
+ pendingResult={next,drill};
  let result=`<div class="shine">${icon('star').repeat(rec.miss===0?3:run.idx/run.tries>=.95?2:1)}</div><div class="result"><div><b>${rec.wpm}</b><small>${rec.unit}</small></div><div><b>${rec.acc}</b><small>准确率</small></div><div><b>${rec.best}</b><small>最高连击</small></div><div><b>${clock(rec.t,true)}</b><small>用时</small></div></div>`;
  if(top.length) result+='<p>'+top.map(([a,n])=>`<kbd>${esc(a===' '?'␣':a==='\n'?'↵':a)}</kbd> × ${n}`).join('　')+'</p>';
+ result+=feedback;
  if(!saved)result+='<p>存储不可用，本次成绩只在当前页面保留。</p>';
- result+=`<p class="note">下一篇 · ${esc(next.title)}</p>`;
- summary('练习完成',lesson.title,result,[['其他键　重练',()=>advance('redo')],['<kbd>Enter ↵</kbd> 下一篇',()=>advance('next'),true]])
+ result+=`<p class="note">${next?'下一篇 · '+esc(next.title):'本组已练完'}</p>`;
+ const buttons=[['其他键　重练',()=>advance('redo')]];
+ if(drill)buttons.push(['错处复练',()=>advance('review'),false,'review']);
+ buttons.push(['<kbd>Enter ↵</kbd> '+(next?'下一篇':'素材库'),()=>advance('next'),true]);
+ summary(review?'复练完成':'练习完成',lesson.title,result,buttons)
 }
 $('summary').addEventListener('cancel',e=>{if(pendingResult){e.preventDefault();advance('redo')}});
 $('pause').onclick=pause;$('reset').onclick=()=>loadLesson(lesson);$('choose').onclick=()=>navigate('library');
@@ -393,6 +444,9 @@ document.addEventListener('keydown',e=>{
  }
  if(pendingResult){
   if(e.metaKey||e.ctrlKey||e.altKey)return;
+  if(e.key==='Tab'){pendingResult.tabbing=true;return}
+  if(pendingResult.tabbing&&e.target.closest?.('#actions button')&&
+     (e.key==='Enter'||e.key===' ')&&!e.repeat&&!e.isComposing&&e.keyCode!==229)return;
   e.preventDefault();e.stopPropagation();
   const mode=completionAction(e);if(mode)advance(mode);
   return
@@ -460,29 +514,65 @@ function navigate(to){
 all('[data-go]').forEach(b=>b.onclick=()=>navigate(b.dataset.go));
 function listLessons(){
  drawDaily();const entries=library(),q=$('query').value.toLowerCase().trim();
- $('libInfo').textContent=`内置 ${seedLessons.length} 条 · 自建 ${custom.length} 条 · ${durable?'本地保存':'存储受限，请及时导出'}`;
+ const latest=latestResults(records);
+ const done=new Map();
+ for(const l of entries){
+  const r=latest.get(l.id);
+  if(matchesLesson(l,r))done.set(l.id,r);
+ }
+ $('libInfo').textContent=`内置 ${seedLessons.length} 条 · 自建 ${custom.length} 条 · 近 500 次已练 ${done.size} 条 · ${durable?'本地保存':'存储受限，请及时导出'}`;
  $('export').disabled=!custom.length;
+ const pool=$('unseen').checked?entries.filter(l=>!done.has(l.id)):entries;
  const test=(l,t)=>t==='中文'?isZh(l):t==='全部'||t==='自建'&&!l.id.startsWith('s')||l.category===t;
- $('tabs').innerHTML=['全部',...cats,'中文','自建'].map(c=>`<button data-cat="${c}" class="${category===c?'active':''}">${c}<small>${entries.filter(l=>test(l,c)).length}</small></button>`).join('');
- const result=entries.filter(l=>test(l,category)&&(!q||(l.title+'\n'+l.text).toLowerCase().includes(q)));
- visibleIds=result.map(l=>l.id);$('list').innerHTML=result.map(l=>`<div class="item" data-id="${l.id}"><div class="book">${icon(l.category)}</div><div><h3>${esc(l.title)}</h3><p>${esc(l.text.slice(0,145))}</p></div><span class="pill">${l.id.startsWith('s')?'':'自建 · '}${l.category}</span><span class="number">${l.text.length} 字符</span>${l.id.startsWith('s')?'':`<button class="square del" title="删除此素材">${icon('trash')}</button>`}<button class="square go" title="开始练习">${icon('play')}</button></div>`).join('')||'<div class="empty">没有匹配的素材</div>'
+ $('tabs').innerHTML=['全部',...cats,'中文','自建'].map(c=>`<button data-cat="${c}" class="${category===c?'active':''}">${c}<small>${pool.filter(l=>test(l,c)).length}</small></button>`).join('');
+ const result=pool.filter(l=>test(l,category)&&(!q||(l.title+'\n'+l.text).toLowerCase().includes(q)));
+ visibleIds=result.map(l=>l.id);
+ $('list').innerHTML=result.map(l=>{
+  const builtIn=l.id.startsWith('s');
+  const last=done.get(l.id);
+  return `<div class="item" data-id="${esc(l.id)}">
+   <div class="book">${icon(l.category)}</div>
+   <div><h3><span>${esc(l.title)}</span>${last?`<span class="last">上次 ${esc(last.acc)}</span>`:''}</h3>
+    <p>${esc(l.text.slice(0,145))}</p></div>
+   <span class="pill">${builtIn?'':'自建 · '}${esc(l.category)}</span><span class="number">${l.text.length} 字符</span>
+   ${builtIn?'':`<button class="square del" title="删除此素材">${icon('trash')}</button>`}
+   <button class="square go" title="开始练习">${icon('play')}</button></div>`;
+ }).join('')||'<div class="empty">没有匹配的素材</div>'
 }
 $('tabs').onclick=e=>{let c=e.target.closest('button')?.dataset.cat;if(c){category=c;listLessons()}};
 $('query').oninput=listLessons;
+$('unseen').onchange=listLessons;
 $('list').onclick=e=>{
  const id=e.target.closest('.item')?.dataset.id,l=library().find(v=>v.id===id);if(!l)return;
  if(e.target.closest('.del')){
  summary('删除自建素材？',l.title,'<p>已完成的练习记录会保留。</p>',[['取消'],['删除',()=>{
- custom=custom.filter(v=>v.id!==id);if(!put('custom',custom))toast('仅更新本次会话，未写入浏览器');if(lesson.id===id)loadLesson(seedLessons[0]);navigate('library')
+ custom=custom.filter(v=>v.id!==id);if(!put('custom',custom))toast('仅更新本次会话，未写入浏览器');if(lesson.id===id)loadLesson(seedLessons[0],[]);navigate('library')
  },true]]);return}
- loadLesson(l,category==='全部'&&!$('query').value.trim()?[]:visibleIds)
+ const unseen=$('unseen').checked;
+ loadLesson(l,!unseen&&category==='全部'&&!$('query').value.trim()?[]:visibleIds,unseen)
 };
 function historyView(){
- const available=new Set(library().concat(today).map(l=>l.id));
+ const available=new Map(library().concat(today).map(l=>[l.id,l]));
  $('clear').disabled=!records.length;
- $('records').innerHTML=records.map((r,i)=>`<div class="record"><div>${esc(r.title)}<small>${new Date(r.at).toLocaleString('zh-CN')} · ${r.count} 字符</small></div><span>${esc(r.wpm)} ${esc(r.unit||'WPM')}</span><span>${esc(r.acc)}<small>${r.miss} 次错键</small></span><span>${r.t<1000?(r.t/1000).toFixed(2)+' s':clock(r.t)}</span><button data-record="${i}" class="ghost" ${available.has(r.id)?'':'disabled'}>再练</button></div>`).join('')||'<div class="empty">完成第一篇练习后，成绩会显示在这里。</div>'
+ $('records').innerHTML=records.map((r,i)=>{
+  const item=available.get(r.id);
+  const retry=canReview(item,r);
+  const score=retry&&Number.isInteger(r.passed)?` · 复练通过 ${r.passed}/${r.points.length}`:'';
+  return `<div class="record" data-record="${i}">
+   <div>${esc(r.title)}<small>${new Date(r.at).toLocaleString('zh-CN')} · ${r.count} 字符${score}</small></div>
+   <span>${esc(r.wpm)} ${esc(r.unit||'WPM')}</span>
+   <span>${esc(r.acc)}<small>${r.miss} 次错键</small></span>
+   <span>${r.t<1000?(r.t/1000).toFixed(2)+' s':clock(r.t)}</span>
+   <div class="flex">${retry?'<button class="review">错处复练</button>':''}<button class="ghost" ${item?'':'disabled'}>再练</button></div></div>`;
+ }).join('')||'<div class="empty">完成第一篇练习后，成绩会显示在这里。</div>'
 }
-$('records').onclick=e=>{const r=records[e.target.closest('button')?.dataset.record];if(r)loadLesson(library().concat(today).find(l=>l.id===r.id),[])};
+$('records').onclick=e=>{
+ const button=e.target.closest('button');
+ if(!button)return;
+ const r=records[button.closest('.record').dataset.record];
+ const item=library().concat(today).find(l=>l.id===r.id);
+ loadLesson(button.classList.contains('review')?reviewLesson(item,r):item,[])
+};
 $('clear').onclick=()=>summary('清空成绩？','此操作仅清空本机的练习记录。','',[['取消'],['清空',()=>{records=[];if(!put('records',[]))toast('未写入浏览器');historyView()},true]]);
 function updateRule(){
  const cmd=$('kind').value==='命令';$('split').checked=cmd;
@@ -533,7 +623,7 @@ $('save').onclick=async()=>{
  if(!items.length)throw Error(dupes?'已跳过 '+dupes+' 条重复内容，无新增。':'请粘贴正文或选择文件。');
  let next=items.concat(custom);let ok=put('custom',next);custom=next;
  $('files').value='';$('name').value='';$('paste').value='';$('files').onchange();closeDialog();
- category='自建';$('query').value='';listLessons();toast('新增 '+items.length+' 条，跳过重复 '+dupes+' 条'+(ok?'':' · 存储受限，仅本页有效，请导出'))
+ category='自建';$('query').value='';$('unseen').checked=false;listLessons();toast('新增 '+items.length+' 条，跳过重复 '+dupes+' 条'+(ok?'':' · 存储受限，仅本页有效，请导出'))
  }catch(e){note.className='error';note.textContent=e.message}finally{$('save').disabled=false}
 };
 $('export').onclick=()=>{

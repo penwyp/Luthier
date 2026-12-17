@@ -21,7 +21,9 @@
 </section>
 <section id="library" class="page" hidden>
 <div class="row"><div><h1>素材库</h1><span class="muted" id="libInfo"></span></div><div class="flex"><button id="digest" class="ghost"><i data-i="news"></i>每日精选</button><button id="export" class="ghost"><i data-i="download"></i>导出自建库</button><button class="primary" id="import"><i data-i="plus"></i>导入素材</button></div></div>
-<div id="dailyPanel" hidden></div><div class="row filters"><div class="tabs" id="tabs"></div><div class="search"><i data-i="search"></i><input id="query" placeholder="搜索标题、正文或命令" type="search"></div></div><div class="listing" id="list"></div>
+<div id="dailyPanel" hidden></div><div class="row filters"><div class="tabs" id="tabs"></div><div class="flex lookup">
+<label class="unseen"><input type="checkbox" id="unseen">仅无记录</label>
+<div class="search"><i data-i="search"></i><input id="query" placeholder="搜索标题、正文或命令" type="search"></div></div></div><div class="listing" id="list"></div>
 </section>
 <section class="page" id="history" hidden><div class="row"><div><h1>练习记录</h1><span class="muted">保留最近 500 次已完成的练习。</span></div><button class="ghost" id="clear">清空记录</button></div><div id="records"></div></section>
 </main>

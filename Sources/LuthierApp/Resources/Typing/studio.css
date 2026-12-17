@@ -368,3 +368,22 @@ body.focusMode #train:not([hidden]){min-height:100dvh;padding:44px 0 7px}
 #todayList button:hover{background:#76e5c51f}
 #todayList button span{text-align:left;flex:1;overflow:hidden;text-overflow:ellipsis}
 #briefButton.hasToday:after{content:'';height:6px;width:6px;border-radius:50%;background:var(--mint)}
+
+/* Practice progress and focused retries */
+.unseen{display:flex;align-items:center;gap:5px;white-space:nowrap;cursor:pointer;color:#adb7c2;font-size:13px}
+.unseen:has(:checked){color:var(--mint)}
+.item h3{display:flex;align-items:center}
+.item h3>span:first-child{overflow:hidden;text-overflow:ellipsis}
+.item .last{flex-shrink:0;font-size:12px;color:var(--mint);font-variant-numeric:tabular-nums;margin-left:10px}
+.record .flex{justify-content:flex-end;flex-wrap:wrap;gap:5px}
+.record .review{color:var(--mint)}
+#words .target{text-decoration:underline #ffcf80 2px;text-underline-offset:.2em;text-decoration-skip-ink:none}
+#summary.complete .dialogfoot{flex-wrap:wrap}
+#summary.complete .review{color:var(--mint);border-color:#76e5c54d;background:#76e5c50d}
+#summary.complete .review:hover{background:#76e5c51f}
+#sumName{overflow-wrap:anywhere}
+@media(max-width:700px){
+  .filters .lookup{width:100%;flex-wrap:nowrap}
+  .lookup .search{min-width:0}
+  .record .flex{flex-direction:column;align-items:stretch}
+}
