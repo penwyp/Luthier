@@ -433,3 +433,11 @@ body.focusMode #train:not([hidden]){min-height:100dvh;padding:44px 0 7px}
 #train #words .pace{position:relative;display:inline-block;width:0;height:0;overflow:visible;vertical-align:baseline;
   top:-1.65em;color:#9eb6cc;font:600 .39em/1 var(--mono);white-space:nowrap;pointer-events:none}
 #goalWpm{width:5em}
+
+#idleCue:not([hidden]){font:500 12px/1.6 var(--sans,system-ui);color:#a8c1e1;white-space:normal}
+#resultDetails{margin:12px 0 14px;border:1px solid #303e4a;border-radius:9px;padding:9px 12px}
+#resultDetails>summary{cursor:pointer;color:#bfd2e7;font-size:13px;line-height:1.45}
+#resultDetails .detail-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 9px;margin-top:8px;font-size:12px;color:#a9b7c5}
+#resultDetails .detail-metrics b{color:#ecf3f8;margin-inline-start:2px}
+#resultDetails .miss-keys{font-size:12px}
+#summaryBody .goal-note{margin:10px 0 0;color:#c0d1e2}

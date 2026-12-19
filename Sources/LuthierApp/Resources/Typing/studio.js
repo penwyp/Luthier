@@ -156,6 +156,8 @@ function clickKey(c,up=false,wrong=false){
 
 // A session is entirely local. Only completed aggregates leave this view.
 let lesson, run=emptyRun(), queue=[], started=null, elapsed=0, completed=false;
+let lastInputAt=null,idlePaused=false;
+const idleAfter=15000,idleGrace=3000;
 let remaining = null; // Only "仅无记录" uses a finite queue.
 
 let lines=[], bad=false,blockedFlash=0, virtualShift=null, held=new Set(),previousLine=-1,releaseTimers=new Map();
@@ -168,7 +170,25 @@ const ime=makeIME({
   blocked:()=>toast('练习区不支持粘贴')
 });
 function millis(){return elapsed+(started===null?0:performance.now()-started)}
-function freeze(){elapsed=millis();started=null;document.body.classList.remove('typing')}
+function freeze(){
+ pauseForIdle();
+ elapsed=millis();started=null;lastInputAt=null;idlePaused=false;
+ $('idleCue').hidden=true;
+ document.body.classList.remove('typing');
+}
+function pauseForIdle(now=performance.now()){
+ if(started===null||lastInputAt===null||now-lastInputAt<idleAfter||ime.composing)return false;
+ elapsed+=Math.max(0,lastInputAt+idleGrace-started);
+ started=null;lastInputAt=null;idlePaused=true;
+ $('idleCue').hidden=false;
+ document.body.classList.remove('typing');
+ return true;
+}
+function countInput(now=performance.now()){
+ pauseForIdle(now);
+ if(started===null)started=now;
+ lastInputAt=now;idlePaused=false;$('idleCue').hidden=true;
+}
 function tick(){
  const t=millis(),zh=isZh(lesson);
  $('wpm').textContent=completed||t>=1000?speedFor(run.correct,t,zh):0;
@@ -181,7 +201,7 @@ function clock(t,exact=false){
  let s=Math.floor(t/1000);
  return [Math.floor(s/60),s%60].map(v=>(''+v).padStart(2,'0')).join(':')
 }
-setInterval(()=>{if(started!==null)tick()},300);
+setInterval(()=>{if(started!==null){pauseForIdle();tick()}},300);
 
 let rowCount = 5;
 let tabActive = !native;
@@ -338,7 +358,11 @@ function renderText() {
   $('count').textContent = run.idx+' / '+s.length;
  $('submitRun').hidden=completed||run.idx!==s.length;
  $('startCue').hidden=run.tries>0||completed;
-  $('bar').style.width = (100*run.idx/s.length)+'%';
+ $('idleCue').hidden=!idlePaused||completed;
+  const progress=Math.round(100*run.idx/Math.max(s.length,1));
+ $('bar').style.width = progress+'%';
+ $('readProgress').setAttribute('aria-valuenow',String(progress));
+ $('readProgress').setAttribute('aria-valuetext',run.idx+' / '+s.length);
 }
 
 function highlight(){
@@ -418,7 +442,7 @@ function erase(unit='character'){
  }
  if(stop===run.idx)return;
  while(run.idx>stop)backspaceRun(run);
- if(started===null)started=performance.now();
+ countInput();
  bad=false;
  $('status').textContent=isZh(lesson)?'中文':'';
  $('reward').replaceChildren();
@@ -433,7 +457,7 @@ function attempt(ch,c){
  if(completed||run.idx>=lesson.text.length)return false;
  const goal=lesson.text[run.idx],[code,shift]=combo(goal);
  const wrongSide=!isZh(lesson)&&prefs.strict&&shift&&(!shiftSet.has(shift)||code!==c);
- if(started===null)started=performance.now();
+ countInput();
  const previous=run.idx;
  bad=!scoreChar(run,goal,ch,!!wrongSide,!prefs.blockErrors);
  if(run.idx>previous)run.typed[previous].at=millis();
@@ -470,6 +494,7 @@ function closeDialog(){
  const current=document.querySelector('dialog[open]');
  if(current?.id==='summary')practicePaused=false;
  current?.close();
+ if(onPage()&&document.activeElement?.matches('button,summary'))document.activeElement.blur();
 }
 all('[data-close]').forEach(b=>b.onclick=closeDialog);
 all('dialog').forEach(d=>{
@@ -542,14 +567,20 @@ function finish(){
    nextLesson(review?.original||lesson,queue,catalog);
  pendingResult={next,drill};
  let result=`<div class="shine">${icon('star').repeat(rec.miss===0?3:run.hits/run.tries>=.95?2:1)}</div><div class="result"><div><b>${rec.wpm}</b><small>${rec.unit}</small></div><div><b>${rec.acc}</b><small>准确率</small></div><div><b>${rec.best}</b><small>最高连击</small></div><div><b>${clock(rec.t,true)}</b><small>用时</small></div></div>`;
- if(top.length) result+='<p>'+top.map(([a,n])=>`<kbd>${esc(a===' '?'␣':a==='\n'?'↵':a)}</kbd> × ${n}`).join('　')+'</p>';
- result+=feedback;
- if(run.misses.size)result+='<p class="note">当前正确 '+Math.round(run.correct/run.idx*100)+'% · 结算保留 '+rec.miss+' 次实际错键</p>';
- const target=Number(prefs.goalWpm);
- if(!isZh(lesson)&&target>0&&Number.isFinite(Number(rec.wpm))){
-  const delta=Math.ceil(target-Number(rec.wpm));
-  result+='<p class="note">'+(delta>0?'离目标 '+target+' WPM 还差 '+delta+' WPM，可重练或继续。':'已达到 '+target+' WPM 目标。')+'</p>';
- }
+ const corrected=run.typed.filter((cell,index)=>cell.ok&&run.misses.has(index)).length;
+ const unresolved=run.idx-run.correct;
+ const currentAccuracy=Math.round(run.correct/Math.max(run.idx,1)*100);
+ const target=Math.max(0,Math.min(250,Number(prefs.goalWpm)||0));
+ const targetInfo=!isZh(lesson)&&target>0&&Number.isFinite(Number(rec.wpm));
+ const delta=targetInfo?Math.ceil(target-Number(rec.wpm)):0;
+ if(targetInfo)result+='<p class="goal-note">'+(delta>0?'还差 '+delta+' WPM 达到 '+target+' WPM 目标。下篇不受限制。':'已达到 '+target+' WPM 目标。')+'</p>';
+ result+='<details id="resultDetails"><summary>展开本次练习明细</summary><div class="detail-metrics">'+
+  '<span>当前正确 <b>'+currentAccuracy+'%</b></span>'+
+  '<span>实际错键 <b>'+rec.miss+'</b></span>'+
+  '<span>已改正 <b>'+corrected+'</b></span>'+
+  '<span>仍有错误 <b>'+unresolved+'</b></span></div>';
+ if(top.length) result+='<p class="miss-keys">常错键 '+top.map(([a,n])=>'<kbd>'+esc(a===' '?'␣':a==='\n'?'↵':a)+'</kbd> × '+n).join('　')+'</p>';
+ result+=feedback+'</details>';
  if(!saved)result+='<p>存储不可用，本次成绩只在当前页面保留。</p>';
  result+=`<p class="note">${next?'下一篇 · '+esc(next.title):'本组已练完'}</p>`;
  const buttons=[['其他键　重练',()=>advance('redo')]];
@@ -568,8 +599,8 @@ document.addEventListener('keydown',e=>{
  }
  if(pendingResult){
   if(e.metaKey||e.ctrlKey||e.altKey)return;
-  if(e.key==='Tab'){pendingResult.tabbing=true;return}
-  if(pendingResult.tabbing&&e.target.closest?.('#actions button')&&
+  if(e.key==='Tab')return;
+  if(e.target.closest?.('#resultDetails summary,#actions button:focus-visible')&&
      (e.key==='Enter'||e.key===' ')&&!e.repeat&&!e.isComposing&&e.keyCode!==229)return;
   e.preventDefault();e.stopPropagation();
   const mode=completionAction(e);if(mode)advance(mode);
@@ -606,7 +637,7 @@ document.addEventListener('keydown',e=>{
     returnHands=setTimeout(()=>hands.cue(null,null),240);
    }
    keyDown(e.code);
-   if(started===null&&run.idx<lesson.text.length&&e.code!=='Backspace'&&!e.code.startsWith('Shift'))started=performance.now()
+   if(run.idx<lesson.text.length&&e.code!=='Backspace'&&!e.code.startsWith('Shift'))countInput()
   }
   return
  }
@@ -634,7 +665,7 @@ $('keyboard').addEventListener('pointerdown',e=>{
   virtualShift=c===virtualShift?null:c;if(virtualShift)keyDown(virtualShift);return
  }
  if(c==='Escape'){pause();return}
- if(c==='Backspace'){keyDown(c);erase();setTimeout(()=>keyUp(c),70);return}
+ if(c==='Backspace'){if(ime.composing)return;keyDown(c);erase();setTimeout(()=>keyUp(c),70);return}
  if(c==='Enter'&&run.idx===lesson.text.length){completeRun();return}
  const ch=typedKeyForCode(c,shiftSet.size>0);
  if(!ch){keyDown(c);setTimeout(()=>keyUp(c),65);return}
@@ -653,8 +684,9 @@ function navigate(to){
  syncInputSource();window.scrollTo(0,0)
 }
 all('[data-go]').forEach(b=>b.onclick=()=>navigate(b.dataset.go));
+const searchText=text=>text.normalize('NFKC').toLowerCase().replace(/\s+/gu,' ').trim();
 function listLessons(){
- drawDaily();const entries=library(),q=$('query').value.toLowerCase().trim();
+ drawDaily();const entries=library(),q=searchText($('query').value);
  const latest=latestResults(records);
  const done=new Map();
  for(const l of entries){
@@ -666,7 +698,7 @@ function listLessons(){
  const pool=$('unseen').checked?entries.filter(l=>!done.has(l.id)):entries;
  const test=(l,t)=>t==='中文'?isZh(l):t==='全部'||t==='自建'&&!l.id.startsWith('s')||l.category===t;
  $('tabs').innerHTML=['全部',...cats,'中文','自建'].map(c=>`<button data-cat="${c}" class="${category===c?'active':''}">${c}<small>${pool.filter(l=>test(l,c)).length}</small></button>`).join('');
- const result=pool.filter(l=>test(l,category)&&(!q||(l.title+'\n'+l.text).toLowerCase().includes(q)));
+ const result=pool.filter(l=>test(l,category)&&(!q||searchText(l.title+'\n'+l.text).includes(q)));
  visibleIds=result.map(l=>l.id);
  $('list').innerHTML=result.map(l=>{
   const builtIn=l.id.startsWith('s');
@@ -682,6 +714,14 @@ function listLessons(){
 }
 $('tabs').onclick=e=>{let c=e.target.closest('button')?.dataset.cat;if(c){category=c;listLessons()}};
 $('query').oninput=listLessons;
+$('query').addEventListener('paste',e=>{
+ const text=e.clipboardData?.getData('text/plain');
+ if(!text||!/[\r\n\t]/u.test(text))return;
+ e.preventDefault();
+ const input=e.currentTarget;
+ input.setRangeText(text.replace(/\s+/gu,' '),input.selectionStart,input.selectionEnd,'end');
+ listLessons();
+});
 $('unseen').onchange=listLessons;
 $('list').onclick=e=>{
  const id=e.target.closest('.item')?.dataset.id,l=library().find(v=>v.id===id);if(!l)return;
