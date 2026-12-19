@@ -415,3 +415,21 @@ body.focusMode #train:not([hidden]){min-height:100dvh;padding:44px 0 7px}
 #train #hands{mask-image:linear-gradient(black 79%,transparent 100%);-webkit-mask-image:linear-gradient(black 79%,transparent 100%)}
 .focusMode #train #reading{background:transparent;border-color:transparent;box-shadow:none}
 @media (max-width:600px){#train #reading{border-radius:11px;padding-inline:12px}#train .board{margin-top:10px}}
+
+#keyboardBoard[hidden],#keyboardPermission[hidden]{display:none!important}
+
+#train #words .corrected{color:#fbe7b8;background:#836c3c57;box-shadow:inset 0 -2px #d7ae60;border-radius:3px}
+#hands[data-side=left] [data-side=right],#hands[data-side=right] [data-side=left],#liveStatsGroup[hidden]{display:none!important}
+
+#train #reading{position:relative}
+#startCue{position:absolute;inset-block-start:-1px;inset-inline-start:clamp(14px,2.2vw,30px);
+  color:#a9c5e5;background:#161e28;font-size:11px;line-height:1.5;letter-spacing:.04em;
+  padding:0 6px;border:1px solid #2c3a4a;border-radius:0 0 5px 5px;pointer-events:none}
+#train #words .hit{background:#76c8991b;color:#d5efd9}
+#train #words .here.bad{background:#b5485852;color:#ffd6d9;box-shadow:inset 0 -2px #f18390}
+#train #words .here:not(.bad){background:transparent;box-shadow:inset 0 -2px #80b9ff}
+.focusMode #startCue{background:transparent;border-color:transparent}
+
+#train #words .pace{position:relative;display:inline-block;width:0;height:0;overflow:visible;vertical-align:baseline;
+  top:-1.65em;color:#9eb6cc;font:600 .39em/1 var(--mono);white-space:nowrap;pointer-events:none}
+#goalWpm{width:5em}

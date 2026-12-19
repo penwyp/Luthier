@@ -79,7 +79,7 @@ function makeIME({active, attempt, backspace = () => {}, blocked = () => {}}) {
     // Preserve the whole committed selection, including wrong characters.
     for (const char of text.normalize('NFC').replace(/\r\n?/g,'\n')) {
       if (!enabled || !active()) break;
-      attempt(char);
+      if(attempt(char)==='blocked')break;
     }
   }
 

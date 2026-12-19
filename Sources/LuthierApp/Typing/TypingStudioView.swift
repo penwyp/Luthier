@@ -51,6 +51,7 @@ struct TypingStudioView: NSViewRepresentable {
         view.configuration.userContentController.removeScriptMessageHandler(forName: "typing")
         coordinator.discovery?.cancel()
         coordinator.inputSource.restore()
+        coordinator.keyboard.stop()
         NotificationCenter.default.removeObserver(coordinator)
         view.uiDelegate = nil
         view.navigationDelegate = nil
@@ -66,7 +67,20 @@ struct TypingStudioView: NSViewRepresentable {
         var discovery: Task<Void, Never>?
         private var ready = false
         let inputSource = TypingInputSource()
+        let keyboard = TypingKeyboardMonitor()
+        private var keyboardWatching = false
         private var language = ""
+
+        private var canWatchKeyboard: Bool {
+            isActive && ready && keyboardWatching && NSApp.isActive &&
+                view?.window?.isKeyWindow == true
+        }
+
+        private func syncKeyboard() {
+            if canWatchKeyboard { keyboard.start() }
+            else { keyboard.stop() }
+        }
+
         private var lastInputHint: String?
 
         private func syncInputSource() {
@@ -82,8 +96,10 @@ struct TypingStudioView: NSViewRepresentable {
         @objc private func inputWindowChanged(_ note: Notification) {
             if note.name == NSWindow.didResignKeyNotification || note.name == NSApplication.didResignActiveNotification {
                 inputSource.restore()
+                keyboard.stop()
             } else {
                 syncInputSource()
+                syncKeyboard()
             }
         }
 
@@ -91,6 +107,8 @@ struct TypingStudioView: NSViewRepresentable {
             guard ready else { return }
             if !isActive {
                 language = ""
+                keyboardWatching = false
+                keyboard.stop()
                 inputSource.restore()
                 discovery?.cancel()
             }
@@ -122,14 +140,22 @@ struct TypingStudioView: NSViewRepresentable {
                 case "ready":
                     ready = true
                     observeWindow()
+                    keyboard.onChange = { [weak self] value in self?.send("typingKeyboard", value) }
                     send("typingPrompt", TypingProvider.defaultPrompt)
                     syncActivity()
+                    syncKeyboard()
                     service.client = self
                     service.poll()
                 case "inputSource":
                     guard isActive, ["en", "zh", ""].contains(value) else { return }
                     language = value
                     syncInputSource()
+                case "keyboardWatch":
+                    guard ["true", "false"].contains(value) else { return }
+                    keyboardWatching = isActive && value == "true"
+                    syncKeyboard()
+                case "keyboardPermission":
+                    if canWatchKeyboard { keyboard.requestPermission() }
                 case "focus":
                     if isActive { setTypingFocus?(value == "true") }
                 case "fullscreen":

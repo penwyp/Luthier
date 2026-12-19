@@ -80,7 +80,7 @@ const physicalKeys = [
   ["ArrowRight", 14, 5.2, 1, "→", null]
 ];
 
-const centers={}, keys=[], byCode={}, byChar={};
+const centers=Object.create(null),keys=[],byCode=Object.create(null),byChar=Object.create(null);
 const shifted = "~!@#$%^&*()_+{}|:\"<>?";
 const baseSymbols = "`1234567890-=[]\\;',./";
 for(const [code,left,row,width,legend,mac] of physicalKeys){
@@ -98,3 +98,49 @@ for(const [code,left,row,width,legend,mac] of physicalKeys){
   }
 }
 byChar[' ']=['Space',false];byChar['\n']=['Enter',false];
+
+// Keep the character model independent of the detected hardware geometry.
+// Browser key/code events still score normally when the device is unknown.
+const macBookGeometry=keys.map(key=>({...key}));
+const macBookBoard={x:75,y:6,w:930,h:380,screen:null,dials:[]};
+function installTypingGeometry(layout=null){
+  let geometry=macBookGeometry,board=macBookBoard;
+  if(layout){
+    const rectOk=r=>r&&[r.x,r.y,r.w,r.h].every(Number.isFinite)&&r.x>=0&&r.y>=0&&r.w>0&&r.h>0&&
+      r.x+r.w<=layout.width+.001&&r.y+r.h<=layout.height+.001;
+    const ids=new Set();
+    if(!Number.isFinite(layout.width)||!Number.isFinite(layout.height)||layout.width<=0||layout.height<=0||
+       !Array.isArray(layout.keys)||layout.keys.length<1||layout.keys.length>160||
+       !layout.keys.every(k=>{
+         if(!rectOk(k)||typeof k.label!=='string'||typeof k.id!=='string'||!k.id||ids.has(k.id))return false;
+         ids.add(k.id);return true;
+       }))return null;
+    const pitch=Math.min(60,900/layout.width,365/layout.height);
+    const left=(1080-layout.width*pitch)/2,top=14+(365-layout.height*pitch)/2;
+    const map=r=>rectOk(r)?{x:left+r.x*pitch,y:top+r.y*pitch,w:r.w*pitch,h:r.h*pitch}:null;
+    const legends=new Map(macBookGeometry.map(k=>[k.code,k]));
+    geometry=layout.keys.map(k=>{
+      const r=map(k),legend=legends.get(k.id);
+      return {code:k.id,label:(k.macLegend||k.label).slice(0,14),high:legend?.high||'',
+        x:r.x+r.w/2,y:r.y+r.h/2,w:Math.max(1,r.w-5),h:Math.max(1,r.h-4),
+        angle:Number.isFinite(k.rotation)?k.rotation:0};
+    });
+    const faces=Array.isArray(layout.knobs)?layout.knobs.slice(0,8):layout.knob?[layout.knob]:[];
+    board={x:left-10,y:top-9,w:layout.width*pitch+20,h:layout.height*pitch+18,
+      screen:map(layout.oledRect),dials:faces.map(k=>map(k?.rect)).filter(Boolean)};
+  }
+  keys.splice(0,keys.length,...geometry);
+  for(const key of Object.keys(byCode))delete byCode[key];
+  for(const key of Object.keys(centers))delete centers[key];
+  for(const k of keys){byCode[k.code]=k;centers[k.code]={x:k.x,y:k.y}}
+  return board;
+}
+// Original printable labels, rather than legends that vary by hardware.
+const keyInputByCode=Object.create(null);
+for(const [char,[code,shift]] of Object.entries(byChar)){
+  (keyInputByCode[code]??=[])[shift?1:0]=char;
+}
+function typedKeyForCode(code,shift){
+  const chars=keyInputByCode[code];
+  return (shift?chars?.[1]:null)??chars?.[0]??'';
+}

@@ -232,7 +232,7 @@
     let currentSkin=resolve(styleId),targets=[null,null],frame=0,visible=true,disposed=false;
     function build(side,skin,href) {
       const origin=side?centers.KeyJ:centers.KeyF,dir=side?-1:1;
-      const base=add(svg,'g',{transform:'translate('+fmt(origin)+') scale('+(dir*unitKey)+' '+unitKey+')',
+      const base=add(svg,'g',{'data-side':side?'right':'left',transform:'translate('+fmt(origin)+') scale('+(dir*unitKey)+' '+unitKey+')',
         'stroke-linecap':'round','stroke-linejoin':'round'});
       const body=path(base,href('edge'),skin.line,href('skin'));
       const glow=path(base,'none',0,href('cue'));

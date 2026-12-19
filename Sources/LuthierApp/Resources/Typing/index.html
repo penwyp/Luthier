@@ -11,12 +11,12 @@
 <main>
 <section id="train">
 <div class="row lessonbar"><div class="heading"><button id="choose" title="切换素材"><span class="book" id="book"></span><span id="title"></span><span class="chev"><i data-i="down"></i></span></button><button class="square" id="source" title="查看来源" hidden><i data-i="news"></i></button><button class="square" id="reset" aria-label="重新练习" title="从头练习"><i data-i="reset"></i></button></div>
-<div class="stats"><div class="stat"><b id="wpm">0</b><span id="unit">WPM</span></div><div class="stat"><b id="acc">—</b><span>准确率</span></div><div class="stat"><i data-i="clock"></i><b id="time">00:00</b></div></div></div>
-<div id="reading"><div id="reward" aria-hidden="true"></div><div id="paper" aria-label="练习文本"><div id="words"></div></div></div>
+<div class="stats" id="liveStatsGroup"><div class="stat"><b id="wpm">0</b><span id="unit">WPM</span></div><div class="stat"><b id="acc">—</b><span title="已打位置目前的准确率；结算仍计入已纠正的错键">当前准确率</span></div><div class="stat"><i data-i="clock"></i><b id="time">00:00</b></div></div></div>
+<div id="reading"><span id="startCue" aria-hidden="true">直接开始打字</span><div id="reward" aria-hidden="true"></div><div id="paper" aria-label="练习文本"><div id="words"></div></div></div>
 <div class="progress"><div class="track"><i id="bar"></i></div><span id="count"></span><button id="submitRun" class="ghost" hidden>Return 交卷</button></div>
 
-<div class="board"><svg id="keyboard" viewBox="0 0 1080 455" role="img" aria-label="MacBook Pro ANSI 键盘，点按可输入"></svg><svg id="hands" viewBox="0 0 1080 455" aria-hidden="true"></svg><svg id="front" viewBox="0 0 1080 455" aria-hidden="true" style="pointer-events:none"></svg></div>
-<div class="foot"><div class="flex"><i data-i="keys"></i><span>MacBook Pro</span><span class="dim">/</span><span>US ANSI</span></div><div class="flex"><span class="desk" id="status" role="status"></span><button id="pause"><kbd>Esc</kbd> 暂停</button></div></div>
+<div class="board" id="keyboardBoard"><svg id="keyboard" viewBox="0 0 1080 455" role="img" aria-label="MacBook Pro ANSI 键盘，点按可输入"></svg><svg id="hands" viewBox="0 0 1080 455" aria-hidden="true"></svg><svg id="front" viewBox="0 0 1080 455" aria-hidden="true" style="pointer-events:none"></svg></div>
+<div class="foot"><div class="flex"><i data-i="keys"></i><span id="deviceName">MacBook Pro</span><span class="dim">/</span><span id="deviceDetail">US ANSI 参考图</span><button id="keyboardPermission" class="ghost" hidden>允许识别键盘</button></div><div class="flex"><span class="desk" id="status" role="status"></span><button id="pause"><kbd>Esc</kbd> 暂停</button></div></div>
 
 </section>
 <section id="library" class="page" hidden>
@@ -34,6 +34,12 @@
 <label class="row field">连击星光<input id="cheer" type="checkbox"></label>
 
 <label id="autoInputRow" class="row field" hidden>按素材自动切换中英文输入法<input id="autoInput" type="checkbox"></label>
+<label class="row field">显示实时速度和当前准确率<input id="liveStats" type="checkbox"></label>
+<label class="row field">提示手<select id="handSide"><option value="both">双手</option><option value="left">只显示左手</option><option value="right">只显示右手</option></select></label>
+<label class="row field">错键时停在原位<input id="blockErrors" type="checkbox"></label>
+<label class="row field">显示屏幕键盘<input id="showKeyboard" type="checkbox"></label>
+<label class="row field">显示刚打完的单词速度<input id="wordSpeed" type="checkbox"></label>
+<label class="row field">文章速度目标（WPM，0 为不设）<input id="goalWpm" type="number" min="0" max="250" step="5" value="0"></label>
 <label class="row field">要求对侧 Shift<input id="strict" type="checkbox"></label>
 <div class="dialogfoot"><button class="primary" data-close>完成</button></div></dialog>
 <dialog id="audioSet"><div class="row"><h2>敲击声音</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>

@@ -27,11 +27,10 @@ function validateInput(body){
   const invalid=body.match(/[^\x20-\x7e\n\u3400-\u9fff\u3000-\u303f\uff01-\uff60“”‘’—…·]/gu);
   return [...new Set(invalid||[])];
 }
-function scoreChar(state,goal,actual,wrongSide=false){
+function scoreChar(state,goal,actual,wrongSide=false,advanceWrong=true){
   if(goal===undefined)return false;
   state.tries++;
   const ok=goal===actual&&!wrongSide;
-  state.typed.push({actual,ok});
   if(ok){
     state.hits++;state.correct++;state.streak++;
     state.best=Math.max(state.best,state.streak);
@@ -39,7 +38,9 @@ function scoreChar(state,goal,actual,wrongSide=false){
     state.errors[goal]=(state.errors[goal]||0)+1;
     state.misses.set(state.idx,(state.misses.get(state.idx)||0)+1);
     state.streak=0;
+    if(!advanceWrong)return false;
   }
+  state.typed.push({actual,ok});
   state.idx++;
   return ok;
 }

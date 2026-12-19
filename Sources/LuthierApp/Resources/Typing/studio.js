@@ -39,7 +39,7 @@ function put(k,v){
   return true
  }catch{durable=false;return false}
 }
-let prefs={autoInput:true,skin:'paper',rows:0,level:'both',opacity:72,cheer:true,strict:false,tone:'tap',volume:55,up:false,errorSound:false,...get('prefs',{})};
+let prefs={autoInput:true,skin:'paper',rows:0,level:'both',handSide:'both',liveStats:true,showKeyboard:true,blockErrors:false,wordSpeed:false,goalWpm:0,opacity:72,cheer:true,strict:false,tone:'tap',volume:55,up:false,errorSound:false,...get('prefs',{})};
 // Migrate the old default without overwriting chosen alternative presets.
 if(!prefs.typingDesk2){
  if(prefs.skin==='mist')prefs.skin='paper';
@@ -50,27 +50,61 @@ if(!prefs.typingDesk2){
 const cats=['文章','命令','代码','指法'];
 let custom=get('custom',[]),records=get('records',[]),category='全部',page='train';
 const library=()=>[...custom,...seedLessons];
-const refs={},shiftSet=new Set();
+const refs=Object.create(null),shiftSet=new Set();
+let boardShape=macBookBoard,keyboardWatch=null,deviceLayoutVisible=false;
 function buildKeys(){
+ for(const c of Object.keys(refs))delete refs[c];
 let shapes=`<defs>
 <linearGradient id="chassis" x2="0" y2="1"><stop stop-color="#3b434c"/><stop offset=".05" stop-color="#222932"/><stop offset=".94" stop-color="#1a2026"/><stop offset="1" stop-color="#363c44"/></linearGradient>
 <linearGradient id="cap" x2="0.12" y2="1"><stop stop-color="#3c4550"/><stop offset="1" stop-color="#2c333d"/></linearGradient>
 <linearGradient id="lit" x2="0" y2="1"><stop stop-color="#b0ffe4"/><stop offset="1" stop-color="#64debb"/></linearGradient>
 </defs>
-<rect x="75" y="6" width="930" height="380" rx="16" fill="#11171e" stroke="#313d4a"/>
-<rect x="83" y="13" width="914" height="365" rx="12" fill="#0d1219" stroke="#212b38"/>`;
-for(let {x,y,w,h,code,label,high} of keys){
+<rect x="${boardShape.x}" y="${boardShape.y}" width="${boardShape.w}" height="${boardShape.h}" rx="16" fill="#11171e" stroke="#313d4a"/>
+<rect x="${boardShape.x+8}" y="${boardShape.y+7}" width="${boardShape.w-16}" height="${boardShape.h-15}" rx="12" fill="#0d1219" stroke="#212b38"/>`;
+const screen=boardShape.screen;
+if(screen) shapes+='<rect x="'+screen.x+'" y="'+screen.y+'" width="'+screen.w+'" height="'+screen.h+'" rx="7" fill="#060c13" stroke="#536276"/>';
+for(const d of boardShape.dials)shapes+='<rect x="'+d.x+'" y="'+d.y+'" width="'+d.w+'" height="'+d.h+'" rx="6" fill="#344254" stroke="#516278"/>';
+for(let {x,y,w,h,code,label,high,angle=0} of keys){
  const small=label.length>1||code==='TouchID'||code.startsWith('F')||code==='Space',home=code==='KeyF'||code==='KeyJ';
- shapes+=`<g class="key" data-code="${code}" transform="translate(${x} ${y})"><rect class="base" x="${-w/2-1}" y="${-h/2}" width="${w+2}" height="${h+1}" rx="8"/><g class="top"><rect class="cap" x="${-w/2+1}" y="${-h/2+.5}" width="${w-2}" height="${h-5}" rx="7"/>
+ shapes+=`<g class="key" data-code="${esc(code)}" transform="translate(${x} ${y}) rotate(${angle})"><rect class="base" x="${-w/2-1}" y="${-h/2}" width="${w+2}" height="${h+1}" rx="8"/><g class="top"><rect class="cap" x="${-w/2+1}" y="${-h/2+.5}" width="${w-2}" height="${h-5}" rx="7"/>
  <text class="legend main ${small?'small':''}" y="${high?7:-2}">${esc(label)}</text>
  ${high?`<text class="legend sub" y="-13">${esc(high)}</text>`:''}
  ${home?'<rect x="-8" y="14" width="16" height="2.4" rx="1.2" fill="#a6b7c8"/>':''}</g></g>`
 }
 $('keyboard').innerHTML=shapes;
 all('.key').forEach(k=>refs[k.dataset.code]=k)
+for(const c of held)refs[c]?.classList.add('down')
 }
-buildKeys();
-const hands=makeHands($('hands'),centers,prefs.skin);
+const noHands={show(){},cue(){},press(){},release(){},setStyle(){},destroy(){}};
+let hands=noHands;
+const canDrawHands=()=>['KeyF','KeyD','KeyJ'].every(k=>centers[k]);
+function drawDevice(value){
+ const custom=value?.kind==='template'?installTypingGeometry(value.layout):null;
+ boardShape=custom||installTypingGeometry();
+ const show=value?.kind==='macbook'||!!custom||!native&&!value;
+ $('deviceName').textContent=value?.name||'MacBook Pro';
+ $('deviceDetail').textContent=(value?.kind==='template'&&!custom?'未收录此布局':value?.detail)||'US ANSI 参考图';
+ $('keyboardPermission').hidden=!native||value?.kind!=='permission';
+ deviceLayoutVisible=show;
+ $('keyboardBoard').hidden=!show||!prefs.showKeyboard;
+ $('keyboard').setAttribute('aria-label',$('deviceName').textContent+' 键盘');
+ hands.destroy();hands=noHands;
+ if(show){
+  buildKeys();
+  if(canDrawHands())hands=makeHands($('hands'),centers,prefs.skin);
+ }else{
+  $('keyboard').replaceChildren();
+  for(const c of Object.keys(refs))delete refs[c];
+ }
+}
+window.typingKeyboard=value=>{
+ if(!native)return;
+ drawDevice(value);
+ lightShift();
+ if(lesson){measure();highlight();ime.sync()}
+};
+$('keyboardPermission').onclick=()=>host('keyboardPermission');
+
 const fingerMap={};
 ['QAZ1','WSX2','EDC3','RFVTGB45','','P0','OL9','IK8','UJMYHN67',''].forEach((s,i)=>{for(let c of s)fingerMap[byChar[c][0]]=i});
 Object.assign(fingerMap,{Backquote:0,Space:9,Comma:7,Period:6,ShiftLeft:0,ShiftRight:5});
@@ -124,12 +158,13 @@ function clickKey(c,up=false,wrong=false){
 let lesson, run=emptyRun(), queue=[], started=null, elapsed=0, completed=false;
 let remaining = null; // Only "仅无记录" uses a finite queue.
 
-let lines=[], bad=false, virtualShift=null, held=new Set(),previousLine=-1,releaseTimers=new Map();
-let visibleIds=[], pendingResult=null, idleTimer, returnHands;
+let lines=[], bad=false,blockedFlash=0, virtualShift=null, held=new Set(),previousLine=-1,releaseTimers=new Map();
+let visibleIds=[], pendingResult=null, practicePaused=false, idleTimer, returnHands;
+drawDevice(native?{kind:'waiting',name:'自动识别',detail:'敲任意练习键以识别设备'}:null);
 const ime=makeIME({
   active:()=>!!lesson && onPage()&&!completed&&isZh(lesson),
   attempt:ch=>attempt(ch,null),
- backspace:erase,
+  backspace:erase,
   blocked:()=>toast('练习区不支持粘贴')
 });
 function millis(){return elapsed+(started===null?0:performance.now()-started)}
@@ -138,7 +173,7 @@ function tick(){
  const t=millis(),zh=isZh(lesson);
  $('wpm').textContent=completed||t>=1000?speedFor(run.correct,t,zh):0;
  $('unit').textContent=zh?'字/分':'WPM';
- $('acc').textContent=run.tries?Math.round(run.hits/run.tries*100)+'%':'—';
+ $('acc').textContent=run.idx?Math.round(run.correct/run.idx*100)+'%':'—';
  $('time').textContent=clock(t,completed)
 }
 function clock(t,exact=false){
@@ -149,7 +184,7 @@ function clock(t,exact=false){
 setInterval(()=>{if(started!==null)tick()},300);
 
 let rowCount = 5;
-let tabActive = true;
+let tabActive = !native;
 let focusMode = false;
 
 function reward() {
@@ -227,6 +262,7 @@ function measure(){
     const part = s.slice(i, Math.min(i + cols,boundary)), n = part.indexOf('\n');
     let k = part.length;
     if (n >= 0) k = n + 1;
+    else if (!zh && i+k<boundary && s[i+k]===' ' && s[i+k-1]!==' ') k++;
     else if (!zh && i+k < boundary && s[i+k] !== ' ' && part.lastIndexOf(' ') > cols*.46)
       k = part.lastIndexOf(' ') + 1;
     lines.push([i,i+k]);
@@ -243,6 +279,21 @@ function renderText() {
   if (at < 0) at = lines.length - 1;
   const [top,end] = visibleLines(at, lines.length, rowCount);
   const anchors = prefs.cheer ? starAnchors(run.idx, run.streak) : [];
+  const paces=new Map();
+  if(prefs.wordSpeed&&!isZh(lesson)&&lesson.category==='文章'){
+    const from=lines[top]?.[0]??0,through=lines[end-1]?.[1]??0;
+    for(let n=from;n<Math.min(through,run.idx);n++){
+      if(/\s/u.test(s[n])||n>0&&!/\s/u.test(s[n-1]))continue;
+      let finish=n+1;
+      while(finish<s.length&&!/\s/u.test(s[finish]))finish++;
+      const first=run.typed[n],last=run.typed[finish-1];
+      if(finish<=run.idx&&last&&first&&finish-n>=3&&last.at-first.at>=120&&
+         run.typed.slice(n,finish).every(x=>x.ok)){
+        paces.set(n,speedFor(finish-n,last.at-first.at,false));
+      }
+    }
+    for(const key of [...paces.keys()].slice(0,-6))paces.delete(key);
+  }
   const mark = v => esc(v).replace(/\n/g,'<span class="return">↵</span>');
   const upcoming = (a,b) => {
     if (!lesson.review) return mark(s.slice(a,b));
@@ -258,13 +309,16 @@ function renderText() {
     let html='';
     for(let n=a;n<b;n++){
       const entry=run.typed[n];
+      if(paces.has(n))html+='<span class="pace" aria-hidden="true">'+paces.get(n)+' WPM</span>';
       if(!entry?.ok){
         const expected=s[n]===' '?'␣':s[n]==='\n'?'↵':s[n];
         const actual=entry?.actual===' '?'空格':entry?.actual==='\n'?'换行':entry?.actual;
         html += '<span class="miss" title="输入：'+esc(actual??'')+'">'+esc(expected)+'</span>';
+      }else if(run.misses.has(n)){
+        html += '<span class="corrected" title="已回删纠正">'+mark(s[n])+'</span>';
       }else if(anchors.includes(n)){
         html += '<span class="earn">'+mark(s[n])+'<i aria-hidden="true">★</i></span>';
-      }else html += mark(s[n]);
+      }else html += '<span class="hit">'+mark(s[n])+'</span>';
     }
     return '<span class="ok">'+html+'</span>';
   };
@@ -273,7 +327,7 @@ function renderText() {
       (run.idx===s.length&&b===s.length&&!completed?'<span class="here end-caret" aria-hidden="true"> </span>':'')+'</div>';
     if (run.idx < a) return '<div>'+upcoming(a,b)+'</div>';
     const ch = s[run.idx], label = ch === ' ' ? '␣' : ch === '\n' ? '↵' : ch;
-    const target = lesson.review?.targets.includes(run.idx) ? ' target' : '';
+    const target = (lesson.review?.targets.includes(run.idx) ? ' target' : '')+(bad&&prefs.blockErrors?' bad':'');
     return `<div>${typed(a,run.idx)}<span class="here${target}">${esc(label)}</span>${upcoming(run.idx+1,b)}</div>`;
   }).join('');
   if (top > previousLine && previousLine >= 0 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -283,6 +337,7 @@ function renderText() {
   previousLine = top;
   $('count').textContent = run.idx+' / '+s.length;
  $('submitRun').hidden=completed||run.idx!==s.length;
+ $('startCue').hidden=run.tries>0||completed;
   $('bar').style.width = (100*run.idx/s.length)+'%';
 }
 
@@ -290,24 +345,24 @@ function highlight(){
 
  const level=prefs.level,enabled=level!=='off';
  const [code,shift]=isZh(lesson)?[]:combo(lesson.text[run.idx]);
- hands.show(level==='both');$('hands').style.opacity=prefs.opacity/100;hands.cue(enabled?code:null,enabled?shift:null);
+ hands.show(level==='both');$('hands').dataset.side=prefs.handSide;$('hands').style.opacity=prefs.opacity/100;hands.cue(enabled?code:null,enabled?shift:null);
  document.querySelectorAll('.key.expected').forEach(k=>k.classList.remove('expected'));
  $('front').replaceChildren();
  if(code&&enabled){
- for(const c of [code,shift].filter(Boolean)){
- const k=byCode[c],el=document.createElementNS('http://www.w3.org/2000/svg','text');
+ for(const c of [code,shift].filter(c=>c&&byCode[c])){
+ const k=byCode[c];if(!k||!refs[c])continue;const el=document.createElementNS('http://www.w3.org/2000/svg','text');
  el.setAttribute('x',k.x);el.setAttribute('y',k.y-1);
  el.setAttribute('text-anchor','middle');el.setAttribute('dominant-baseline','central');
  el.setAttribute('style','font:'+ (k.label.length>1?'650 15px':'700 21px')+' -apple-system,BlinkMacSystemFont,Arial,sans-serif;fill:#0c2642;paint-order:stroke;stroke:#a7cfff;stroke-width:2.4');
  el.textContent=k.high?lesson.text[run.idx]:k.label;
  $('front').append(el)
  }}
- if(code&&enabled){refs[code].classList.add('expected');if(shift)refs[shift].classList.add('expected')}
+ if(code&&enabled){refs[code]?.classList.add('expected');if(shift)refs[shift]?.classList.add('expected')}
 }
 function showCurrent(){renderText();highlight();tick();ime.sync()}
 function lightShift(){
- for(const c of ['ShiftLeft','ShiftRight'])refs[c].classList.toggle('held',shiftSet.has(c));
- for(const k of keys)if(k.high){
+ for(const c of ['ShiftLeft','ShiftRight'])refs[c]?.classList.toggle('held',shiftSet.has(c));
+ for(const k of keys)if(k.high&&refs[k.code]){
  let main=refs[k.code].querySelector('.main'),sub=refs[k.code].querySelector('.sub');
  main.textContent=shiftSet.size?k.high:k.label;sub.textContent=shiftSet.size?k.label:k.high;
  }
@@ -329,12 +384,15 @@ function keyUp(code,quiet=false){
 function flush(){clearTimeout(returnHands);for(let code of [...held])keyUp(code,true);virtualShift=null;shiftSet.clear();lightShift()}
 
 function syncInputSource(){
- if(native)host('inputSource',inputLanguage(lesson,prefs.autoInput,onPage()&&!completed));
+ if(!native)return;
+ const watch=onPage()&&!completed;
+ if(keyboardWatch!==watch){keyboardWatch=watch;host('keyboardWatch',String(watch))}
+ host('inputSource',inputLanguage(lesson,prefs.autoInput,watch));
 }
 $('autoInputRow').hidden=!native;
 function loadLesson(item,sequence,unseenOnly=false){
  if(!item)return;
- ime.cancel();flush();freeze();run=emptyRun();elapsed=0;lesson=item;completed=bad=false;
+ ime.cancel();flush();freeze();clearTimeout(blockedFlash);run=emptyRun();elapsed=0;lesson=item;completed=bad=false;
  if(sequence){
   remaining=unseenOnly?remainingLessons(sequence,item.id):null;
   queue=unseenOnly?[]:sequence;
@@ -347,8 +405,19 @@ function loadLesson(item,sequence,unseenOnly=false){
  $('status').textContent=isZh(item)?'中文':'';
  if(page!=='train')navigate('train');else{measure();highlight();tick();ime.sync();syncInputSource()}
 }
-function erase(){
- if(completed||!backspaceRun(run))return;
+function erase(unit='character'){
+ if(completed||!run.idx)return;
+ let stop=run.idx-1;
+ if(unit==='word'){
+  stop=run.idx;
+  while(stop>0&&/\s/u.test(run.typed[stop-1].actual))stop--;
+  while(stop>0&&!/\s/u.test(run.typed[stop-1].actual))stop--;
+ }else if(unit==='line'){
+  const point=run.idx===lesson.text.length?run.idx-1:run.idx;
+  stop=lines.find(([a,b])=>point>=a&&point<b)?.[0]??0;
+ }
+ if(stop===run.idx)return;
+ while(run.idx>stop)backspaceRun(run);
  if(started===null)started=performance.now();
  bad=false;
  $('status').textContent=isZh(lesson)?'中文':'';
@@ -360,11 +429,14 @@ function completeRun(){
  freeze();showCurrent();finish();
 }
 function attempt(ch,c){
+ clearTimeout(blockedFlash);
  if(completed||run.idx>=lesson.text.length)return false;
  const goal=lesson.text[run.idx],[code,shift]=combo(goal);
  const wrongSide=!isZh(lesson)&&prefs.strict&&shift&&(!shiftSet.has(shift)||code!==c);
  if(started===null)started=performance.now();
- bad=!scoreChar(run,goal,ch,!!wrongSide);
+ const previous=run.idx;
+ bad=!scoreChar(run,goal,ch,!!wrongSide,!prefs.blockErrors);
+ if(run.idx>previous)run.typed[previous].at=millis();
  if(c)keyDown(c,bad);
  else if(bad&&prefs.errorSound)clickKey('Backspace');
  clearTimeout(idleTimer);
@@ -372,6 +444,12 @@ function attempt(ch,c){
  idleTimer=setTimeout(()=>document.body.classList.remove('typing'),1800);
  $('status').textContent=bad&&wrongSide&&ch===goal?'请换另一侧 Shift':'';
  if(bad)$('reward').replaceChildren();
+ if(bad&&prefs.blockErrors){
+  showCurrent();
+  blockedFlash=setTimeout(()=>{bad=false;renderText()},310);
+  return 'blocked';
+ }
+
  if(run.idx===lesson.text.length){
   if(run.correct===run.idx){completeRun();return !bad}
   freeze();
@@ -388,10 +466,15 @@ function openDialog(id){
  $(id).showModal();
  syncInputSource()
 }
-function closeDialog(){document.querySelector('dialog[open]')?.close()}
+function closeDialog(){
+ const current=document.querySelector('dialog[open]');
+ if(current?.id==='summary')practicePaused=false;
+ current?.close();
+}
 all('[data-close]').forEach(b=>b.onclick=closeDialog);
 all('dialog').forEach(d=>{
  d.addEventListener('close',()=>{
+  if(d.id==='summary'&&!d.open)practicePaused=false;
   if(onPage()&&document.activeElement?.matches('button'))document.activeElement.blur();
   ime.sync();syncInputSource()
  });
@@ -414,7 +497,8 @@ function summary(title,name,html,buttons){
  openDialog('summary')
 }
 function pause(){
- freeze();summary('暂停',lesson.title,`<p>${run.idx} / ${lesson.text.length}　 · 　${clock(elapsed)}</p>`,[['重新开始',()=>loadLesson(lesson)],['继续练习',null,true]])
+ freeze();practicePaused=true;summary('暂停',lesson.title,`<p>${run.idx} / ${lesson.text.length}　 · 　${clock(elapsed)}</p>`,[['重新开始',()=>loadLesson(lesson)],['继续练习',null,true]])
+ $('actions').querySelector('.primary')?.focus({preventScroll:true})
 }
 function advance(action){
  if(!pendingResult)return;
@@ -435,7 +519,7 @@ function advance(action){
 
 function finish(){
  const top=Object.entries(run.errors).sort((a,b)=>b[1]-a[1]).slice(0,5);
- const rec={id:lesson.id,title:lesson.title,at:Date.now(),t:Math.round(elapsed),count:run.idx,wpm:$('wpm').textContent,unit:$('unit').textContent,acc:$('acc').textContent,miss:run.tries-run.hits,weak:top,best:run.best};
+ const rec={id:lesson.id,title:lesson.title,at:Date.now(),t:Math.round(elapsed),count:run.idx,wpm:$('wpm').textContent,unit:$('unit').textContent,acc:(run.tries?Math.round(run.hits/run.tries*100)+'%':'—'),miss:run.tries-run.hits,weak:top,best:run.best};
  const review=lesson.review;
  let saved=true, drill=null, feedback='';
  if(review){
@@ -460,6 +544,12 @@ function finish(){
  let result=`<div class="shine">${icon('star').repeat(rec.miss===0?3:run.hits/run.tries>=.95?2:1)}</div><div class="result"><div><b>${rec.wpm}</b><small>${rec.unit}</small></div><div><b>${rec.acc}</b><small>准确率</small></div><div><b>${rec.best}</b><small>最高连击</small></div><div><b>${clock(rec.t,true)}</b><small>用时</small></div></div>`;
  if(top.length) result+='<p>'+top.map(([a,n])=>`<kbd>${esc(a===' '?'␣':a==='\n'?'↵':a)}</kbd> × ${n}`).join('　')+'</p>';
  result+=feedback;
+ if(run.misses.size)result+='<p class="note">当前正确 '+Math.round(run.correct/run.idx*100)+'% · 结算保留 '+rec.miss+' 次实际错键</p>';
+ const target=Number(prefs.goalWpm);
+ if(!isZh(lesson)&&target>0&&Number.isFinite(Number(rec.wpm))){
+  const delta=Math.ceil(target-Number(rec.wpm));
+  result+='<p class="note">'+(delta>0?'离目标 '+target+' WPM 还差 '+delta+' WPM，可重练或继续。':'已达到 '+target+' WPM 目标。')+'</p>';
+ }
  if(!saved)result+='<p>存储不可用，本次成绩只在当前页面保留。</p>';
  result+=`<p class="note">${next?'下一篇 · '+esc(next.title):'本组已练完'}</p>`;
  const buttons=[['其他键　重练',()=>advance('redo')]];
@@ -484,6 +574,16 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();e.stopPropagation();
   const mode=completionAction(e);if(mode)advance(mode);
   return
+ }
+ if(practicePaused&&$('summary').open&&!e.repeat&&!e.isComposing&&e.keyCode!==229&&
+    (e.key==='Enter'||e.key===' ')&&!e.target.closest?.('#actions button:focus-visible')){
+  e.preventDefault();closeDialog();return;
+ }
+ if(onPage()&&e.key==='Backspace'&&(e.altKey||e.metaKey)&&!e.ctrlKey&&
+    !e.isComposing&&!ime.composing&&e.keyCode!==229){
+  e.preventDefault();e.stopPropagation();
+  enableAudio();if(!e.repeat)keyDown(e.code);
+  erase(e.metaKey?'line':'word');return;
  }
  if(!onPage()||e.metaKey||e.ctrlKey||e.altKey)return;
  if(e.key==='Tab')return;
@@ -536,7 +636,7 @@ $('keyboard').addEventListener('pointerdown',e=>{
  if(c==='Escape'){pause();return}
  if(c==='Backspace'){keyDown(c);erase();setTimeout(()=>keyUp(c),70);return}
  if(c==='Enter'&&run.idx===lesson.text.length){completeRun();return}
- const k=byCode[c],ch=c==='Enter'?'\n':c==='Space'?' ':k.label.length===1&&k.label.charCodeAt(0)<127?(shiftSet.size?k.high||k.label:k.label.toLowerCase()):'';
+ const ch=typedKeyForCode(c,shiftSet.size>0);
  if(!ch){keyDown(c);setTimeout(()=>keyUp(c),65);return}
  attempt(ch,c);
  let v=virtualShift;virtualShift=null;setTimeout(()=>{keyUp(c);if(v)keyUp(v)},70)
@@ -675,11 +775,13 @@ $('export').onclick=()=>{
 function syncPrefs(){
  for(let [k,v] of Object.entries(prefs))if($(k)){$(k)[typeof v==='boolean'?'checked':'value']=v}
  $('sound').innerHTML=icon(prefs.tone==='off'||!prefs.volume?'mute':'sound')+'<span>'+(!prefs.volume?'静音':$('tone').selectedOptions[0].textContent)+'</span>';
+ $('liveStatsGroup').hidden=!prefs.liveStats;
+ $('keyboardBoard').hidden=!deviceLayoutVisible||!prefs.showKeyboard;
  if(lesson)highlight()
 }
 for(let k of Object.keys(prefs))if($(k))$(k).oninput=e=>{
- let el=e.target;prefs[k]=el.type==='checkbox'?el.checked:(el.type==='range'||k==='rows')?+el.value:el.value;
- put('prefs',prefs);syncPrefs();if(k==='rows'||k==='cheer')measure();if(k==='tone'){enableAudio();clickKey('KeyA')}
+ let el=e.target;prefs[k]=el.type==='checkbox'?el.checked:(el.type==='range'||el.type==='number'||k==='rows')?+el.value:el.value;
+ put('prefs',prefs);syncPrefs();if(k==='rows'||k==='cheer'||k==='showKeyboard')measure();if(k==='tone'){enableAudio();clickKey('KeyA')}
 };
 $('try').onclick=()=>{if(!prefs.volume||prefs.tone==='off')return;enableAudio();['KeyF','KeyJ','Space','Enter'].forEach((k,i)=>{setTimeout(()=>clickKey(k),i*190);setTimeout(()=>clickKey(k,true),i*190+80)})};
 $('sound').onclick=()=>openDialog('audioSet');
@@ -709,7 +811,7 @@ window.typingFullscreen=syncFull;
 window.typingActive=active=>{
   tabActive=active;
   if(!active){
-    freeze();flush();ime.cancel();
+    freeze();flush();ime.cancel();syncInputSource();
     if($('dailySettings').open) $('dailySettings').close();
   } else {
     requestAnimationFrame(()=>{measure();ime.sync();syncInputSource()});
@@ -739,7 +841,8 @@ function openHands(){
       button.innerHTML=`<svg viewBox="130 112 685 385" aria-hidden="true"></svg><span>${esc(style.name)}</span>`;
       const svg=button.querySelector('svg');
       grid.append(button);
-      const preview=makeHands(svg,centers,style.id);
+      const previewCenters=canDrawHands()?centers:Object.fromEntries(macBookGeometry.map(k=>[k.code,{x:k.x,y:k.y}]));
+      const preview=makeHands(svg,previewCenters,style.id);
       preview.preview('KeyR');
       button.onclick=()=>{
         prefs.skin=style.id;
