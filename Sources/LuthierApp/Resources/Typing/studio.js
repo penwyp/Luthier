@@ -39,7 +39,7 @@ function put(k,v){
   return true
  }catch{durable=false;return false}
 }
-let prefs={autoInput:true,skin:'paper',rows:0,level:'both',handSide:'both',liveStats:true,showKeyboard:true,blockErrors:false,wordSpeed:false,goalWpm:0,opacity:72,cheer:true,strict:false,tone:'tap',volume:55,up:false,errorSound:false,...get('prefs',{})};
+let prefs={autoInput:true,skin:'paper',rows:0,level:'both',handSide:'both',liveStats:true,showKeyboard:true,blockErrors:false,wordSpeed:false,goalWpm:0,opacity:72,cheer:true,strict:false,tone:'practice',volume:55,up:false,errorSound:true,...get('prefs',{})};
 // Migrate the old default without overwriting chosen alternative presets.
 if(!prefs.typingDesk2){
  if(prefs.skin==='mist')prefs.skin='paper';
@@ -111,7 +111,7 @@ Object.assign(fingerMap,{Backquote:0,Space:9,Comma:7,Period:6,ShiftLeft:0,ShiftR
 
 const finger=c=>fingerMap[c]??5;
 function combo(ch){let [code,shift]=byChar[ch]||[];return [code,shift?(finger(code)<5?'ShiftRight':'ShiftLeft'):null]}
-let ctx,noise;
+let ctx,noise,practiceAudio;
 function enableAudio(){
  if(prefs.tone==='off'||!prefs.volume)return;
  try{
@@ -120,10 +120,19 @@ function enableAudio(){
  noise=ctx.createBuffer(1,Math.ceil(ctx.sampleRate*.12),ctx.sampleRate);
  let a=noise.getChannelData(0);for(let i=0;i<a.length;i++)a[i]=Math.random()*2-1;
  }
+ if(prefs.tone==='practice'){
+  practiceAudio??=window.typingPracticeAudio.create(ctx);
+  practiceAudio.prepare();
+ }
  if(ctx.state==='suspended')ctx.resume().catch(()=>{})
  }catch{toast('当前浏览器无法播放 Web Audio 键音')}
 }
 function clickKey(c,up=false,wrong=false){
+ if(prefs.tone==='practice'){
+  if(!prefs.volume||up&&!prefs.up)return;
+  practiceAudio?.play(c,{up,wrong:wrong&&prefs.errorSound,volume:prefs.volume});
+  return;
+ }
  if(prefs.tone==='tap'){
   if(!ctx||!noise||!prefs.volume||up&&!prefs.up)return;
   const t=ctx.currentTime;
@@ -462,7 +471,10 @@ function attempt(ch,c){
  bad=!scoreChar(run,goal,ch,!!wrongSide,!prefs.blockErrors);
  if(run.idx>previous)run.typed[previous].at=millis();
  if(c)keyDown(c,bad);
- else if(bad&&prefs.errorSound)clickKey('Backspace');
+ else if(bad&&prefs.errorSound){
+  if(prefs.tone==='practice'){enableAudio();clickKey('KeyF',false,true)}
+  else clickKey('Backspace');
+ }
  clearTimeout(idleTimer);
  document.body.classList.add('typing');
  idleTimer=setTimeout(()=>document.body.classList.remove('typing'),1800);
@@ -823,7 +835,20 @@ for(let k of Object.keys(prefs))if($(k))$(k).oninput=e=>{
  let el=e.target;prefs[k]=el.type==='checkbox'?el.checked:(el.type==='range'||el.type==='number'||k==='rows')?+el.value:el.value;
  put('prefs',prefs);syncPrefs();if(k==='rows'||k==='cheer'||k==='showKeyboard')measure();if(k==='tone'){enableAudio();clickKey('KeyA')}
 };
-$('try').onclick=()=>{if(!prefs.volume||prefs.tone==='off')return;enableAudio();['KeyF','KeyJ','Space','Enter'].forEach((k,i)=>{setTimeout(()=>clickKey(k),i*190);setTimeout(()=>clickKey(k,true),i*190+80)})};
+let previewId=0;
+$('audioSet').addEventListener('close',()=>{previewId++});
+$('try').onclick=()=>{
+ if(!prefs.volume||prefs.tone==='off')return;
+ enableAudio();
+ const id=++previewId,tone=prefs.tone;
+ const sequence=[['KeyF',0],['KeyJ',105],['Space',235],['KeyF',395,true],['Backspace',565],['Enter',735]];
+ const play=(code,delay,up,wrong)=>setTimeout(()=>{
+  if(id===previewId&&tone===prefs.tone&&$('audioSet').open)clickKey(code,up,wrong);
+ },delay);
+ sequence.forEach(([code,ms,wrong])=>{
+  play(code,ms,false,!!wrong);play(code,ms+58,true,false);
+ });
+};
 $('sound').onclick=()=>openDialog('audioSet');
 $('settings').onclick=()=>openDialog('prefs');
 

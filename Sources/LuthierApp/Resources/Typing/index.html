@@ -43,10 +43,10 @@
 <label class="row field">要求对侧 Shift<input id="strict" type="checkbox"></label>
 <div class="dialogfoot"><button class="primary" data-close>完成</button></div></dialog>
 <dialog id="audioSet"><div class="row"><h2>敲击声音</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>
-<div class="row field">音色<select id="tone"><option value="tap">Mac 轻触</option><option value="wood">沉木</option><option value="clear">清脆</option><option value="soft">轻柔</option><option value="off">静音</option></select></div>
+<div class="row field">音色<select id="tone"><option value="practice">练习咔哒</option><option value="tap">Mac 轻触</option><option value="wood">沉木</option><option value="clear">清脆</option><option value="soft">轻柔</option><option value="off">静音</option></select></div>
 <div class="row field">音量<input id="volume" type="range" min="0" max="100"></div>
 <label class="row field">释放回弹声<input id="up" type="checkbox"></label><label class="row field">错键提示音<input id="errorSound" type="checkbox"></label>
-<p>合成键音，空格、回车和字母键有不同的音高与余响。</p><div class="dialogfoot"><button id="try" class="ghost"><i data-i="sound"></i>试听</button><button class="primary" data-close>完成</button></div></dialog>
+<p>「练习咔哒」是原创合成音。试听包含字母、空格、一次错键、删除和回车；打开错键提示可听出差别。</p><div class="dialogfoot"><button id="try" class="ghost"><i data-i="sound"></i>试听</button><button class="primary" data-close>完成</button></div></dialog>
 <dialog id="importer"><div class="row"><h2>导入素材</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>
 <p>直接粘贴，或多选 UTF-8 文件。所有内容只作为文本练习，命令不会运行。请先移除密码、令牌与内部地址。</p>
 <div class="stack"><div class="row"><select id="kind"><option>文章</option><option>命令</option><option>代码</option><option>指法</option></select><input id="name" type="text" maxlength="100" placeholder="标题或批次名（可选）"></div>
@@ -126,6 +126,7 @@
 <script src="hands.js"></script>
 <script src="ime.js"></script>
 <script src="practice.js"></script>
+<script src="key-sound.js"></script>
 <script src="studio.js"></script>
 <script src="brief.js"></script>
 </body></html>
