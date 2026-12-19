@@ -1,6 +1,8 @@
 /* Geometry uses one key pitch as its unit. Mirror the same drawing rig around F and J. */
 (() => {
   const skins = [
+    {id:'paper', name:'麦克笔', spread:.22, width:1.20, cap:1.26, bend:.025,
+     fill:'#758da8', alpha:.52, rim:'#a2b8ce', line:.020, edge:.48, cue:'#c2e2ff'},
     // Spread controls palm rotation, cap controls fingertip curvature, bend controls finger bow.
     {id:'mist', name:'雾影', spread:.63, width:1.16, cap:1.37, bend:.12,
      fill:'#c4cbc9', alpha:.33, rim:'#dde6e9', line:.023, edge:.43, cue:'#72b7ff'},
@@ -224,7 +226,7 @@
     }
     return {finger,finish};
   }
-  window.makeHands=function(svg,centers,styleId='mist') {
+  window.makeHands=function(svg,centers,styleId='paper') {
     const unitKey=Math.abs(centers.KeyF.x-centers.KeyD.x);
     const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
     let currentSkin=resolve(styleId),targets=[null,null],frame=0,visible=true,disposed=false;
@@ -235,8 +237,9 @@
       const body=path(base,href('edge'),skin.line,href('skin'));
       const glow=path(base,'none',0,href('cue'));
       const markings=details(base,skin,href);
-      const classic=skin.id==='classic';
+      const classic=skin.id==='classic', clean=skin.id==='paper';
       const edge=path(base,skin.cue,classic ? .028 : .054);
+      const mark=clean?add(base,'circle',{fill:'#c2e2ff',r:.085,opacity:.9}):null;
       const ring=add(base,'circle',{fill:'none',stroke:skin.cue,'stroke-width':.033});
       let code, start=pose(-1,null,skin),dest=start,current=start,finger=-1,since=-1000,
           duration=0,down=false,beat=-1e3,pending,until=-1e3;
@@ -258,7 +261,7 @@
         current=t===1?dest:start.map((p,j)=>mix(p,dest[j],w));
         const [offset,...tips]=current;
         // Keep the wrist behind the board's fade even at the number row.
-        const wristEnd=6-Math.min(offset.y,0);
+        const wristEnd=(clean?4.2:6)-Math.min(offset.y,0);
         const rootAt=p=>sum(offset,p);
         const b=(x,y)=>rootAt(pt(x,y)),B=(x,y)=>fmt(b(x,y));
         const pressure=down?1:Math.max(0,1-Math.max(0,now-beat)/110);
@@ -288,12 +291,12 @@
           if(chosen) {
             const outline='M'+fmt(a)+shape;
             edge.setAttribute('d',outline);
-            edge.setAttribute('opacity',classic?1:.87+.13*pressure);
+            edge.setAttribute('opacity',clean?0:classic?1:.87+.13*pressure);
             glow.setAttribute('d',outline+'Z');
             ring.setAttribute('cx',p.x);ring.setAttribute('cy',p.y);ring.setAttribute('r',.349-.056*pressure);
             ring.setAttribute('stroke-width',.029+.030*pressure);
-            ring.setAttribute('opacity',classic||skin.id==='halo'||skin.id==='trace'?1:pressure*.7);
-            glow.setAttribute('opacity',.76+.24*pressure);
+            ring.setAttribute('opacity',clean||classic||skin.id==='halo'||skin.id==='trace'?1:pressure*.7);
+            glow.setAttribute('opacity',clean?0:.76+.24*pressure);
           }
           const knuckle=mix(p,root,thumb ? .62 : .57);
           if(skin.id==='knit'||skin.id==='halo'){
@@ -304,7 +307,21 @@
         }
         d+=classic?'C'+B(.41,3.44)+' '+B(-.40,3.59)+' '+B(-.56,4.42)+' L'+B(-.77,6)+'Z':
           'C'+B(.44,3.33)+' '+B(-.62,3.54)+' '+B(-.94,4.25)+' C'+B(-1.05,4.48)+' '+B(-1.27,5.28)+' '+B(-1.48,wristEnd)+'Z';
-        body.setAttribute('d',d);
+        if(clean){
+          // Original compact illustration: keep the hands below the letters.
+          // The key-side ring travels; the hand never grows a finger across the board.
+          const guide='M-2.55 4.18 C-2.58 3.82 -2.75 3.57 -2.92 3.23 L-3.26 2.60 C-3.39 2.35 -3.18 2.24 -3.03 2.43 L-2.71 2.79 L-2.90 2.10 C-2.97 1.85 -2.70 1.79 -2.62 2.02 L-2.38 2.65 L-2.48 1.89 C-2.51 1.61 -2.20 1.58 -2.16 1.86 L-2.03 2.61 L-1.98 1.94 C-1.95 1.70 -1.67 1.74 -1.68 1.99 L-1.71 2.88 C-1.65 3.09 -1.52 3.06 -1.32 2.87 C-.99 2.57 -.84 2.83 -1.05 3.07 L-1.54 3.69 C-1.66 3.86 -1.70 4.01 -1.69 4.18Z';
+          body.setAttribute('d',guide);
+          body.setAttribute('transform','translate(1.65 .37)');
+          const points=[[-3.11,2.50],[-2.75,2.10],[-2.32,1.94],[-1.82,2.02],[-1.16,2.96]];
+          mark.style.display=finger<0?'none':'';
+          if(finger>=0){
+            mark.setAttribute('cx',points[finger][0]+1.65);
+            mark.setAttribute('cy',points[finger][1]+.37);
+            mark.setAttribute('r',.080+.022*pressure);
+          }
+        }else body.setAttribute('d',d);
+
         markings.finish(paths,d,offset);
         return t<1||(pressure>0&&!down)||pending!==code;
       }

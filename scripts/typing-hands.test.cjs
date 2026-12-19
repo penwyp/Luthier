@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const root = path.join(__dirname, '../Sources/LuthierApp/Resources/Typing');
 const read = name => fs.readFileSync(path.join(root,name), 'utf8');
 const {centers} = vm.runInNewContext(read('layout.js')+';({centers})');
-const codes = Object.keys(centers).filter(x=>!/^(?:F|Alt|Control|Insert|Delete|Meta|Page|Arrow)/.test(x));
+const codes = Object.keys(centers).filter(x=>!/^(?:F|Alt|Control|Insert|Delete|Meta|Page|Arrow|TouchID)/.test(x));
 
 class Element {
   constructor() { this.attrs={}; this.style={}; this.children=[]; }
@@ -77,13 +77,13 @@ test('both hand targets survive a press, then release to the next key',()=>{
   }
 });
 
-test('ten additional hand drawings and the original have unique contours and align on every key',()=>{
+test('the twelve hand drawings have unique contours and align on every key',()=>{
   const {window,frames}=studio();
   const styles=window.typingHandStyles;
-  assert.equal(styles[0].id,'mist');
+  assert.equal(styles[0].id,'paper');
   assert.ok(styles.some(s=>s.id==='classic'));
-  assert.equal(new Set(styles.map(s=>s.id)).size,11);
-  assert.equal(new Set(styles.map(s=>s.name)).size,11);
+  assert.equal(new Set(styles.map(s=>s.id)).size,12);
+  assert.equal(new Set(styles.map(s=>s.name)).size,12);
   const silhouettes=new Set(), gradients=new Set();
   for (const {id} of styles) {
     const svg=new Element(), preview=window.makeHands(svg,centers,id);
@@ -100,7 +100,7 @@ test('ten additional hand drawings and the original have unique contours and ali
     assert.equal(frames.size,0,'previews render synchronously');
     preview.destroy();
   }
-  assert.equal(silhouettes.size,11);
+  assert.equal(silhouettes.size,12);
 });
 
 test('live styles retain the cue, fall back to mist and cancel hidden or detached animations',()=>{

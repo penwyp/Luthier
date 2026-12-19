@@ -6,19 +6,23 @@ const root=path.join(__dirname,'../Sources/LuthierApp/Resources/Typing');
 const scripts=['layout','lessons','practice'].map(s=>fs.readFileSync(path.join(root,s+'.js'),'utf8')).join('\n');
 const ctx={};ctx.window=ctx;
 vm.runInNewContext(scripts+'\nObject.assign(window,{keys,byChar,byCode,physicalKeys})',ctx);
-test('Azoth SE: 81 keys, 95 printable US characters and Return',()=>{
-  assert.equal(ctx.keys.length,81);
-  assert.equal(new Set(ctx.keys.map(k=>k.code)).size,81);
+test('MacBook Pro: native key positions, inverted-T arrows and all printable US keys',()=>{
+  assert.equal(ctx.keys.length,78);
+  assert.equal(new Set(ctx.keys.map(k=>k.code)).size,78);
   assert.equal(Object.keys(ctx.byChar).length,96);
   for(let code=32;code<127;code++)assert.ok(ctx.byCode[ctx.byChar[String.fromCharCode(code)][0]]);
+  const k=ctx.byCode;
   assert.equal(ctx.byChar['\n'][0],'Enter');
   assert.equal(ctx.byChar['{'][0],'BracketLeft');
   assert.equal(ctx.byChar['{'][1],true);
-  const template=path.join(__dirname,'../Sources/KeyboardKit/Resources/Templates/asus.rog.azoth-extreme-se.ansi.json');
-  if(fs.existsSync(template)){
-    const expected=JSON.parse(fs.readFileSync(template,'utf8')).layout.keys.map(k=>[k.id,k.x,k.y,k.w,k.label,k.macLegend]);
-    assert.deepEqual(JSON.parse(JSON.stringify(ctx.physicalKeys)),expected);
-  }
+  assert.ok(k.Fn.x<k.ControlLeft.x && k.ControlLeft.x<k.AltLeft.x && k.AltLeft.x<k.MetaLeft.x);
+  assert.ok(k.Space.x<k.MetaRight.x&& k.MetaRight.x<k.AltRight.x);
+  assert.ok(k.TouchID.x>k.F12.x&&k.TouchID.y===k.F12.y);
+  assert.equal(k.ArrowUp.x,k.ArrowDown.x);
+  assert.ok(k.ArrowUp.y<k.ArrowDown.y && k.ArrowUp.h<k.Space.h);
+  assert.equal(k.ArrowLeft.y,k.ArrowDown.y);
+  assert.equal(k.ArrowRight.y,k.ArrowDown.y);
+  for(const c of ['Insert','PageUp','PageDown','Delete'])assert.equal(k[c],undefined);
 });
 test('all lessons are reachable and supported',()=>{
   assert.equal(ctx.seedLessons.length,173);
@@ -35,10 +39,28 @@ test('streak resets on a wrong key or wrong-side shift; best survives',()=>{
   for(let i=0;i<25;i++)ctx.scoreChar(run,'a','a');
   assert.ok(ctx.milestone(run.streak));
   assert.equal(ctx.scoreChar(run,'a','b'),false);
-  assert.equal(run.idx,25);assert.equal(run.best,25);assert.equal(run.streak,0);
+  assert.equal(run.idx,26);assert.equal(run.best,25);assert.equal(run.streak,0);
   assert.equal(ctx.scoreChar(run,'Z','Z',true),false);assert.equal(run.errors.Z,1);
   assert.ok(ctx.scoreChar(run,'字','字'));assert.equal(run.streak,1);assert.equal(run.tries,28);
   assert.deepEqual([...Array(151).keys()].filter(ctx.milestone),[10,25,50,100,150]);
+});
+test('wrong input advances; backspace removes visible cells but retains mistakes',()=>{
+  const run=ctx.emptyRun();
+  assert.equal(ctx.backspaceRun(run),false);
+  assert.equal(ctx.scoreChar(run,'a','x'),false);
+  assert.equal(ctx.scoreChar(run,'b','b'),true);
+  assert.equal(run.idx,2);
+  assert.deepEqual(Array.from(run.typed, c=>c.ok),[false,true]);
+  assert.ok(ctx.backspaceRun(run));
+  assert.ok(ctx.backspaceRun(run));
+  assert.equal(run.idx,0);
+  assert.equal(run.correct,0);
+  assert.equal(run.tries,2);
+  assert.equal(run.misses.get(0),1);
+  assert.ok(ctx.scoreChar(run,'a','a'));
+  assert.deepEqual([run.correct,run.hits,run.tries],[1,2,3]);
+  assert.equal(ctx.scoreChar(run,undefined,'z'),false);
+  assert.equal(run.tries,3);
 });
 test('one completion action per fresh keydown; ignore held keys, IME and OS shortcuts',()=>{
   for(const e of [{key:'Enter',repeat:true},{key:'Shift'},{key:'v',metaKey:true},{key:'x',ctrlKey:true},{key:'Enter',isComposing:true},{key:'Enter',keyCode:229}]){
@@ -106,7 +128,8 @@ test('rank retries by position, count strict Shift, cap at eight and keep readin
   const run=ctx.emptyRun();
   for(let i=0;i<10;i++){
     ctx.scoreChar(run,'A','x');
-    if(i===9)ctx.scoreChar(run,'A','A',true);
+    ctx.backspaceRun(run);
+    if(i===9){ctx.scoreChar(run,'A','A',true);ctx.backspaceRun(run)}
     ctx.scoreChar(run,'A','A');
   }
   assert.equal(run.errors.A,11);

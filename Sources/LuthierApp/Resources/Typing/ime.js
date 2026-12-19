@@ -1,5 +1,5 @@
 /* Native IME bridge. Only final committed text enters the scoring path. */
-function makeIME({active, attempt, blocked = () => {}}) {
+function makeIME({active, attempt, backspace = () => {}, blocked = () => {}}) {
   const field = document.createElement('textarea');
   const draft = document.createElement('span');
   field.id = 'imeCapture';
@@ -76,9 +76,10 @@ function makeIME({active, attempt, blocked = () => {}}) {
 
   function submit(text) {
     if (!text || !enabled || !active()) return;
-    // Preserve a valid prefix, count the first mismatch and discard its suffix.
+    // Preserve the whole committed selection, including wrong characters.
     for (const char of text.normalize('NFC').replace(/\r\n?/g,'\n')) {
-      if (!enabled || !active() || attempt(char) === false) break;
+      if (!enabled || !active()) break;
+      attempt(char);
     }
   }
 
@@ -96,6 +97,11 @@ function makeIME({active, attempt, blocked = () => {}}) {
     }
     if (!composing && !e.isComposing) {
       echo = null;
+      if (e.key === 'Backspace' && e.keyCode !== 229 && !field.value) {
+        e.preventDefault();
+        backspace();
+        return;
+      }
       if (e.repeat && e.keyCode !== 229 && e.key !== 'Backspace') e.preventDefault();
     }
   });

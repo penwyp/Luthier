@@ -39,7 +39,14 @@ function put(k,v){
   return true
  }catch{durable=false;return false}
 }
-let prefs={autoInput:true,skin:'mist',rows:0,level:'both',opacity:98,cheer:true,layout:'mac',strict:false,tone:'wood',volume:55,up:true,errorSound:true,...get('prefs',{})};
+let prefs={autoInput:true,skin:'paper',rows:0,level:'both',opacity:72,cheer:true,strict:false,tone:'tap',volume:55,up:false,errorSound:false,...get('prefs',{})};
+// Migrate the old default without overwriting chosen alternative presets.
+if(!prefs.typingDesk2){
+ if(prefs.skin==='mist')prefs.skin='paper';
+ if(prefs.tone==='wood'){prefs.tone='tap';prefs.up=false;prefs.errorSound=false}
+ prefs.typingDesk2=true;
+ put('prefs',prefs);
+}
 const cats=['文章','命令','代码','指法'];
 let custom=get('custom',[]),records=get('records',[]),category='全部',page='train';
 const library=()=>[...custom,...seedLessons];
@@ -49,17 +56,11 @@ let shapes=`<defs>
 <linearGradient id="chassis" x2="0" y2="1"><stop stop-color="#3b434c"/><stop offset=".05" stop-color="#222932"/><stop offset=".94" stop-color="#1a2026"/><stop offset="1" stop-color="#363c44"/></linearGradient>
 <linearGradient id="cap" x2="0.12" y2="1"><stop stop-color="#3c4550"/><stop offset="1" stop-color="#2c333d"/></linearGradient>
 <linearGradient id="lit" x2="0" y2="1"><stop stop-color="#b0ffe4"/><stop offset="1" stop-color="#64debb"/></linearGradient>
-<linearGradient id="dial"><stop stop-color="#343c43"/><stop offset=".38" stop-color="#818a93"/><stop offset="1" stop-color="#2d353d"/></linearGradient></defs>
-<rect x="38" y="0" width="1004" height="396" rx="21" fill="#090b0f" stroke="#363e47"/>
-<rect x="38" y="0" width="1004" height="390" rx="20" fill="url(#chassis)" stroke="#505a66"/>
-<rect x="49" y="10" width="982" height="369" rx="12" fill="#10141a" stroke="#0c1016" stroke-width="3"/>
-<rect x="890" y="16" width="98" height="44" rx="7" fill="#090d11" stroke="#2a3039"/>
-<g stroke="#76e5c5" stroke-width="3" stroke-linecap="round" transform="translate(939 38)">`;
-[3,6,10,5,3,7,4,2,5].forEach((n,i)=>shapes+=`<path opacity=".75" d="M${(i-4)*6} -${n}v${n*2}"/>`);
-shapes+='</g><rect x="996" y="16" width="26" height="44" fill="url(#dial)" rx="6"/>';
-for(let y=21;y<58;y+=4)shapes+=`<path d="M998 ${y}h22" stroke="#161a20" stroke-width="1.4"/>`;
+</defs>
+<rect x="75" y="6" width="930" height="380" rx="16" fill="#11171e" stroke="#313d4a"/>
+<rect x="83" y="13" width="914" height="365" rx="12" fill="#0d1219" stroke="#212b38"/>`;
 for(let {x,y,w,h,code,label,high} of keys){
- const small=label.length>1||code.startsWith('F')||code==='Space',home=code==='KeyF'||code==='KeyJ';
+ const small=label.length>1||code==='TouchID'||code.startsWith('F')||code==='Space',home=code==='KeyF'||code==='KeyJ';
  shapes+=`<g class="key" data-code="${code}" transform="translate(${x} ${y})"><rect class="base" x="${-w/2-1}" y="${-h/2}" width="${w+2}" height="${h+1}" rx="8"/><g class="top"><rect class="cap" x="${-w/2+1}" y="${-h/2+.5}" width="${w-2}" height="${h-5}" rx="7"/>
  <text class="legend main ${small?'small':''}" y="${high?7:-2}">${esc(label)}</text>
  ${high?`<text class="legend sub" y="-13">${esc(high)}</text>`:''}
@@ -75,9 +76,6 @@ const fingerMap={};
 Object.assign(fingerMap,{Backquote:0,Space:9,Comma:7,Period:6,ShiftLeft:0,ShiftRight:5});
 
 const finger=c=>fingerMap[c]??5;
-function applyLayout(){
- for(const key of keys)if(key.mac)refs[key.code].querySelector('.main').textContent=prefs.layout==='mac'?key.mac:key.label;
-}
 function combo(ch){let [code,shift]=byChar[ch]||[];return [code,shift?(finger(code)<5?'ShiftRight':'ShiftLeft'):null]}
 let ctx,noise;
 function enableAudio(){
@@ -92,6 +90,22 @@ function enableAudio(){
  }catch{toast('当前浏览器无法播放 Web Audio 键音')}
 }
 function clickKey(c,up=false,wrong=false){
+ if(prefs.tone==='tap'){
+  if(!ctx||!noise||!prefs.volume||up&&!prefs.up)return;
+  const t=ctx.currentTime;
+  const broad=c==='Space'||c==='Enter'||c==='Backspace';
+  const d=up?.012:broad?.027:.019;
+  const hit=ctx.createBufferSource(),band=ctx.createBiquadFilter(),gain=ctx.createGain();
+  hit.buffer=noise;
+  band.type='bandpass';band.frequency.value=(up?3200:broad?1750:2450)*(0.95+Math.random()*.1);band.Q.value=.65;
+  gain.gain.setValueAtTime(.0001,t);
+  gain.gain.linearRampToValueAtTime((up?.11:broad?.44:.36)*prefs.volume/100,t+.001);
+  gain.gain.exponentialRampToValueAtTime(.0001,t+d);
+  hit.connect(band);band.connect(gain);gain.connect(ctx.destination);
+  hit.start(t,Math.random()*.035);hit.stop(t+d+.002);
+  if(wrong&&prefs.errorSound)clickKey('Backspace',false,false);
+  return;
+ }
  if(!ctx||prefs.tone==='off'||!prefs.volume||up&&!prefs.up)return;
  const t=ctx.currentTime, a=prefs.volume/100*(up?.38:1),freq=({wood:390,clear:760,soft:290})[prefs.tone]*(up?1.45:1)*(c==='Space'?.57:c==='Enter'?.77:c?.startsWith('Shift')?.82:1)*(.966+Math.random()*.07);
  const soft=prefs.tone==='soft',l=up?.023:soft?.04:c==='Space'?.078:.052;
@@ -110,20 +124,21 @@ function clickKey(c,up=false,wrong=false){
 let lesson, run=emptyRun(), queue=[], started=null, elapsed=0, completed=false;
 let remaining = null; // Only "仅无记录" uses a finite queue.
 
-let lines=[], bad=false, virtualShift=null, held=new Set(),wrongTimer,previousLine=-1,releaseTimers=new Map();
+let lines=[], bad=false, virtualShift=null, held=new Set(),previousLine=-1,releaseTimers=new Map();
 let visibleIds=[], pendingResult=null, idleTimer, returnHands;
 const ime=makeIME({
   active:()=>!!lesson && onPage()&&!completed&&isZh(lesson),
   attempt:ch=>attempt(ch,null),
+ backspace:erase,
   blocked:()=>toast('练习区不支持粘贴')
 });
 function millis(){return elapsed+(started===null?0:performance.now()-started)}
 function freeze(){elapsed=millis();started=null;document.body.classList.remove('typing')}
 function tick(){
  const t=millis(),zh=isZh(lesson);
- $('wpm').textContent=completed||t>=1000?speedFor(run.idx,t,zh):0;
+ $('wpm').textContent=completed||t>=1000?speedFor(run.correct,t,zh):0;
  $('unit').textContent=zh?'字/分':'WPM';
- $('acc').textContent=run.tries?Math.round(run.idx/run.tries*100)+'%':'—';
+ $('acc').textContent=run.tries?Math.round(run.hits/run.tries*100)+'%':'—';
  $('time').textContent=clock(t,completed)
 }
 function clock(t,exact=false){
@@ -240,20 +255,26 @@ function renderText() {
     return html+mark(s.slice(a,b));
   };
   const typed = (a,b) => {
-    let html = '', cursor = a;
-    for (const n of anchors) {
-      if (n < a || n >= b) continue;
-      html += mark(s.slice(cursor,n)) + `<span class="earn">${mark(s[n])}<i aria-hidden="true">★</i></span>`;
-      cursor = n + 1;
+    let html='';
+    for(let n=a;n<b;n++){
+      const entry=run.typed[n];
+      if(!entry?.ok){
+        const expected=s[n]===' '?'␣':s[n]==='\n'?'↵':s[n];
+        const actual=entry?.actual===' '?'空格':entry?.actual==='\n'?'换行':entry?.actual;
+        html += '<span class="miss" title="输入：'+esc(actual??'')+'">'+esc(expected)+'</span>';
+      }else if(anchors.includes(n)){
+        html += '<span class="earn">'+mark(s[n])+'<i aria-hidden="true">★</i></span>';
+      }else html += mark(s[n]);
     }
-    return '<span class="ok">'+html+mark(s.slice(cursor,b))+'</span>';
+    return '<span class="ok">'+html+'</span>';
   };
   $('words').innerHTML = lines.slice(top,end).map(([a,b]) => {
-    if (run.idx >= b) return '<div>'+typed(a,b)+'</div>';
+    if (run.idx >= b) return '<div>'+typed(a,b)+
+      (run.idx===s.length&&b===s.length&&!completed?'<span class="here end-caret" aria-hidden="true"> </span>':'')+'</div>';
     if (run.idx < a) return '<div>'+upcoming(a,b)+'</div>';
     const ch = s[run.idx], label = ch === ' ' ? '␣' : ch === '\n' ? '↵' : ch;
     const target = lesson.review?.targets.includes(run.idx) ? ' target' : '';
-    return `<div>${typed(a,run.idx)}<span class="here${bad?' bad':''}${target}">${esc(label)}</span>${upcoming(run.idx+1,b)}</div>`;
+    return `<div>${typed(a,run.idx)}<span class="here${target}">${esc(label)}</span>${upcoming(run.idx+1,b)}</div>`;
   }).join('');
   if (top > previousLine && previousLine >= 0 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
     $('reward').replaceChildren();
@@ -261,6 +282,7 @@ function renderText() {
   }
   previousLine = top;
   $('count').textContent = run.idx+' / '+s.length;
+ $('submitRun').hidden=completed||run.idx!==s.length;
   $('bar').style.width = (100*run.idx/s.length)+'%';
 }
 
@@ -276,7 +298,7 @@ function highlight(){
  const k=byCode[c],el=document.createElementNS('http://www.w3.org/2000/svg','text');
  el.setAttribute('x',k.x);el.setAttribute('y',k.y-1);
  el.setAttribute('text-anchor','middle');el.setAttribute('dominant-baseline','central');
- el.setAttribute('style','font:'+ (k.label.length>1?'650 15px':'700 21px')+' -apple-system,BlinkMacSystemFont,Arial,sans-serif;fill:#0a4034;paint-order:stroke;stroke:#89efd4;stroke-width:2.4');
+ el.setAttribute('style','font:'+ (k.label.length>1?'650 15px':'700 21px')+' -apple-system,BlinkMacSystemFont,Arial,sans-serif;fill:#0c2642;paint-order:stroke;stroke:#a7cfff;stroke-width:2.4');
  el.textContent=k.high?lesson.text[run.idx]:k.label;
  $('front').append(el)
  }}
@@ -304,7 +326,7 @@ function keyUp(code,quiet=false){
  const done=()=>{refs[code]?.classList.remove('down');releaseTimers.delete(code)};
  if(quiet)done();else releaseTimers.set(code,setTimeout(done,55))
 }
-function flush(){clearTimeout(returnHands);for(let code of [...held])keyUp(code,true);virtualShift=null;shiftSet.clear();lightShift();clearTimeout(wrongTimer)}
+function flush(){clearTimeout(returnHands);for(let code of [...held])keyUp(code,true);virtualShift=null;shiftSet.clear();lightShift()}
 
 function syncInputSource(){
  if(native)host('inputSource',inputLanguage(lesson,prefs.autoInput,onPage()&&!completed));
@@ -325,26 +347,37 @@ function loadLesson(item,sequence,unseenOnly=false){
  $('status').textContent=isZh(item)?'中文':'';
  if(page!=='train')navigate('train');else{measure();highlight();tick();ime.sync();syncInputSource()}
 }
+function erase(){
+ if(completed||!backspaceRun(run))return;
+ if(started===null)started=performance.now();
+ bad=false;
+ $('status').textContent=isZh(lesson)?'中文':'';
+ $('reward').replaceChildren();
+ showCurrent();
+}
+function completeRun(){
+ completed=true;
+ freeze();showCurrent();finish();
+}
 function attempt(ch,c){
- if(completed)return false;
+ if(completed||run.idx>=lesson.text.length)return false;
  const goal=lesson.text[run.idx],[code,shift]=combo(goal);
- const wrongSide=!isZh(lesson)&&prefs.strict&&((shift&&!shiftSet.has(shift))||code!==c);
+ const wrongSide=!isZh(lesson)&&prefs.strict&&shift&&(!shiftSet.has(shift)||code!==c);
  if(started===null)started=performance.now();
  bad=!scoreChar(run,goal,ch,!!wrongSide);
  if(c)keyDown(c,bad);
- else if(bad&&prefs.errorSound)clickKey('Enter',false,true);
- clearTimeout(wrongTimer);clearTimeout(idleTimer);
+ else if(bad&&prefs.errorSound)clickKey('Backspace');
+ clearTimeout(idleTimer);
  document.body.classList.add('typing');
  idleTimer=setTimeout(()=>document.body.classList.remove('typing'),1800);
  $('status').textContent=bad&&wrongSide&&ch===goal?'请换另一侧 Shift':'';
- if(bad){
-  $('reward').replaceChildren();
-  wrongTimer=setTimeout(()=>{bad=false;renderText()},300);
+ if(bad)$('reward').replaceChildren();
+ if(run.idx===lesson.text.length){
+  if(run.correct===run.idx){completeRun();return !bad}
+  freeze();
+  $('status').textContent='⌫ 回删纠错，或按 Return 交卷';
  }
- completed=run.idx>=lesson.text.length;
- if(completed)freeze();
  showCurrent();reward();
- if(completed)finish();
  return !bad
 }
 function openDialog(id){
@@ -402,7 +435,7 @@ function advance(action){
 
 function finish(){
  const top=Object.entries(run.errors).sort((a,b)=>b[1]-a[1]).slice(0,5);
- const rec={id:lesson.id,title:lesson.title,at:Date.now(),t:Math.round(elapsed),count:run.idx,wpm:$('wpm').textContent,unit:$('unit').textContent,acc:$('acc').textContent,miss:run.tries-run.idx,weak:top,best:run.best};
+ const rec={id:lesson.id,title:lesson.title,at:Date.now(),t:Math.round(elapsed),count:run.idx,wpm:$('wpm').textContent,unit:$('unit').textContent,acc:$('acc').textContent,miss:run.tries-run.hits,weak:top,best:run.best};
  const review=lesson.review;
  let saved=true, drill=null, feedback='';
  if(review){
@@ -424,7 +457,7 @@ function finish(){
  const next=remaining ? nextRemaining(remaining,catalog) :
    nextLesson(review?.original||lesson,queue,catalog);
  pendingResult={next,drill};
- let result=`<div class="shine">${icon('star').repeat(rec.miss===0?3:run.idx/run.tries>=.95?2:1)}</div><div class="result"><div><b>${rec.wpm}</b><small>${rec.unit}</small></div><div><b>${rec.acc}</b><small>准确率</small></div><div><b>${rec.best}</b><small>最高连击</small></div><div><b>${clock(rec.t,true)}</b><small>用时</small></div></div>`;
+ let result=`<div class="shine">${icon('star').repeat(rec.miss===0?3:run.hits/run.tries>=.95?2:1)}</div><div class="result"><div><b>${rec.wpm}</b><small>${rec.unit}</small></div><div><b>${rec.acc}</b><small>准确率</small></div><div><b>${rec.best}</b><small>最高连击</small></div><div><b>${clock(rec.t,true)}</b><small>用时</small></div></div>`;
  if(top.length) result+='<p>'+top.map(([a,n])=>`<kbd>${esc(a===' '?'␣':a==='\n'?'↵':a)}</kbd> × ${n}`).join('　')+'</p>';
  result+=feedback;
  if(!saved)result+='<p>存储不可用，本次成绩只在当前页面保留。</p>';
@@ -435,6 +468,7 @@ function finish(){
  summary(review?'复练完成':'练习完成',lesson.title,result,buttons)
 }
 $('summary').addEventListener('cancel',e=>{if(pendingResult){e.preventDefault();advance('redo')}});
+$('submitRun').onclick=()=>{if(!completed&&run.idx===lesson.text.length)completeRun()};
 $('pause').onclick=pause;$('reset').onclick=()=>loadLesson(lesson);$('choose').onclick=()=>navigate('library');
 function onPage(){return tabActive&&page==='train'&&!document.querySelector('dialog[open]')}
 document.addEventListener('keydown',e=>{
@@ -459,25 +493,30 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();if(!e.repeat)pause();return
  }
  if(e.target.tagName==='BUTTON'&&e.target.matches(':focus-visible')&&(e.key==='Enter'||e.key===' '))return;
+ if(run.idx===lesson.text.length&&e.key==='Enter'&&!e.repeat&&
+    !e.isComposing&&!ime.composing&&e.keyCode!==229){
+   e.preventDefault();completeRun();return
+ }
  if(isZh(lesson)){
   if(!e.repeat&&byCode[e.code]){
    enableAudio();
-   if(prefs.level==='both'){
+   if(prefs.level==='both'&&e.code!=='Backspace'){
     clearTimeout(returnHands);
     hands.cue(e.code,null);
     returnHands=setTimeout(()=>hands.cue(null,null),240);
    }
    keyDown(e.code);
-   if(!started&&e.code!=='Backspace'&&!e.code.startsWith('Shift'))started=performance.now()
+   if(started===null&&run.idx<lesson.text.length&&e.code!=='Backspace'&&!e.code.startsWith('Shift'))started=performance.now()
   }
   return
  }
  if(e.isComposing||e.keyCode===229||e.key==='Dead'){toast('请切换到 ABC 输入法');return}
  if(e.key!=='Shift'&&e.key!=='Enter'&&e.key!=='Backspace'&&e.key.length!==1)return;
- e.preventDefault();if(e.repeat||completed)return;
+ e.preventDefault();if(completed||e.repeat&&e.key!=='Backspace')return;
  if(e.target.tagName==='BUTTON')e.target.blur();
  enableAudio();
- if(e.key==='Shift'||e.key==='Backspace'){keyDown(e.code);return}
+ if(e.key==='Backspace'){if(!e.repeat)keyDown(e.code);erase();return}
+ if(e.key==='Shift'){keyDown(e.code);return}
  if(e.getModifierState?.('CapsLock'))toast('Caps Lock 已开启');
  attempt(e.key==='Enter'?'\n':e.key,e.code)
 },true);
@@ -488,13 +527,15 @@ window.addEventListener('blur',suspendTyping);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)suspendTyping()});
 
 $('keyboard').addEventListener('pointerdown',e=>{
- const c=e.target.closest('.key')?.dataset.code;if(!c||!onPage()||completed||isZh(lesson))return;
+ const c=e.target.closest('.key')?.dataset.code;if(!c||c==='TouchID'||c==='Fn'||!onPage()||completed||isZh(lesson)&&c!=='Backspace')return;
  e.preventDefault();enableAudio();
  if(c.startsWith('Shift')){
   if(virtualShift)keyUp(virtualShift);
   virtualShift=c===virtualShift?null:c;if(virtualShift)keyDown(virtualShift);return
  }
  if(c==='Escape'){pause();return}
+ if(c==='Backspace'){keyDown(c);erase();setTimeout(()=>keyUp(c),70);return}
+ if(c==='Enter'&&run.idx===lesson.text.length){completeRun();return}
  const k=byCode[c],ch=c==='Enter'?'\n':c==='Space'?' ':k.label.length===1&&k.label.charCodeAt(0)<127?(shiftSet.size?k.high||k.label:k.label.toLowerCase()):'';
  if(!ch){keyDown(c);setTimeout(()=>keyUp(c),65);return}
  attempt(ch,c);
@@ -634,7 +675,7 @@ $('export').onclick=()=>{
 function syncPrefs(){
  for(let [k,v] of Object.entries(prefs))if($(k)){$(k)[typeof v==='boolean'?'checked':'value']=v}
  $('sound').innerHTML=icon(prefs.tone==='off'||!prefs.volume?'mute':'sound')+'<span>'+(!prefs.volume?'静音':$('tone').selectedOptions[0].textContent)+'</span>';
- applyLayout();if(lesson)highlight()
+ if(lesson)highlight()
 }
 for(let k of Object.keys(prefs))if($(k))$(k).oninput=e=>{
  let el=e.target;prefs[k]=el.type==='checkbox'?el.checked:(el.type==='range'||k==='rows')?+el.value:el.value;

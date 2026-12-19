@@ -387,3 +387,31 @@ body.focusMode #train:not([hidden]){min-height:100dvh;padding:44px 0 7px}
   .lookup .search{min-width:0}
   .record .flex{flex-direction:column;align-items:stretch}
 }
+
+/* The prompt owns the page. Feedback is on the struck position, not the next key. */
+#train #reading{
+  border:1px solid #293541;border-radius:15px;background:#151c25;
+  padding:clamp(13px,2vw,26px) clamp(14px,2.2vw,30px);box-shadow:0 10px 32px #05090e24;
+}
+#train #paper{color:#adb7c6}
+#train #words .ok{color:#ecf2f8}
+#train #words .here,#train #words .here:not(.bad){
+  background:#61aaff1a;color:#dcecff;border-radius:3px;box-shadow:inset 0 -2px #80b9ff;
+}
+#train #words .miss{color:#ffd6d9;background:#b5485852;box-shadow:inset 0 -2px #f18390;border-radius:3px}
+#train #words .end-caret{display:inline-block;min-width:1ch}
+#train .board{margin-top:14px;width:min(100%,var(--kb-width),820px);aspect-ratio:1080/455}
+#train .board>svg{overflow:hidden}
+#train .key .base{fill:#080c12;stroke-width:1.1}
+#train .key .cap{fill:#242f3c;stroke:#3b4b5b}
+#train .key.expected .cap{fill:#a7cfff;stroke:#b7d7ff}
+#train .key.expected .legend{fill:#0c2642}
+#train .key.down .cap{fill:#637b97}
+#train .key.wrong .cap{fill:#894955;stroke:#f18390}
+#train .key.wrong .legend{fill:#fff0f1}
+#train .key[data-code="TouchID"] .cap{fill:#0b1017}
+#train .key[data-code="TouchID"]{pointer-events:none}
+#train .key[data-code="TouchID"] .legend{fill:#8396ac}
+#train #hands{mask-image:linear-gradient(black 79%,transparent 100%);-webkit-mask-image:linear-gradient(black 79%,transparent 100%)}
+.focusMode #train #reading{background:transparent;border-color:transparent;box-shadow:none}
+@media (max-width:600px){#train #reading{border-radius:11px;padding-inline:12px}#train .board{margin-top:10px}}

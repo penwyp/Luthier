@@ -13,10 +13,10 @@
 <div class="row lessonbar"><div class="heading"><button id="choose" title="切换素材"><span class="book" id="book"></span><span id="title"></span><span class="chev"><i data-i="down"></i></span></button><button class="square" id="source" title="查看来源" hidden><i data-i="news"></i></button><button class="square" id="reset" aria-label="重新练习" title="从头练习"><i data-i="reset"></i></button></div>
 <div class="stats"><div class="stat"><b id="wpm">0</b><span id="unit">WPM</span></div><div class="stat"><b id="acc">—</b><span>准确率</span></div><div class="stat"><i data-i="clock"></i><b id="time">00:00</b></div></div></div>
 <div id="reading"><div id="reward" aria-hidden="true"></div><div id="paper" aria-label="练习文本"><div id="words"></div></div></div>
-<div class="progress"><div class="track"><i id="bar"></i></div><span id="count"></span></div>
+<div class="progress"><div class="track"><i id="bar"></i></div><span id="count"></span><button id="submitRun" class="ghost" hidden>Return 交卷</button></div>
 
-<div class="board"><svg id="keyboard" viewBox="0 0 1080 520" role="img" aria-label="75% ANSI 键盘，点按可输入"></svg><svg id="hands" viewBox="0 0 1080 520" aria-hidden="true"></svg><svg id="front" viewBox="0 0 1080 520" aria-hidden="true" style="pointer-events:none"></svg></div>
-<div class="foot"><div class="flex"><i data-i="keys"></i><span>ROG Azoth Extreme SE</span><span class="dim">/</span><span>75% ANSI</span></div><div class="flex"><span class="desk" id="status"></span><button id="pause"><kbd>Esc</kbd> 暂停</button></div></div>
+<div class="board"><svg id="keyboard" viewBox="0 0 1080 455" role="img" aria-label="MacBook Pro ANSI 键盘，点按可输入"></svg><svg id="hands" viewBox="0 0 1080 455" aria-hidden="true"></svg><svg id="front" viewBox="0 0 1080 455" aria-hidden="true" style="pointer-events:none"></svg></div>
+<div class="foot"><div class="flex"><i data-i="keys"></i><span>MacBook Pro</span><span class="dim">/</span><span>US ANSI</span></div><div class="flex"><span class="desk" id="status" role="status"></span><button id="pause"><kbd>Esc</kbd> 暂停</button></div></div>
 
 </section>
 <section id="library" class="page" hidden>
@@ -32,12 +32,12 @@
 <div class="row field"><span>指法引导</span><select id="level"><option value="both">双手引导</option><option value="keys">仅亮键</option><option value="off">关闭提示</option></select></div>
 <div class="row field"><span>双手不透明度</span><input id="opacity" type="range" min="25" max="100"></div>
 <label class="row field">连击星光<input id="cheer" type="checkbox"></label>
-<div class="row field"><span>修饰键标注</span><select id="layout"><option value="mac">macOS</option><option value="pc">Windows</option></select></div>
+
 <label id="autoInputRow" class="row field" hidden>按素材自动切换中英文输入法<input id="autoInput" type="checkbox"></label>
 <label class="row field">要求对侧 Shift<input id="strict" type="checkbox"></label>
 <div class="dialogfoot"><button class="primary" data-close>完成</button></div></dialog>
 <dialog id="audioSet"><div class="row"><h2>敲击声音</h2><button class="square" data-close aria-label="关闭"><i data-i="close"></i></button></div>
-<div class="row field">音色<select id="tone"><option value="wood">沉木</option><option value="clear">清脆</option><option value="soft">轻柔</option><option value="off">静音</option></select></div>
+<div class="row field">音色<select id="tone"><option value="tap">Mac 轻触</option><option value="wood">沉木</option><option value="clear">清脆</option><option value="soft">轻柔</option><option value="off">静音</option></select></div>
 <div class="row field">音量<input id="volume" type="range" min="0" max="100"></div>
 <label class="row field">释放回弹声<input id="up" type="checkbox"></label><label class="row field">错键提示音<input id="errorSound" type="checkbox"></label>
 <p>合成键音，空格、回车和字母键有不同的音高与余响。</p><div class="dialogfoot"><button id="try" class="ghost"><i data-i="sound"></i>试听</button><button class="primary" data-close>完成</button></div></dialog>

@@ -22,7 +22,7 @@ function rig(goal='美好') {
  const window=new El(),context={document,window,performance,queueMicrotask,innerWidth:960,innerHeight:640};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../Sources/LuthierApp/Resources/Typing/ime.js'),'utf8'),context);
  let active=true,errors=0,idx=0,blocked=0;
- const ime=context.makeIME({active:()=>active&&idx<goal.length,attempt:ch=>{events.push(ch);if(ch!==goal[idx]){errors++;return false}idx++;return true},blocked:()=>blocked++});
+ const ime=context.makeIME({active:()=>active&&idx<goal.length,attempt:ch=>{events.push(ch);if(ch!==goal[idx++]){errors++;return false}return true},backspace:()=>{idx=Math.max(0,idx-1)},blocked:()=>blocked++});
  ime.sync();
  const field=document.ids.imeCapture,draft=document.ids.imeDraft,fire=field.fire.bind(field);
  return {ime,field,draft,document,window,fire,events,get idx(){return idx},get errors(){return errors},get blocked(){return blocked},leave(){active=false;ime.sync()}}
@@ -48,12 +48,17 @@ test('trailing Safari duplicate discarded while identical next character accepte
  r.fire('input',{inputType:'insertText',data:'美'});
  assert.equal(r.idx,2);assert.equal(r.errors,0)
 });
-test('stop after first wrong character in a multi-character commit',()=>{
- const r=rig('天气很好');
+test('a multi-character commit advances through errors and can be corrected',()=>{
+ const r=rig('天气很好。');
  r.fire('compositionstart');r.fire('compositionend',{data:'天气不好'});
- assert.equal(r.idx,2);assert.equal(r.errors,1);assert.deepEqual(r.events,['天','气','不']);
- r.fire('compositionstart');r.fire('compositionend',{data:'很好啊'});
- assert.equal(r.idx,4);assert.equal(r.errors,1);
+ assert.equal(r.idx,4);assert.equal(r.errors,1);assert.deepEqual(r.events,['天','气','不','好']);
+ const back=r.fire('keydown',{key:'Backspace'});assert.equal(back.defaultPrevented,true);
+ r.fire('keydown',{key:'Backspace',repeat:true});assert.equal(r.idx,2);
+ r.fire('compositionstart');
+ assert.notEqual(r.fire('keydown',{key:'Backspace',isComposing:true}).defaultPrevented,true);
+ assert.equal(r.idx,2);
+ r.fire('compositionend',{data:'很好。'});
+ assert.equal(r.idx,5);assert.equal(r.errors,1);
 });
 test('cancelled composition and stale event do not score',()=>{
  const r=rig();

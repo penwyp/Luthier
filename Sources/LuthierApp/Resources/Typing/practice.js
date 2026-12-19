@@ -28,18 +28,31 @@ function validateInput(body){
   return [...new Set(invalid||[])];
 }
 function scoreChar(state,goal,actual,wrongSide=false){
+  if(goal===undefined)return false;
   state.tries++;
-  if(goal!==actual||wrongSide){
+  const ok=goal===actual&&!wrongSide;
+  state.typed.push({actual,ok});
+  if(ok){
+    state.hits++;state.correct++;state.streak++;
+    state.best=Math.max(state.best,state.streak);
+  }else{
     state.errors[goal]=(state.errors[goal]||0)+1;
-    state.misses.set(state.idx, (state.misses.get(state.idx) || 0) + 1);
+    state.misses.set(state.idx,(state.misses.get(state.idx)||0)+1);
     state.streak=0;
-    return false
   }
-  state.idx++;state.streak++;
-  state.best=Math.max(state.best,state.streak);
-  return true
+  state.idx++;
+  return ok;
 }
-function emptyRun(){return {idx:0,tries:0,streak:0,best:0,errors:{},misses:new Map()}}
+function backspaceRun(state){
+  const removed=state.typed.pop();
+  if(!removed)return false;
+  state.idx--;
+  if(removed.ok)state.correct--;
+  // Editing cannot award a streak, undo attempts or inflate accuracy.
+  state.streak=0;
+  return true;
+}
+function emptyRun(){return {idx:0,tries:0,hits:0,correct:0,typed:[],streak:0,best:0,errors:Object.create(null),misses:new Map()}}
 
 // Stars belong to characters, not pixels. Reflow and a moving viewport cannot
 // detach a star from the five-character group which earned it.
