@@ -53,7 +53,8 @@
 ## 验证
 
 ```sh
-# 仓库根目录，Node 20+，无需 npm 安装
+# 仓库根目录，Node 20+、Python 3，无需 npm 安装
+python3 scripts/typing-html.test.py
 node --test scripts/typing-*.test.cjs
 python3 scripts/typing-html.py /tmp/Luthier-Typing.html
 
@@ -63,6 +64,10 @@ swift test --filter TypingProviderTests
 swift test --filter TypingInputSourceTests
 make demo
 ```
+
+独立 HTML 回归使用真实 index.html，验证 CSS 与所有脚本按原顺序内联（包括 key-sound.js）；不允许残留外部 script 或 stylesheet，即使 Python 使用 -O。键音测试从生成的 HTML 读取实际合成和播放代码，用 Web Audio test double 检查波形、音量、静音、错键替换、回弹及试听序列。
+
+浏览器断网验收：只复制生成的 HTML 到空目录，直接打开；在练习页把音色设为「练习咔哒」，分别试听 25%、75%、0% 音量，切换错键提示音后输入一个正确字符和一个错键，再按 Backspace 纠错。声音与视觉反馈均应正常，开发者工具不应出现外部脚本请求或 CSP 错误。浏览器和真实扬声器的听感仍需人工验收。
 
 资源位于 `Sources/LuthierApp/Resources/Typing`。`layout.js` 快照与仓库设备模板按键几何逐项比对。修改模板时同步快照、检查手指落点。JS 测试覆盖事件次序、组合输入、连击、结算、语料与手部位置。Swift 测试使用临时目录，不会覆盖生产素材。
 
