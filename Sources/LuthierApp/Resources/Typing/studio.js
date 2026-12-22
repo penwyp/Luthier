@@ -400,12 +400,22 @@ function lightShift(){
  main.textContent=shiftSet.size?k.high:k.label;sub.textContent=shiftSet.size?k.label:k.high;
  }
 }
+const wrongFlashTimers=new WeakMap();
 function keyDown(code,isBad=false){
  if(!code)return;
  if(releaseTimers.has(code)){clearTimeout(releaseTimers.get(code));releaseTimers.delete(code)}
  held.add(code);refs[code]?.classList.add('down');hands.press(code);clickKey(code,false,isBad);
  if(code.startsWith('Shift')){shiftSet.add(code);lightShift()}
- if(isBad&&refs[code]){refs[code].classList.add('wrong');setTimeout(()=>refs[code].classList.remove('wrong'),220)}
+ const cap=refs[code];
+ if(isBad&&cap){
+  // A device switch replaces the SVG node even when the physical key code matches.
+  clearTimeout(wrongFlashTimers.get(cap));
+  cap.classList.add('wrong');
+  wrongFlashTimers.set(cap,setTimeout(()=>{
+   cap.classList.remove('wrong');
+   wrongFlashTimers.delete(cap);
+  },220))
+ }
 }
 function keyUp(code,quiet=false){
  if(!held.delete(code))return;
