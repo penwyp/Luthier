@@ -1300,7 +1300,7 @@ private struct OledAssetCard: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("会替换待机槽 \(boardDefaultSlot ?? "–") 的内容，并提交当前键盘 Profile。另一槽、配对和队列不变。设备确认保存后，仍需断电重开验证开机画面。")
+            Text("会替换待机槽 \(boardDefaultSlot ?? "–") 的内容，并提交当前键盘 Profile。另一槽、配对和队列不变。保存后关闭双槽自动启用，以免重新打开 App 又切走。请断电重开验证开机画面。")
         }
         .onChange(of: studio.selection) { confirmingBoardDefault = false }
     }

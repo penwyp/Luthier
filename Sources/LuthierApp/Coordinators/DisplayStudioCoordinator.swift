@@ -523,7 +523,7 @@ extension StudioModel {
         guard interruptedSlots.isEmpty else { return "请先恢复中断的 OLED 槽位" }
         guard canWriteHardware, !sleeping, !quitting else { return "请等待当前设备操作完成" }
         guard !matrixRotating, matrixRotationTask == nil, !isInteractionActive, !isRotating,
-              !isSpectrumActive, !dualSlotEnabled else { return "请先关闭定时换片、双槽播放或频谱" }
+              !isSpectrumActive else { return "请先停止正在运行的定时换片、双槽播放或频谱" }
         guard !isBoardDirty else { return "当前 Profile 有未保存的改动，请先单独保存或放弃" }
         guard activeProfile != nil else { return "请先等键盘读取当前 Profile" }
         guard let spec = template?.oled, let current = displayAssets.first(where: { $0.id == asset.id }),
@@ -757,6 +757,9 @@ extension StudioModel {
                                 previewOledSlot(lastSynced)
                                 do {
                                     try await flash.commitToFlash()
+                                    guard uploadToken == token, selected == selection else { return }
+                                    if let key = displayPreferenceKey { dualSlotPreferences[key] = false }
+                                    dualSlotRecoveryPending = false
                                     message = demo ? "演示已保存「\(asset.name)」" :
                                         "键盘已确认保存「\(asset.name)」· 请断电重开验证默认画面"
                                 } catch {

@@ -30,6 +30,8 @@ struct OledPlaylistTests {
     @Test func boardDefaultWritesOnlyOneStandbySlotAndCommitsOnce() async throws {
         try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, _ in
             let a = studio.assets[0], b = studio.assets[1], selected = studio.assets[2]
+            let key = try #require(studio.displayPreferenceKey)
+            studio.dualSlotPreferences[key] = false
             studio.assignAsset(a.id, to: "A")
             studio.assignAsset(b.id, to: "B")
             studio.syncOledSlots([("A", a), ("B", b)])
@@ -43,7 +45,8 @@ struct OledPlaylistTests {
             let original = await device.snapshot()
             let standby = try #require(studio.boardDefaultOledSlot)
             #expect(standby == "A")
-            #expect(studio.boardDefaultBlocker(selected) == nil)
+            studio.dualSlotPreferences[key] = true
+            #expect(studio.dualSlotEnabled && studio.boardDefaultBlocker(selected) == nil)
 
             studio.setBoardDefaultOled(selected, slot: standby, for: studio.selection)
             await studio.uploadTask?.value
@@ -56,7 +59,7 @@ struct OledPlaylistTests {
             #expect(studio.currentOledSyncSlotIDs == [standby])
             #expect(studio.assignedAsset("B") == b && studio.assignedAsset(standby) == selected)
             #expect(studio.oledPlaylist == queue && studio.oledAssetPairs == pairs)
-            #expect(studio.matrixRotationDraft == rotation)
+            #expect(studio.matrixRotationDraft == rotation && !studio.dualSlotEnabled)
         }
     }
 
@@ -74,10 +77,10 @@ struct OledPlaylistTests {
             #expect(studio.uploadTask == nil)
             studio.mirror?.interruptedOledSlots = []
 
-            studio.dualSlotPreferences[try #require(studio.displayPreferenceKey)] = true
+            studio.matrixRotationSettings = studio.matrixRotationDraft
             studio.setBoardDefaultOled(a, slot: standby, for: studio.selection)
             #expect(studio.uploadTask == nil)
-            studio.dualSlotPreferences[try #require(studio.displayPreferenceKey)] = false
+            studio.matrixRotationSettings = nil
 
             studio.assignAsset(a.id, to: standby)
             studio.syncOledSlots([(standby, a)])
