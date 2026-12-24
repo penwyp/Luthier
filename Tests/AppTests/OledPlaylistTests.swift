@@ -27,6 +27,99 @@ struct OledPlaylistTests {
         try await test(studio, device, spec)
     }
 
+    @Test func boardDefaultWritesOnlyOneStandbySlotAndCommitsOnce() async throws {
+        try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, _ in
+            let a = studio.assets[0], b = studio.assets[1], selected = studio.assets[2]
+            studio.assignAsset(a.id, to: "A")
+            studio.assignAsset(b.id, to: "B")
+            studio.syncOledSlots([("A", a), ("B", b)])
+            await studio.uploadTask?.value
+            try await device.commitToFlash()
+            await studio.refreshStatus()
+            studio.oledPlaylist = .init(assetIDs: [b.id, a.id], stillSeconds: 4, slot: "A")
+            let queue = studio.oledPlaylist
+            let pairs = studio.oledAssetPairs
+            let rotation = studio.matrixRotationDraft
+            let original = await device.snapshot()
+            let standby = try #require(studio.boardDefaultOledSlot)
+            #expect(standby == "A")
+            #expect(studio.boardDefaultBlocker(selected) == nil)
+
+            studio.setBoardDefaultOled(selected, slot: standby, for: studio.selection)
+            await studio.uploadTask?.value
+
+            let result = await device.snapshot()
+            #expect(result.flashSaves == original.flashSaves + 1)
+            #expect(result.selectedSlot == standby)
+            #expect(result.oledSlots[standby]?.receipt?.assetID == selected.id)
+            #expect(result.oledSlots["B"] == original.oledSlots["B"])
+            #expect(studio.currentOledSyncSlotIDs == [standby])
+            #expect(studio.assignedAsset("B") == b && studio.assignedAsset(standby) == selected)
+            #expect(studio.oledPlaylist == queue && studio.oledAssetPairs == pairs)
+            #expect(studio.matrixRotationDraft == rotation)
+        }
+    }
+
+    @Test func boardDefaultBlocksUnrelatedEditsInterruptedSlotsAndStaleConfirmation() async throws {
+        try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, _ in
+            let a = studio.assets[0]
+            await studio.refreshStatus()
+            let original = await device.snapshot()
+            let standby = try #require(studio.boardDefaultOledSlot)
+            studio.setBoardDefaultOled(a, slot: standby, for: UUID())
+            #expect(studio.uploadTask == nil)
+
+            studio.mirror?.interruptedOledSlots = ["B"]
+            studio.setBoardDefaultOled(a, slot: standby, for: studio.selection)
+            #expect(studio.uploadTask == nil)
+            studio.mirror?.interruptedOledSlots = []
+
+            studio.dualSlotPreferences[try #require(studio.displayPreferenceKey)] = true
+            studio.setBoardDefaultOled(a, slot: standby, for: studio.selection)
+            #expect(studio.uploadTask == nil)
+            studio.dualSlotPreferences[try #require(studio.displayPreferenceKey)] = false
+
+            studio.assignAsset(a.id, to: standby)
+            studio.syncOledSlots([(standby, a)])
+            await studio.uploadTask?.value
+            #expect(studio.isBoardDirty)
+            let beforeRejectedSave = await device.snapshot()
+            studio.setBoardDefaultOled(studio.assets[1], slot: standby, for: studio.selection)
+            #expect(studio.uploadTask == nil)
+            let result = await device.snapshot()
+            #expect(result.oledSlots == beforeRejectedSave.oledSlots && result.flashSaves == original.flashSaves)
+        }
+    }
+
+    @Test func boardDefaultDoesNotCommitIfDeviceReportsDifferentProfile() async throws {
+        try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, _ in
+            await studio.refreshStatus()
+            let a = studio.assets[0]
+            let standby = try #require(studio.boardDefaultOledSlot)
+            // Model the keyboard switching Profiles independently of the host status cache.
+            studio.status.activeProfile = 2
+            #expect(studio.boardDefaultBlocker(a) == nil)
+            studio.setBoardDefaultOled(a, slot: standby, for: studio.selection)
+            await studio.uploadTask?.value
+            let result = await device.snapshot()
+            #expect(result.oledSlots[standby] != nil)
+            #expect(result.flashSaves == 0)
+            #expect(studio.message?.contains("未写入闪存") == true)
+        }
+    }
+
+    @Test func boardDefaultUnavailableForOtherScreenTypes() async throws {
+        try await withDevice("vgn.v98pro-v4-1k.ansi") { studio, device, spec in
+            await studio.refreshStatus()
+            let initial = await device.snapshot()
+            #expect(studio.boardDefaultOledSlot == nil)
+            studio.setBoardDefaultOled(studio.assets[0], slot: try #require(spec.slots.first?.id),
+                                       for: studio.selection)
+            #expect(studio.uploadTask == nil)
+            #expect(await device.snapshot().flashSaves == initial.flashSaves)
+        }
+    }
+
     @Test func monoSlotPlaysStillAnimationAndOrderedFramesWithoutMakingCopies() async throws {
         try await withDevice("sim.qmk-8layer-mono") { studio, device, spec in
             let slot = try #require(spec.slots.first?.id)

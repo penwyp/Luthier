@@ -1164,6 +1164,22 @@ private struct OledAssetCard: View {
     let rename: () -> Void
     let onPair: () -> Void
     let onDelete: () -> Void
+    @State private var confirmingBoardDefault = false
+    @State private var boardDefaultSlot: String?
+    @State private var boardDefaultDevice: UUID?
+
+    @ViewBuilder private var boardDefaultAction: some View {
+        if hasSlots, let slot = studio.boardDefaultOledSlot {
+            let blocker = studio.boardDefaultBlocker(asset)
+            Button("设为板载默认…", systemImage: "pin") {
+                boardDefaultSlot = slot
+                boardDefaultDevice = studio.selection
+                confirmingBoardDefault = true
+            }
+            .disabled(blocker != nil)
+            .help(blocker ?? "只同步这一段到待机槽 \(slot)，不改变配对或队列")
+        }
+    }
 
     @ViewBuilder private var actions: some View {
         if targets.count > 1 {
@@ -1182,6 +1198,7 @@ private struct OledAssetCard: View {
             }
         } else {
             Button("预览", systemImage: "eye", action: onPreview)
+            boardDefaultAction
             if let onEdit {
                 Button("在屏幕工作区编辑", systemImage: "slider.horizontal.3", action: onEdit)
             } else if spec.kind != .dotMatrix {
@@ -1266,9 +1283,26 @@ private struct OledAssetCard: View {
                     OledToolMenuLabel(title: "素材操作", icon: "ellipsis", iconOnly: true)
                 }.oledToolMenu().accessibilityLabel("素材操作")
             }
+            if selected, targets.count == 1, hasSlots, studio.boardDefaultOledSlot != nil {
+                boardDefaultAction
+                    .oledToolButton(.secondary, fullWidth: true)
+                if let blocker = studio.boardDefaultBlocker(asset), !studio.isUploading {
+                    Text(blocker).font(.caption2).foregroundStyle(theme.muted)
+                }
+            }
         }
         .padding(7).inspectorCard(theme, selected: selected)
         .contextMenu { actions }
+        .confirmationDialog("将「\(asset.name)」设为板载默认？",
+                            isPresented: $confirmingBoardDefault, titleVisibility: .visible) {
+            Button("同步并保存到键盘") {
+                if let slot = boardDefaultSlot { studio.setBoardDefaultOled(asset, slot: slot, for: boardDefaultDevice) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会替换待机槽 \(boardDefaultSlot ?? "–") 的内容，并提交当前键盘 Profile。另一槽、配对和队列不变。设备确认保存后，仍需断电重开验证开机画面。")
+        }
+        .onChange(of: studio.selection) { confirmingBoardDefault = false }
     }
 }
 
