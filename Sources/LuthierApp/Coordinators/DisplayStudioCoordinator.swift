@@ -510,6 +510,41 @@ extension StudioModel {
         startOledSync(items.map { ($0.slot, OledPlaybackPlan([$0.asset], spec: spec)) }, showAfterSync: showAfterSync)
     }
 
+    // Only the ROG OLED path currently has the combination of upload, display readback,
+    // and explicit flash commit that this operation needs. Those ACKs do not prove cold boot.
+    var boardDefaultOledSlot: String? {
+        guard let spec = template?.oled, spec.kind == .oled, template?.driver == "asus.rog.v1",
+              capability((any OledSlots).self) != nil, capability((any FlashCommit).self) != nil else { return nil }
+        return spec.dualSlotRoles(swapped: dualSlotSwapped)?.idle ?? spec.slots.first?.id
+    }
+
+    func boardDefaultBlocker(_ asset: OledAssetSummary) -> String? {
+        guard boardDefaultOledSlot != nil, displayPreferenceKey != nil else { return "当前键盘不支持此操作" }
+        guard interruptedSlots.isEmpty else { return "请先恢复中断的 OLED 槽位" }
+        guard canWriteHardware, !sleeping, !quitting else { return "请等待当前设备操作完成" }
+        guard !matrixRotating, matrixRotationTask == nil, !isInteractionActive, !isRotating,
+              !isSpectrumActive else { return "请先停止正在运行的定时换片、双槽播放或频谱" }
+        guard !isBoardDirty else { return "当前 Profile 有未保存的改动，请先单独保存或放弃" }
+        guard activeProfile != nil else { return "请先等键盘读取当前 Profile" }
+        guard let spec = template?.oled, let current = displayAssets.first(where: { $0.id == asset.id }),
+              current.receipt.matches(asset.receipt), unsavedPixels[asset.id] == nil,
+              recipeSaveTasks[asset.id] == nil else { return "请先完成素材保存" }
+        let plan = OledPlaybackPlan([current], spec: spec)
+        guard plan.receipt != nil, plan.excess == 0 else { return "素材无法同步或超出帧上限" }
+        return nil
+    }
+
+    func setBoardDefaultOled(_ asset: OledAssetSummary, slot: String, for deviceChoice: UUID?) {
+        guard deviceChoice == selection, slot == boardDefaultOledSlot else {
+            message = "键盘或待机槽已变更，请重新确认"
+            return
+        }
+        if let reason = boardDefaultBlocker(asset) { message = reason; return }
+        guard let spec = template?.oled else { return }
+        startOledSync([(slot, OledPlaybackPlan([asset], spec: spec))],
+                     showAfterSync: true, settingBoardDefault: true)
+    }
+
     func syncOledPlaylist() {
         guard let spec = template?.oled, displayPreferenceKey != nil else { return }
         let plan = playbackPlan(for: spec)
@@ -567,7 +602,7 @@ extension StudioModel {
     }
 
     private func startOledSync(_ items: [(slot: String, plan: OledPlaybackPlan?)], showAfterSync: Bool,
-                               playingPlaylist: Bool = false, recovering: Bool = false) {
+                               playingPlaylist: Bool = false, recovering: Bool = false, settingBoardDefault: Bool = false) {
         guard deletingAssetsTask == nil else { message = "请等删除完成后再同步"; return }
         guard uploadTask == nil else { message = "正在同步，请先取消"; return }
         guard !items.isEmpty, admit(Self.switchable),
@@ -575,7 +610,8 @@ extension StudioModel {
         let ordered = spec.slots.compactMap { slot in items.first { $0.slot == slot.id } }
         guard !ordered.isEmpty else { return }
         let requested = ordered.filter { item in
-            guard let plan = item.plan else { return true }
+            // A local receipt cannot prove the payload survived a previous hardware power cycle.
+            guard !settingBoardDefault, let plan = item.plan else { return true }
             return !hasUploadReceipt(for: plan, in: item.slot)
         }
         guard !requested.isEmpty else {
@@ -588,7 +624,11 @@ extension StudioModel {
             message = "请等画板保存完成后再同步"
             return
         }
-        let resumeInteraction = !recovering && !playingPlaylist && (isInteractionActive || isRotating || showAfterSync)
+        let resumeInteraction = !settingBoardDefault && !recovering && !playingPlaylist &&
+            (isInteractionActive || isRotating || showAfterSync)
+        let originalProfile = activeProfile
+        let targetDevice = device
+        let flash = settingBoardDefault ? capability((any FlashCommit).self) : nil
         let previousPreset = activeNativePreset
         let previousSlot = activeOledSlot
         let previousPage = status.oledPage
@@ -596,6 +636,7 @@ extension StudioModel {
         let token = UUID()
         uploadToken = token
         let requestedIDs = Set(requested.map(\.slot))
+        if settingBoardDefault { message = nil }
         currentOledSyncSlotIDs = ordered.map(\.slot)
         let previous = syncJob?.items ?? []
         let next = ordered.map {
@@ -632,7 +673,7 @@ extension StudioModel {
                                 return saved
                             }
                             let upload = current.count == 1 ? OledPlaybackPlan(current, spec: spec) : plan
-                            if hasUploadReceipt(for: upload, in: slot) {
+                            if !settingBoardDefault, hasUploadReceipt(for: upload, in: slot) {
                                 updateSyncItem(slot, .succeeded)
                                 if playingPlaylist { lastSynced = slot; recordPlaylist(upload, slot: slot) }
                                 continue
@@ -694,7 +735,38 @@ extension StudioModel {
                         if showAfterSync {
                             try await slots.showSlot(lastSynced)
                             didDisplaySlot(lastSynced)
-                            if !playingPlaylist { previewOledSlot(lastSynced) }
+                            if settingBoardDefault {
+                                try Task.checkCancellation()
+                                guard let asset = ordered.first?.plan?.assets.first,
+                                      let slot = spec.slots.first(where: { $0.id == lastSynced }),
+                                      let targetDevice, let flash, let originalProfile else {
+                                    throw DeviceError.invalidArgument("无法核对当前板载 Profile")
+                                }
+                                let reported = try await targetDevice.readStatus()
+                                try Task.checkCancellation()
+                                guard uploadToken == token, selected == selection, !sleeping, !quitting,
+                                      interruptedSlots.isEmpty,
+                                      reported.activeProfile == originalProfile,
+                                      reported.oledPage == slot.page,
+                                      slot.page != slots.nativePage || spec.nativePresets == 0 ||
+                                        reported.oledSlot.map({ Int($0) >= spec.nativePresets }) == true else {
+                                    throw DeviceError.invalidArgument("设备未确认待机画面或 Profile 已变更")
+                                }
+                                // The slot currently on the board is known, even if the flash ACK is lost.
+                                slotAssignments[lastSynced] = asset.id
+                                previewOledSlot(lastSynced)
+                                do {
+                                    try await flash.commitToFlash()
+                                    guard uploadToken == token, selected == selection else { return }
+                                    if let key = displayPreferenceKey { dualSlotPreferences[key] = false }
+                                    dualSlotRecoveryPending = false
+                                    message = demo ? "演示已保存「\(asset.name)」" :
+                                        "键盘已确认保存「\(asset.name)」· 请断电重开验证默认画面"
+                                } catch {
+                                    needsReopen = Self.oledTransportMustReopen(after: error)
+                                    message = "画面已显示，板载保存未确认 · \(error.localizedDescription)"
+                                }
+                            } else if !playingPlaylist { previewOledSlot(lastSynced) }
                         } else if let previousPreset {
                             try await slots.showNativePreset(UInt8(previousPreset))
                         } else if let previousSlot, previousSlot != lastSynced {
@@ -704,10 +776,12 @@ extension StudioModel {
                         }
                     } catch is CancellationError {
                         // Acknowledged transfers remain successful even if subsequent display is cancelled.
+                        if settingBoardDefault { message = "板载默认设置已取消，未提交闪存" }
                     } catch {
                         needsReopen = Self.oledTransportMustReopen(after: error)
                         StudioLogger.shared.log("oled.displayAfterSyncFailed", ["error": String(describing: error)])
-                        message = "画面已同步，但切换显示失败 · \(error.localizedDescription)"
+                        message = settingBoardDefault ? "未写入闪存 · \(error.localizedDescription)" :
+                            "画面已同步，但切换显示失败 · \(error.localizedDescription)"
                     }
                 }
             } catch is CancellationError {
