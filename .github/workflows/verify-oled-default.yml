@@ -1,0 +1,19 @@
+name: Luthier single animation native verification
+on:
+  push:
+    branches:
+      - 'dot/luthier-board-default-verify-20261224'
+permissions:
+  contents: read
+jobs:
+  oled:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          xcodebuild -version
+          swift --version
+          make test FILTER='OledPlaylistTests|OledRecoveryTests'
