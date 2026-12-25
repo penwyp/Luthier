@@ -33,7 +33,7 @@ struct AdaptiveWorkspaceRenderTests {
         studio.demo = true
         studio.mirror = .init(serial: "TEST")
         studio.mirror?.interruptedOledSlots = ["A"]
-        let view = MenuBarQuickSwitcher(studio: studio)
+        let view = MenuBarQuickSwitcher(studio: studio) {}
         let size = NSHostingView(rootView: view).fittingSize
         #expect(size.width <= 380 && size.height <= 520)
         let bitmap = try await check(view, theme, "快捷面板", size.width, size.height, drawBackground: false)

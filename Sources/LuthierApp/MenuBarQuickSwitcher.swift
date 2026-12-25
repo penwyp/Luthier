@@ -4,7 +4,7 @@ import SwiftUI
 
 struct MenuBarQuickSwitcher: View {
     let studio: StudioModel
-    @Environment(\.openWindow) private var openWindow
+    let openStudio: () -> Void
     @State private var brightness: Double = 80
     private var theme: AppTheme { studio.theme }
 
@@ -145,11 +145,6 @@ struct MenuBarQuickSwitcher: View {
                 .disabled(!studio.canWriteHardware || (!studio.isRotating && studio.configuredDualSlotMode == nil))
             }
         }
-    }
-
-    private func openStudio() {
-        NSApp.activate(ignoringOtherApps: true)
-        openWindow(id: "studio")
     }
 
     private func openScreenWorkspace() {

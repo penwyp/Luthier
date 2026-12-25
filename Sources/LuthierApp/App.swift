@@ -24,7 +24,9 @@ struct LuthierApplication: App {
     var body: some Scene {
         workspace
         MenuBarExtra {
-            MenuBarQuickSwitcher(studio: studio)
+            MenuBarQuickSwitcher(studio: studio) {
+                lifecycle.showStudio(from: "menuBar", using: openWindow)
+            }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: (studio.isRotating || studio.matrixRotating) ? "repeat" : "keyboard")
@@ -46,7 +48,7 @@ struct LuthierApplication: App {
             CommandGroup(after: .newItem) {
                 Button(StudioPage.typing.rawValue) {
                     page = .typing
-                    openWindow(id: "studio")
+                    lifecycle.showStudio(from: "typing", using: openWindow)
                 }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
             }
@@ -76,10 +78,70 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    weak var studioWindow: NSWindow?
+    var openStudioWindow: OpenWindowAction?
+
+    func logWindow(_ event: String, _ fields: [String: String] = [:]) {
+        let window = studioWindow
+        var state = fields
+        state["pid"] = String(ProcessInfo.processInfo.processIdentifier)
+        state["active"] = String(NSApp.isActive)
+        state["hidden"] = String(NSApp.isHidden)
+        state["policy"] = NSApp.activationPolicy() == .regular ? "regular" : "accessory"
+        state["windowOpen"] = String(windowOpen)
+        if let window {
+            state["window"] = String(window.windowNumber)
+            state["visible"] = String(window.isVisible)
+            state["key"] = String(window.isKeyWindow)
+            state["miniaturized"] = String(window.isMiniaturized)
+            state["onActiveSpace"] = String(window.isOnActiveSpace)
+            state["occluded"] = String(!window.occlusionState.contains(.visible))
+            state["frame"] = NSStringFromRect(window.frame)
+            state["onScreen"] = String(NSScreen.screens.contains { $0.frame.intersects(window.frame) })
+        }
+        StudioLogger.shared.log("window." + event, state)
+    }
+
+    @objc private func appStateChanged(_ notification: Notification) {
+        logWindow("appState", ["reason": notification.name.rawValue])
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        logWindow("reopen", ["hasVisibleWindows": String(flag)])
+        guard !terminating, let openStudioWindow else { return true }
+        showStudio(from: "reopen", using: openStudioWindow)
+        return false
+    }
+
+    func showStudio(from source: String, using openWindow: OpenWindowAction) {
+        let request = ["source": source, "request": UUID().uuidString]
+        logWindow("requested", request)
+        NSApp.unhide(nil)
+        if let window = studioWindow, windowOpen {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: "studio")
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(750))
+            guard let self else { return }
+            let window = self.studioWindow
+            let shown = window?.isVisible == true && window?.isMiniaturized == false
+                && window?.isOnActiveSpace == true && window?.occlusionState.contains(.visible) == true
+                && !NSApp.isHidden && NSApp.isActive
+            self.logWindow(shown ? "shown" : "showUnconfirmed", request)
+        }
+    }
+
     func updateDock() {
         let visible = studio.dockVisibility == .always || (studio.dockVisibility == .window && windowOpen)
         let policy: NSApplication.ActivationPolicy = visible ? .regular : .accessory
-        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+        if NSApp.activationPolicy() != policy {
+            let changed = NSApp.setActivationPolicy(policy)
+            logWindow("dock", ["requestedVisible": String(visible), "success": String(changed)])
+        }
     }
 
     // terminateLater runs a nested AppKit loop. Enter it outside the main dispatch
@@ -91,6 +153,11 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+                     NSApplication.didHideNotification, NSApplication.didUnhideNotification,
+                     NSApplication.didChangeScreenParametersNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(appStateChanged(_:)), name: name, object: nil)
+        }
         updateDock()
         if let image = studio.appIcon.image { NSApp.applicationIconImage = image }
         let bundle = Bundle.main
@@ -174,6 +241,8 @@ private struct WindowVisibilityObserver: NSViewRepresentable {
             let center = NotificationCenter.default
             center.removeObserver(self)
             if let window {
+                lifecycle?.studioWindow = window
+                lifecycle?.logWindow("attached")
                 center.addObserver(self, selector: #selector(windowClosed), name: NSWindow.willCloseNotification, object: window)
                 center.addObserver(self, selector: #selector(windowOpened), name: NSWindow.didBecomeKeyNotification, object: window)
                 for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification,
@@ -190,16 +259,21 @@ private struct WindowVisibilityObserver: NSViewRepresentable {
         }
 
         @objc private func windowClosed() {
+            lifecycle?.logWindow("willClose")
             lifecycle?.windowOpen = false
             studio?.isWindowVisible = false
         }
 
         @objc private func windowOpened() {
             lifecycle?.windowOpen = true
+            lifecycle?.logWindow("becameKey")
         }
 
         @objc private func updateVisibility(_ notification: Notification? = nil) {
             guard let studio else { return }
+            if let notification, notification.object is NSWindow {
+                lifecycle?.logWindow("visibility", ["reason": notification.name.rawValue])
+            }
             studio.isAppActive = NSApp.isActive
             studio.isWindowVisible = !NSApp.isHidden && window?.isMiniaturized == false
                 && window?.isVisible == true && window?.occlusionState.contains(.visible) == true
@@ -218,6 +292,7 @@ private struct WindowVisibilityObserver: NSViewRepresentable {
 
 private struct StudioWindow: View {
     let lifecycle: StudioLifecycle
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.dismiss) private var dismiss
     @Bindable var studio: StudioModel
     @Binding var page: StudioPage
@@ -260,7 +335,9 @@ private struct StudioWindow: View {
         .background { studio.theme.background.ignoresSafeArea() }
         .background { WindowVisibilityObserver(studio: studio, lifecycle: lifecycle) }
         .onAppear {
+            lifecycle.openStudioWindow = openWindow
             if lifecycle.startInBackground {
+                lifecycle.logWindow("backgroundLaunch")
                 lifecycle.startInBackground = false
                 Task { @MainActor in dismiss() }
             } else {
