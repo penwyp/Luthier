@@ -127,6 +127,8 @@ struct AdaptiveWorkspaceRenderTests {
         studio.slotAssignments = ["A": a.id]
         #expect(studio.oledBoardStartupDescription == "板载默认：未确认")
         try await check(view, theme, "OLED 统一素材库", 1110, 660)
+        try await check(OledLiveSelectionPreview(studio: studio, spec: spec, assets: [a, b], roles: ["待机", "触发"]),
+                        theme, "配对双预览", 350, 158)
         try await check(view, theme, "OLED 矩阵宽视图", 1440, 810)
         try await check(LightingWorkspace(studio: studio, initialPage: .oled,
                                           onOpenOledAssets: studio.requestOledAssetManager),
