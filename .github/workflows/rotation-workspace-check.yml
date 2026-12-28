@@ -1,0 +1,11 @@
+name: OLED rotation regression
+on: [push]
+permissions:
+  contents: read
+jobs:
+  rotation:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test --filter 'OledRotationRosterTests|OledPlaylistTests|AdaptiveWorkspaceRenderTests'
