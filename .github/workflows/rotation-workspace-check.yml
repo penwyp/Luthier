@@ -1,28 +1,38 @@
-name: macOS OLED workspace checks
-on: [push]
+name: Intel macOS OLED workspace checks
+on:
+  push:
+    branches: [ci-oled-rotation-workspace]
 permissions:
   contents: read
 jobs:
   validate:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-      - run: swift --version
+        with:
+          ref: c3533c48f70dba3bbc89adfc9cb24c6bae0e6fec
+          persist-credentials: false
+      - name: Verify exact candidate and toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "c3533c48f70dba3bbc89adfc9cb24c6bae0e6fec"
+          uname -m
+          xcodebuild -version
+          swift --version
       - name: Build Luthier App
+        id: build
         run: swift build --target LuthierApp
       - name: Run OLED regressions
         run: swift test --filter 'OledRotationRosterTests|OledAssetMatrixTests|OledPlaylistTests|AdaptiveWorkspaceRenderTests'
       - uses: actions/checkout@v4
-        if: failure()
+        if: failure() && steps.build.outcome == 'failure'
         with:
           ref: f774de12813cef848769ccabd16f347c739e2e66
           path: baseline
-      - name: Compare with previous master on the same toolchain
-        if: failure()
+          persist-credentials: false
+      - name: Build previous master on the same toolchain
+        if: failure() && steps.build.outcome == 'failure'
         working-directory: baseline
-        run: |
-          swift build --target LuthierApp
-          swift test --filter 'OledRotationRosterTests|OledAssetMatrixTests|OledPlaylistTests|AdaptiveWorkspaceRenderTests'
+        run: swift build --target LuthierApp
