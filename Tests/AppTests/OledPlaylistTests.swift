@@ -27,6 +27,30 @@ struct OledPlaylistTests {
         try await test(studio, device, spec)
     }
 
+    @Test func useAnimationNowDoesNotWriteFlashOrChangeQueues() async throws {
+        try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, _ in
+            await studio.refreshStatus()
+            let a = try #require(studio.displayAssets.first)
+            let b = try #require(studio.displayAssets.dropFirst().first)
+            let slots = try #require(studio.matrixSlots)
+            studio.appendToPlaylist([b.id], slot: slots.a)
+            let saved = studio.playlist(for: slots.a)
+            let pair = OledAssetPair(name: "测试", a: a.id, b: b.id)
+            _ = studio.addMatrixPairs([pair])
+            studio.addToPairRotationQueue([pair.id])
+            let before = await device.snapshot()
+            studio.useOledAssetNow(a, slot: slots.a)
+            await studio.uploadTask?.value
+            let after = await device.snapshot()
+            #expect(after.flashSaves == before.flashSaves)
+            #expect(after.oledSlots[slots.a]?.receipt?.assetID == a.id)
+            #expect(after.oledSlots[slots.b] == before.oledSlots[slots.b])
+            #expect(studio.playlist(for: slots.a) == saved)
+            #expect(studio.oledAssetPairs == [pair] && studio.pairRotationQueue == [pair])
+            #expect(studio.oledBoardStartupDescription == "板载默认：未确认")
+        }
+    }
+
     @Test func boardDefaultWritesOnlyOneStandbySlotAndCommitsOnce() async throws {
         try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, _ in
             let a = studio.assets[0], b = studio.assets[1], selected = studio.assets[2]

@@ -327,6 +327,7 @@ final class StudioModel {
 
     var openOledWorkspace = false
     var openOledAssetManager = false
+    var lastOledBoardDefault: (device: UUID, profile: UInt8, slot: String, name: String)?
     var showOledProEditor = false
     var oledEditorTab: OledEditorTab = .framing
     let oledPreview = OledPreviewPlayer()
