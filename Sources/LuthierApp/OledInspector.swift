@@ -1139,16 +1139,9 @@ struct OledAssetGrid: View {
             selection.click(id, visible: ids, toggle: flags.contains(.command), range: flags.contains(.shift))
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                if let cover = assets[row.a] ?? assets[row.b] {
-                    OledAssetCover(studio: studio, asset: cover, spec: spec,
-                                   animating: allowed && cover.frameCount > 1 && studio.shouldAnimateUI && !reduceMotion
+                OledGalleryArtwork(studio: studio, spec: spec, asset: assets[row.a] ?? assets[row.b],
+                                   animating: allowed && studio.shouldAnimateUI && !reduceMotion
                                        && (autoplayPreviews ? autoplayIDs.contains(id) : hoverID == id))
-                        .id(cover.id)
-                } else {
-                    Rectangle().fill(theme.surface)
-                        .aspectRatio(Double(spec.width) / Double(spec.height), contentMode: .fit)
-                        .overlay { Image(systemName: "photo").foregroundStyle(theme.muted) }
-                }
                 HStack(spacing: 4) {
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? theme.accentText : theme.muted)
                     Text(row.name).font(.system(size: 12, weight: .semibold)).lineLimit(1).help(row.name)
@@ -1168,10 +1161,9 @@ struct OledAssetGrid: View {
         let eligible = studio.matrixEligibleAssets([pair.a, pair.b])
         return VStack(alignment: .leading, spacing: 12) {
             Text(pair.name).font(.headline).lineLimit(2)
-            HStack(alignment: .top, spacing: 8) {
-                pairPreview(assets[pair.a], role: "待机")
-                pairPreview(assets[pair.b], role: "触发")
-            }
+            OledLiveSelectionPreview(studio: studio, spec: spec, assets: [assets[pair.a], assets[pair.b]],
+                                     roles: ["待机", "触发"])
+                .id(pair.id)
             Button("现在使用", systemImage: "play.fill") { studio.applyMatrixPair(pair, scope: .pair) }
                 .oledToolButton(.primary, fullWidth: true)
                 .disabled(!studio.canApplyMatrix || studio.matrixRotating || !OledMatrixScope.pair.includes(pair, in: eligible))
@@ -1179,18 +1171,6 @@ struct OledAssetGrid: View {
             Menu { pairActions([pair]) } label: { OledToolMenuLabel(title: "配对操作", icon: "ellipsis") }
                 .oledToolMenu()
         }.padding(8)
-    }
-
-    private func pairPreview(_ asset: OledAssetSummary?, role: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(role).font(.caption.weight(.semibold))
-            if let asset {
-                OledPoster(cache: studio.posters, asset: asset, spec: spec).id(asset.id)
-                Text(asset.name).font(.caption2).lineLimit(1).help(asset.name)
-            } else {
-                Text("素材缺失").font(.caption).foregroundStyle(theme.emphasisText)
-            }
-        }.frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder private func pairActions(_ pairs: [OledAssetPair]) -> some View {
@@ -1227,7 +1207,7 @@ struct OledAssetGrid: View {
                         || !studio.matrixEligibleAssets([asset.id]).contains(asset.id))
                     .help("只换待机画面，不改变触发或板载默认")
             }
-            OledAssetCard(studio: studio, spec: spec, asset: asset, selected: true, playing: false,
+            OledAssetCard(studio: studio, spec: spec, asset: asset, selected: true, playing: true,
                           hasSlots: true, assignments: studio.slotAssignments, targets: [asset.id], canPair: false,
                           onSelect: {}, onPreview: { preview = asset },
                           onEdit: onEditAsset.map { edit in { edit(asset.id) } },

@@ -18,4 +18,13 @@ struct OledRotationRosterTests {
                 ["01-Wake", "03-Knead", "08-Umbrella"])
         #expect(OledRotationRosterFilter.additions(visible, queued: ["03-Knead"]).isEmpty)
     }
+    @Test func oneGalleryProjectsQueueMembershipAndKeepsQueueOrder() {
+        let library = ["Umbrella", "Savepoint", "Campfire"]
+        let queue = ["Campfire", "Missing", "Umbrella", "Campfire"]
+        #expect(OledRotationRosterFilter.visibleIDs(library, queue: queue, onlyQueued: false) ==
+                ["Umbrella", "Savepoint", "Campfire", "Missing"])
+        #expect(OledRotationRosterFilter.visibleIDs(library, queue: queue, onlyQueued: true) ==
+                ["Campfire", "Missing", "Umbrella"])
+        #expect(OledRotationRosterFilter.visibleIDs(library, queue: [String](), onlyQueued: true).isEmpty)
+    }
 }

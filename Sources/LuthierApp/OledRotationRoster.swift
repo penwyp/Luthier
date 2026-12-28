@@ -16,291 +16,221 @@ enum OledRotationRosterFilter {
         var seen = queued
         return visible.filter { seen.insert($0).inserted }
     }
+
+    static func visibleIDs<ID: Hashable>(_ library: [ID], queue: [ID], onlyQueued: Bool) -> [ID] {
+        // Queue-only is just a projection of the same tiles, not another editable roster.
+        return additions(onlyQueued ? queue : library + queue, queued: [])
+    }
 }
 
-/// A pair is a reusable library definition; only explicit queue entries are scheduled.
+/// One gallery: click a tile to preview, use its selection control to change queue membership.
 struct OledRotationRoster: View {
     @Environment(\.studioTheme) private var theme
     let studio: StudioModel
     let scope: OledMatrixScope
     let locked: Bool
     @State private var query = ""
+    @State private var onlyQueued = false
+    @State private var focusedID: String?
     @State private var dragSession = UUID()
-    @FocusState private var searchFocused: Bool
 
-    private struct Entry: Identifiable {
-        let index: Int
-        let key: String
-        let title: String
-        let detail: String
-        let assets: [OledAssetSummary?]
-        let eligible: Bool
-        let duplicate: Bool
-        let playing: Bool
-
-        var id: Int { index }
-    }
-
-    private struct Candidate: Identifiable {
+    private struct Tile: Identifiable {
         let id: String
         let title: String
         let detail: String
         let assets: [OledAssetSummary?]
+        let available: Bool
+
+        var cover: OledAssetSummary? { assets.compactMap { $0 }.first }
     }
 
     var body: some View {
-        let assets = studio.displayAssets
-        let lookup = Dictionary(assets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let referenced = scope == .pair
-            ? Set(studio.oledAssetPairs.flatMap { [$0.a, $0.b] }) : Set(lookup.keys)
-        let eligible = studio.matrixEligibleAssets(referenced)
-        let entries = roster(lookup, eligible: eligible)
-        let queued = Set(entries.map(\.key))
-        let candidates = library(assets, lookup: lookup, queued: queued, eligible: eligible)
-        let visible = candidates.filter { OledRotationRosterFilter.matches(query, names: [$0.title, $0.detail]) }
-        return HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text(scope == .pair ? "可加入的配对" : "可加入的素材").font(.headline)
-                    Text("\(visible.count) 项").font(.caption).foregroundStyle(theme.muted)
-                    Spacer(minLength: 6)
-                    if !visible.isEmpty {
-                        Button("加入这 \(visible.count) 项", systemImage: "plus") {
-                            add(visible.map(\.id))
-                        }
+        let queue = queueIDs
+        let positions = Dictionary(grouping: queue.indices, by: { queue[$0] })
+        let tiles = sourceTiles(queue: queue)
+        let lookup = Dictionary(tiles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let visible = OledRotationRosterFilter.visibleIDs(tiles.map(\.id), queue: queue, onlyQueued: onlyQueued)
+            .compactMap { lookup[$0] }
+            .filter { OledRotationRosterFilter.matches(query, names: [$0.title, $0.detail]) }
+        let additions = visible.filter { $0.available && positions[$0.id] == nil }.map(\.id)
+        let reorderable = onlyQueued && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && positions.count == queue.count && !locked
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                TextField("搜索动画或配对", text: $query).textFieldStyle(ThemedTextFieldStyle())
+                    .frame(maxWidth: 340).accessibilityIdentifier("oled-rotation-search")
+                Toggle("仅已选（\(positions.count)）", isOn: $onlyQueued)
+                    .toggleStyle(.checkbox)
+                    .accessibilityIdentifier("oled-rotation-selected-filter")
+                Spacer(minLength: 0)
+                if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !additions.isEmpty {
+                    Button("勾选这 \(additions.count) 项") { add(additions) }
                         .oledToolButton().disabled(locked)
-                        .help("按左侧显示顺序加到队尾，不会写入键盘")
                         .accessibilityIdentifier("oled-rotation-add-visible")
-                    }
                 }
-                HStack(spacing: 8) {
-                    TextField(scope == .pair ? "搜配对名或素材名" : "搜素材名", text: $query)
-                        .textFieldStyle(ThemedTextFieldStyle())
-                        .focused($searchFocused)
-                        .accessibilityIdentifier("oled-rotation-search")
-                    if !query.isEmpty {
-                        Button("清空搜索", systemImage: "xmark.circle.fill") { query = ""; searchFocused = true }
-                            .labelStyle(.iconOnly).oledToolButton(.icon)
-                    }
-                }
-                if visible.isEmpty {
-                    empty(candidates.isEmpty ? "没有可加入的内容" : "没有搜索结果",
-                          detail: candidates.isEmpty ? "已在队列或暂不可用的内容不会重复出现在左侧。" : "试试组名、编号或素材名。")
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 5) {
-                            ForEach(visible) { candidate in
-                                HStack(spacing: 8) {
-                                    posters(candidate.assets)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(candidate.title).lineLimit(1)
-                                        Text(candidate.detail).font(.caption2).foregroundStyle(theme.muted).lineLimit(1)
-                                    }.help(candidate.detail)
-                                    Spacer(minLength: 4)
-                                    Button("加入 \(candidate.title)", systemImage: "plus.circle") { add([candidate.id]) }
-                                        .labelStyle(.iconOnly).oledToolButton(.icon).disabled(locked)
-                                }
-                                .padding(6).inspectorCard(theme)
-                            }
-                        }
-                    }
-                }
-            }.frame(minWidth: 255, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Text("轮播队列").font(.headline)
-                    Text("\(entries.count) 项 · \(entries.filter { $0.eligible && !$0.duplicate }.count) 可用")
-                        .font(.caption).foregroundStyle(theme.muted)
-                    Spacer(minLength: 4)
-                }
-                Text(locked ? "轮播运行或同步期间，队列只读。" : "加入、移除和调序只改名单，不写入键盘。")
+            }
+            if onlyQueued && !locked && queue.count > 1 {
+                Text(reorderable ? "拖动勾选的卡片排序。" : (positions.count != queue.count
+                    ? "旧队列含重复项，保留原顺序。" : "清空搜索后可拖动排序。"))
                     .font(.caption).foregroundStyle(theme.muted)
-                if entries.isEmpty {
-                    empty("队列为空", detail: "从左边加一项可换一次，加两项即可开启定时轮播。")
+            }
+            HStack(alignment: .top, spacing: 12) {
+                if visible.isEmpty {
+                    ContentUnavailableView(onlyQueued ? "没有符合条件的已选项" : "没有找到动画", systemImage: "photo.on.rectangle")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 5) {
-                            ForEach(entries) { entry in
-                                if locked {
-                                    row(entry, count: entries.count)
-                                } else {
-                                    row(entry, count: entries.count)
-                                        .dropDestination(for: String.self) { items, _ in
-                                            // Accept a row of this exact displayed queue, not another scope,
-                                            // device, external text, or a row whose index changed mid-drag.
-                                            let current = scope == .pair ? studio.pairRotationQueue.map { $0.id.uuidString }
-                                                : slot.map { studio.playlist(for: $0).assetIDs } ?? []
-                                            guard canEdit(), current == entries.map(\.key),
-                                                  items.count == 1, let token = items.first,
-                                                  let source = entries.first(where: { dragToken($0) == token }),
-                                                  source.index != entry.index else { return false }
-                                            move(source, by: entry.index - source.index)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 172), spacing: 12)], spacing: 10) {
+                            ForEach(visible) { tile in
+                                let cell = card(tile, orders: positions[tile.id] ?? [])
+                                if reorderable {
+                                    cell
+                                        .onDrag { NSItemProvider(object: token(tile.id) as NSString) }
+                                        .dropDestination(for: String.self) { received, _ in
+                                            guard canEdit, queue == queueIDs, received.count == 1,
+                                                  let key = queue.first(where: { token($0) == received[0] }),
+                                                  let source = positions[key]?.first,
+                                                  let target = positions[tile.id]?.first, source != target else { return false }
+                                            move(from: source, to: target)
                                             return true
                                         }
+                                } else {
+                                    cell
                                 }
                             }
-                        }
-                    }
-                    .accessibilityIdentifier("oled-active-rotation-roster")
+                        }.padding(1)
+                    }.accessibilityIdentifier("oled-active-rotation-roster")
                 }
-            }.frame(minWidth: 295, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                if let focused = visible.first(where: { $0.id == focusedID }), let spec = studio.template?.oled {
+                    Divider()
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(focused.title).font(.headline).lineLimit(2)
+                            OledLiveSelectionPreview(studio: studio, spec: spec, assets: focused.assets,
+                                roles: scope == .pair ? ["待机", "触发"] : [])
+                                .id(focused.id)
+                            if reorderable, let index = positions[focused.id]?.first {
+                                HStack {
+                                    Button("上移", systemImage: "chevron.up") { move(from: index, to: index - 1) }
+                                        .oledToolButton().disabled(index == 0)
+                                    Button("下移", systemImage: "chevron.down") { move(from: index, to: index + 1) }
+                                        .oledToolButton().disabled(index == queue.count - 1)
+                                }
+                            }
+                        }.padding(8)
+                    }.frame(width: 254)
+                }
+            }
         }
-        .frame(minHeight: 240, maxHeight: .infinity)
-        .onChange(of: scope) { query = ""; dragSession = UUID() }
-        .onChange(of: studio.selection) { query = ""; dragSession = UUID() }
-        .onChange(of: slot) { dragSession = UUID() }
+        .frame(minHeight: 240, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: scope) { clearFocus() }
+        .onChange(of: studio.selection) { clearFocus() }
+        .onChange(of: slot) { clearFocus() }
         .onChange(of: locked) { dragSession = UUID() }
     }
 
     private var slot: String? {
         scope == .a ? studio.matrixSlots?.a : scope == .b ? studio.matrixSlots?.b : nil
     }
-
-    private func roster(_ lookup: [String: OledAssetSummary], eligible: Set<String>) -> [Entry] {
-        let confirmed = (studio.mirror?.oledReceipts ?? [:])
-            .filter { !studio.interruptedSlots.contains($0.key) }
-            .mapValues(\.assetID)
-        if let slot {
-            let ids = studio.playlist(for: slot).assetIDs
-            var seen = Set<String>()
-            return ids.enumerated().map { index, id in
-                let asset = lookup[id]
-                return Entry(index: index, key: id, title: asset?.name ?? "素材不可用", detail: "",
-                             assets: [asset], eligible: eligible.contains(id),
-                             duplicate: !seen.insert(id).inserted, playing: confirmed[slot] == id)
-            }
-        }
-        guard let roles = studio.matrixSlots else { return [] }
-        let pairs = studio.pairRotationQueue
-        var seen = Set<[String]>()
-        return pairs.enumerated().map { index, pair in
-            let first = lookup[pair.a], second = lookup[pair.b]
-            return Entry(index: index, key: pair.id.uuidString, title: pair.name,
-                         detail: pairDetail(first, second), assets: [first, second],
-                         eligible: eligible.contains(pair.a) && eligible.contains(pair.b),
-                         duplicate: !seen.insert([pair.a, pair.b]).inserted,
-                         playing: confirmed[roles.a] == pair.a && confirmed[roles.b] == pair.b)
-        }
+    private var queueIDs: [String] {
+        if scope == .pair { return studio.pairRotationQueue.map { $0.id.uuidString } }
+        guard let slot else { return [] }
+        return studio.playlist(for: slot).assetIDs
     }
-
-    private func library(_ all: [OledAssetSummary], lookup: [String: OledAssetSummary],
-                         queued: Set<String>, eligible: Set<String>) -> [Candidate] {
-        if scope == .pair {
-            let pairs = studio.oledAssetPairs
-                var defined = Set(studio.pairRotationQueue.map { [$0.a, $0.b] })
-            return pairs.compactMap { pair in
-                let id = pair.id.uuidString
-                guard !queued.contains(id), scope.includes(pair, in: eligible),
-                      defined.insert([pair.a, pair.b]).inserted else { return nil }
-                let first = lookup[pair.a], second = lookup[pair.b]
-                return Candidate(id: id, title: pair.name, detail: pairDetail(first, second), assets: [first, second])
-            }
-        }
-        guard slot != nil else { return [] }
-        return all.compactMap { asset in
-            guard eligible.contains(asset.id), !queued.contains(asset.id) else { return nil }
-            return Candidate(id: asset.id, title: asset.name, detail: "\(asset.frameCount) 帧", assets: [asset])
-        }
-    }
-
-    private func pairDetail(_ a: OledAssetSummary?, _ b: OledAssetSummary?) -> String {
-        "待机：\(a?.name ?? "缺失") · 触发：\(b?.name ?? "缺失")"
-    }
-
-    private func canEdit() -> Bool {
+    private var canEdit: Bool {
         !locked && !studio.matrixRotating && !studio.isUploading && studio.matrixSlots != nil
     }
 
+    private func sourceTiles(queue: [String]) -> [Tile] {
+        let assets = studio.displayAssets
+        let lookup = Dictionary(assets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        if scope == .pair {
+            let pairs = studio.oledAssetPairs
+            let eligible = studio.matrixEligibleAssets(Set(pairs.flatMap { [$0.a, $0.b] }))
+            return pairs.map { pair in
+                let a = lookup[pair.a], b = lookup[pair.b]
+                return Tile(id: pair.id.uuidString, title: pair.name,
+                            detail: "待机：\(a?.name ?? "缺失") · 触发：\(b?.name ?? "缺失")",
+                            assets: [a, b], available: scope.includes(pair, in: eligible))
+            }
+        }
+        let eligible = studio.matrixEligibleAssets(Set(lookup.keys))
+        let ids = OledRotationRosterFilter.visibleIDs(assets.map(\.id), queue: queue, onlyQueued: false)
+        return ids.map { id in
+            let asset = lookup[id]
+            return Tile(id: id, title: asset?.name ?? "素材缺失", detail: asset.map { "\($0.frameCount) 帧" } ?? "",
+                        assets: [asset], available: eligible.contains(id))
+        }
+    }
+
+    private func card(_ tile: Tile, orders: [Int]) -> some View {
+        let included = !orders.isEmpty
+        let focused = focusedID == tile.id
+        return VStack(alignment: .leading, spacing: 5) {
+            Button { focusedID = tile.id } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let spec = studio.template?.oled {
+                        OledGalleryArtwork(studio: studio, spec: spec, asset: tile.cover)
+                    }
+                    HStack(spacing: 4) {
+                        Text(tile.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).help(tile.title)
+                        Spacer(minLength: 3)
+                        if !tile.available {
+                            Text("不可用").font(.caption2).foregroundStyle(theme.emphasisText)
+                        } else if scope == .pair {
+                            Text("双画面").font(.caption2).foregroundStyle(theme.muted)
+                        }
+                    }
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(focused ? .isSelected : [])
+            .accessibilityHint("打开右侧预览，不修改轮播")
+
+            Toggle(isOn: Binding(get: { included }, set: { value in
+                if value { focusedID = tile.id; add([tile.id]) } else { remove(tile.id) }
+            })) {
+                Text(included ? (orders.count == 1 ? "已选 · \(orders[0] + 1)" : "已选 · \(orders.count) 次") : "加入轮播")
+                    .font(.caption)
+            }
+            .toggleStyle(.checkbox)
+            .disabled(locked || (!included && !tile.available))
+            .accessibilityLabel(included ? "从轮播移除 \(tile.title)" : "加入轮播 \(tile.title)")
+            .help("只改轮播名单，不写入键盘")
+        }
+        .padding(7).inspectorCard(theme, selected: focused)
+    }
+
     private func add(_ ids: [String]) {
-        guard canEdit() else { return }
-        if scope == .pair {
-            let queued = Set(studio.pairRotationQueue.map { $0.id.uuidString })
-            studio.addToPairRotationQueue(OledRotationRosterFilter.additions(ids, queued: queued).compactMap { UUID(uuidString: $0) })
+        guard canEdit else { return }
+        let valid = OledRotationRosterFilter.additions(ids, queued: Set(queueIDs))
+        if scope == .pair { studio.addToPairRotationQueue(valid.compactMap { UUID(uuidString: $0) }) }
+        else if let slot { studio.appendToPlaylist(valid, slot: slot) }
+    }
+
+    private func remove(_ id: String) {
+        guard canEdit else { return }
+        if scope == .pair, let uuid = UUID(uuidString: id) {
+            studio.removeFromPairRotationQueue([uuid])
         } else if let slot {
-            let queued = Set(studio.playlist(for: slot).assetIDs)
-            studio.appendToPlaylist(OledRotationRosterFilter.additions(ids, queued: queued), slot: slot)
+            let ids = queueIDs
+            for i in ids.indices.reversed() where ids[i] == id { studio.removeFromPlaylist(at: i, slot: slot) }
         }
     }
 
-    private func move(_ entry: Entry, by offset: Int) {
-        guard canEdit() else { return }
-        if scope == .pair {
-            studio.movePairRotationQueueItem(at: entry.index, by: offset)
-        } else if let slot {
-            studio.movePlaylistItem(at: entry.index, by: offset, slot: slot)
-        }
+    private func move(from: Int, to: Int) {
+        guard canEdit else { return }
+        if scope == .pair { studio.movePairRotationQueueItem(at: from, by: to - from) }
+        else if let slot { studio.movePlaylistItem(at: from, by: to - from, slot: slot) }
     }
 
-    private func remove(_ entry: Entry) {
-        guard canEdit() else { return }
-        if scope == .pair, let id = UUID(uuidString: entry.key) {
-            studio.removeFromPairRotationQueue([id])
-        } else if let slot {
-            studio.removeFromPlaylist(at: entry.index, slot: slot)
-        }
+    private func token(_ id: String) -> String {
+        "\(dragSession)|\(String(describing: studio.selection))|\(slot ?? scope.rawValue)|\(id)"
     }
 
-    private func dragToken(_ entry: Entry) -> String {
-        "\(dragSession.uuidString)|\(scope.rawValue)|\(entry.index)|\(entry.key)"
-    }
-
-    private func row(_ entry: Entry, count: Int) -> some View {
-        HStack(spacing: 5) {
-            if !locked {
-                Image(systemName: "line.3.horizontal").foregroundStyle(theme.muted)
-                    .padding(4).contentShape(Rectangle())
-                    .onDrag { NSItemProvider(object: dragToken(entry) as NSString) }
-                    .help("拖动调序，也可以用上移、下移")
-                    .accessibilityHidden(true)
-            }
-            Text("\(entry.index + 1)").monospacedDigit().foregroundStyle(theme.muted).frame(minWidth: 16)
-            posters(entry.assets)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(entry.title).lineLimit(1)
-                let state = !entry.eligible ? "暂不可换片" : entry.duplicate ? "重复，不再入选" : entry.playing ? "键盘已同步" : ""
-                let detail = state.isEmpty ? entry.detail : state
-                if !detail.isEmpty {
-                    Text(detail).font(.caption2).foregroundStyle(theme.muted).lineLimit(1)
-                }
-            }.help(entry.detail)
-            Spacer(minLength: 0)
-            if !locked {
-                Button("将 \(entry.title) 上移", systemImage: "chevron.up") { move(entry, by: -1) }
-                    .labelStyle(.iconOnly).oledToolButton(.icon).disabled(entry.index == 0)
-                Button("将 \(entry.title) 下移", systemImage: "chevron.down") { move(entry, by: 1) }
-                    .labelStyle(.iconOnly).oledToolButton(.icon).disabled(entry.index + 1 == count)
-                Button("移出 \(entry.title)", systemImage: "minus.circle") { remove(entry) }
-                    .labelStyle(.iconOnly).oledToolButton(.icon).help("只从队列移除，不删除素材或配对")
-            }
-        }
-        .padding(6).inspectorCard(theme, selected: entry.playing)
-    }
-
-    private func posters(_ assets: [OledAssetSummary?]) -> some View {
-        HStack(spacing: 3) {
-            ForEach(assets.indices, id: \.self) { index in
-                if let asset = assets[index], let spec = studio.template?.oled {
-                    OledPoster(cache: studio.posters, asset: asset, spec: spec)
-                        .id(asset.id)
-                        .frame(width: 43, height: 26)
-                        .help(asset.name)
-                } else {
-                    Image(systemName: "photo").foregroundStyle(theme.muted).frame(width: 43, height: 26)
-                }
-            }
-        }.accessibilityHidden(true)
-    }
-
-    private func empty(_ title: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.callout.weight(.semibold))
-            Text(detail).font(.caption).foregroundStyle(theme.muted)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(10)
+    private func clearFocus() {
+        query = ""; focusedID = nil; dragSession = UUID()
     }
 }
 
