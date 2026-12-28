@@ -103,6 +103,8 @@ struct OledQueueCards: View {
 struct OledTimedReplacement: View {
     @Environment(\.studioTheme) private var theme
     let studio: StudioModel
+    var editsRoster = false
+    @State private var showingEditor = false
 
     var body: some View {
         let running = studio.matrixRotationSettings
@@ -121,12 +123,24 @@ struct OledTimedReplacement: View {
                 }
                 .accessibilityIdentifier("oled-running-rotation")
             } else {
-                OledToolSegments(options: OledMatrixScope.allCases, selection: draftBinding(\.scope)) { $0.title }
-                    .accessibilityLabel("换哪些画面")
+                Menu {
+                    Picker("换哪些画面", selection: draftBinding(\.scope)) {
+                        Text("两边一起").tag(OledMatrixScope.pair)
+                        Text("仅待机").tag(OledMatrixScope.a)
+                        Text("仅触发").tag(OledMatrixScope.b)
+                    }
+                } label: { OledToolMenuLabel(title: "换片范围：\(plan.scope.title)", icon: "rectangle.split.2x1") }
+                .oledToolMenu().accessibilityLabel("换哪些画面")
             }
 
-            OledRotationRoster(studio: studio, scope: plan.scope, locked: locked || studio.isUploading)
-            Divider()
+            if editsRoster {
+                OledRotationRoster(studio: studio, scope: plan.scope, locked: locked || studio.isUploading)
+                Divider()
+            } else {
+                Button("管理轮播 · \(count) 项可用", systemImage: "list.number") { showingEditor = true }
+                    .oledToolButton()
+                    .accessibilityIdentifier("oled-roster-add")
+            }
 
             if locked {
                 if let date = studio.nextMatrixRotationDate {
@@ -136,7 +150,7 @@ struct OledTimedReplacement: View {
                     }
                     .font(.caption).foregroundStyle(theme.muted)
                 }
-                Button("停止定时换片", systemImage: "stop.fill") { studio.stopMatrixRotation() }
+                Button("停止轮播", systemImage: "stop.fill") { studio.stopMatrixRotation() }
                     .oledToolButton()
             } else {
                 HStack(spacing: 6) {
@@ -167,10 +181,13 @@ struct OledTimedReplacement: View {
                 HStack(spacing: 6) {
                     Button("换一次") { studio.runVisibleMatrixRotationPlan(timed: false) }
                         .oledToolButton().disabled(!studio.canApplyMatrix || count == 0)
-                    Button("开启定时", systemImage: "timer") { studio.runVisibleMatrixRotationPlan(timed: true) }
+                    Button("开始轮播", systemImage: "timer") { studio.runVisibleMatrixRotationPlan(timed: true) }
                         .oledToolButton(.primary).disabled(timerBlocker != nil)
                 }
             }
+        }
+        .sheet(isPresented: $showingEditor) {
+            OledRotationRosterSheet(studio: studio)
         }
     }
 
