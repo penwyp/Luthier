@@ -1,47 +1,17 @@
-name: OLED workspace macOS regression
+name: macOS OLED workspace checks
 on: [push]
 permissions:
   contents: read
 jobs:
-  rotation:
-    runs-on: macos-15
+  validate:
+    runs-on: macos-26
     timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-      - name: Show Swift toolchain
-        run: swift --version
-      - name: Apply existing baseline compile compatibility fixes in runner only
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          p = Path('Sources/DriverASUSRog/RogDevice.swift')
-          s = p.read_text()
-          start = s.index('    public func readStatus()')
-          end = s.index('    public func readBattery()', start)
-          part = s[start:end]
-          part = part.replace('(_ read: RogRead, _ parse:', '(_ read: RogRead, _ isolatedDevice: isolated RogDevice, _ parse:')
-          part = part.replace('parse(device.read(read))', 'parse(isolatedDevice.read(read))')
-          part = re.sub(r'collect\((\.\w+)\)', r'collect(\1, device)', part)
-          part = part.replace('collect(.battery, RogReply.battery)', 'collect(.battery, device, RogReply.battery)')
-          assert part.count(', device') == 10
-          p.write_text(s[:start] + part + s[end:])
-          p = Path('Sources/DriverASUSRog/RogWirePolicy.swift')
-          s = p.read_text()
-          s = s.replace('static let blocked:', 'private static let fixedBlocked:', 1)
-          s = s.replace('    ] + ([0x21,', '''    ]
-
-              static let blocked: [(prefix: [UInt8], reason: String)] = {
-                  let magnet: [UInt8] = [0x21,''', 1)
-          s = s.replace(' as [UInt8]).map { ([0x51, $0], "magnetic switch configuration") }',
-                        '\n        let entries: [(prefix: [UInt8], reason: String)] = magnet.map { ([0x51, $0], "magnetic switch configuration") }\n        return fixedBlocked + entries\n    }()', 1)
-          assert 'return fixedBlocked + entries' in s
-          p.write_text(s)
-          p = Path('Tests/TemplateTests/VgnAndBoundaryTemplateTests.swift')
-          s = p.read_text().replace('let expected = [125, 250, 500, 1_000] +', 'let expected: [Int] = [125, 250, 500, 1_000] +')
-          p.write_text(s)
-          PY
-      - name: Build macOS app target
+      - run: swift --version
+      - name: Build Luthier App
         run: swift build --target LuthierApp
-      - name: Run OLED logic, queue and AppKit render regression
+      - name: Run OLED regressions
         run: swift test --filter 'OledRotationRosterTests|OledAssetMatrixTests|OledPlaylistTests|AdaptiveWorkspaceRenderTests'
