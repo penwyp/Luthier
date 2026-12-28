@@ -125,7 +125,8 @@ struct AdaptiveWorkspaceRenderTests {
             .init(name: "长名称与失效素材 · 允许重新配对", a: b.id, b: "missing"),
         ]
         studio.slotAssignments = ["A": a.id]
-        try await check(view, theme, "OLED 矩阵", 1110, 660)
+        #expect(studio.oledBoardStartupDescription == "板载默认：未确认")
+        try await check(view, theme, "OLED 统一素材库", 1110, 660)
         try await check(view, theme, "OLED 矩阵宽视图", 1440, 810)
         try await check(LightingWorkspace(studio: studio, initialPage: .oled,
                                           onOpenOledAssets: studio.requestOledAssetManager),
@@ -155,7 +156,7 @@ struct AdaptiveWorkspaceRenderTests {
         #expect(studio.slotAssignments == ["A": a.id])
         #expect(studio.matrixRotationTask == nil)
         #expect(after.flashSaves == before.flashSaves)
-        #expect(OledAssetWorkspaceSection.available(hasPairSlots: studio.matrixSlots != nil) == [.pairs, .library, .rotation])
+        #expect(OledAssetWorkspaceSection.available(hasPairSlots: studio.matrixSlots != nil) == [.library, .rotation])
         studio.requestOledAssetManager()
         #expect(studio.consumeOledAssetManagerRequest())
         #expect(!studio.consumeOledAssetManagerRequest())

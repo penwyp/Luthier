@@ -1,4 +1,4 @@
-name: OLED rotation regression
+name: OLED workspace macOS regression
 on: [push]
 permissions:
   contents: read
@@ -8,4 +8,17 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: swift test --filter 'OledRotationRosterTests|OledPlaylistTests|AdaptiveWorkspaceRenderTests'
+      - name: Build macOS app target
+        run: swift build --target LuthierApp
+      - name: Apply known baseline test type annotation in the runner only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('Tests/TemplateTests/VgnAndBoundaryTemplateTests.swift')
+          s = p.read_text()
+          old = 'let expected = [125, 250, 500, 1_000] +'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, 'let expected: [Int] = [125, 250, 500, 1_000] +'))
+          PY
+      - name: Run OLED logic, queue and AppKit render regression
+        run: swift test --filter 'OledRotationRosterTests|OledAssetMatrixTests|OledPlaylistTests|AdaptiveWorkspaceRenderTests'

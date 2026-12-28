@@ -518,6 +518,39 @@ extension StudioModel {
         return spec.dualSlotRoles(swapped: dualSlotSwapped)?.idle ?? spec.slots.first?.id
     }
 
+    var oledCurrentDisplayDescription: String {
+        if isSpectrumActive { return "频谱" }
+        if let preset = activeNativePreset { return "内置 #\(preset)" }
+        guard let slot = activeOledSlot else { return "未确认" }
+        let role = playbackRoleTitle(slot)
+        guard !interruptedSlots.contains(slot) else { return "\(role) · 同步中断" }
+        guard let receipt = mirror?.oledReceipts[slot] else { return "\(role) · 内容未确认" }
+        if receipt.assetID.hasPrefix(OledPlaybackPlan.receiptPrefix) { return "\(role) · 最近同步为播放队列" }
+        guard let asset = displayAssets.first(where: { $0.id == receipt.assetID }) else { return "\(role) · 素材名未确认" }
+        return "\(role) · 最近同步 \(asset.name)"
+    }
+
+    var oledBoardStartupDescription: String {
+        guard let last = lastOledBoardDefault, !demo, last.device == selection,
+              last.profile == status.activeProfile, last.slot == boardDefaultOledSlot,
+              !interruptedSlots.contains(last.slot) else { return "板载默认：未确认" }
+        return "板载默认：\(last.name)（已提交，开机未验证）"
+    }
+
+    /// "Use now" is a volatile slot synchronization. It never commits a Profile to flash.
+    func useOledAssetNow(_ asset: OledAssetSummary, slot: String) {
+        guard canApplyMatrix, !matrixRotating, matrixRotationTask == nil,
+              !interruptedSlots.contains(slot),
+              let roles = matrixSlots, [roles.a, roles.b].contains(slot),
+              let live = displayAssets.first(where: { $0.id == asset.id && $0.receipt.matches(asset.receipt) }),
+              matrixEligibleAssets([live.id]).contains(live.id) else {
+            message = "暂时无法换片，请检查设备连接、轮播或中断状态"
+            return
+        }
+        slotAssignments[slot] = live.id
+        syncOledSlots([(slot, live)])
+    }
+
     func boardDefaultBlocker(_ asset: OledAssetSummary) -> String? {
         guard boardDefaultOledSlot != nil, displayPreferenceKey != nil else { return "当前键盘不支持此操作" }
         guard interruptedSlots.isEmpty else { return "请先恢复中断的 OLED 槽位" }
@@ -541,6 +574,7 @@ extension StudioModel {
         }
         if let reason = boardDefaultBlocker(asset) { message = reason; return }
         guard let spec = template?.oled else { return }
+        lastOledBoardDefault = nil
         startOledSync([(slot, OledPlaybackPlan([asset], spec: spec))],
                      showAfterSync: true, settingBoardDefault: true)
     }
@@ -760,6 +794,9 @@ extension StudioModel {
                                     guard uploadToken == token, selected == selection else { return }
                                     if let key = displayPreferenceKey { dualSlotPreferences[key] = false }
                                     dualSlotRecoveryPending = false
+                                    if let selected, !demo {
+                                        lastOledBoardDefault = (selected, originalProfile, lastSynced, asset.name)
+                                    }
                                     message = demo ? "演示已保存「\(asset.name)」" :
                                         "键盘已确认保存「\(asset.name)」· 请断电重开验证默认画面"
                                 } catch {
