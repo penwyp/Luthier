@@ -144,12 +144,18 @@ struct AdaptiveWorkspaceRenderTests {
         try await check(view, theme, "素材管理内共享同步回执", 1110, 660)
         studio.syncJob = nil
         studio.currentOledSyncSlotIDs = []
+        studio.matrixRotationDraft.scope = .pair
+        try await check(OledTimedReplacement(studio: studio, editsRoster: true),
+                        theme, "轮播独立工作区", 920, 530)
+        studio.matrixRotationDraft.scope = .a
+        try await check(OledTimedReplacement(studio: studio, editsRoster: true),
+                        theme, "单槽轮播保留独立队列", 760, 490)
         let after = await device.snapshot()
         #expect(after.oledSlots == before.oledSlots)
         #expect(studio.slotAssignments == ["A": a.id])
         #expect(studio.matrixRotationTask == nil)
         #expect(after.flashSaves == before.flashSaves)
-        #expect(OledAssetWorkspaceSection.available(hasPairSlots: studio.matrixSlots != nil) == [.pairs, .library])
+        #expect(OledAssetWorkspaceSection.available(hasPairSlots: studio.matrixSlots != nil) == [.pairs, .library, .rotation])
         studio.requestOledAssetManager()
         #expect(studio.consumeOledAssetManagerRequest())
         #expect(!studio.consumeOledAssetManagerRequest())

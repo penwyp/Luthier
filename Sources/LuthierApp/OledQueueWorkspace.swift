@@ -103,6 +103,8 @@ struct OledQueueCards: View {
 struct OledTimedReplacement: View {
     @Environment(\.studioTheme) private var theme
     let studio: StudioModel
+    var editsRoster = false
+    @State private var showingEditor = false
 
     var body: some View {
         let running = studio.matrixRotationSettings
@@ -121,12 +123,19 @@ struct OledTimedReplacement: View {
                 }
                 .accessibilityIdentifier("oled-running-rotation")
             } else {
-                OledToolSegments(options: OledMatrixScope.allCases, selection: draftBinding(\.scope)) { $0.title }
+                OledToolSegments(options: [OledMatrixScope.pair, .a, .b], selection: draftBinding(\.scope)) { $0.title }
+                    .frame(maxWidth: editsRoster ? 320 : .infinity)
                     .accessibilityLabel("换哪些画面")
             }
 
-            OledRotationRoster(studio: studio, scope: plan.scope, locked: locked || studio.isUploading)
-            Divider()
+            if editsRoster {
+                OledRotationRoster(studio: studio, scope: plan.scope, locked: locked || studio.isUploading)
+                Divider()
+            } else {
+                Button("管理轮播 · \(count) 项可用", systemImage: "list.number") { showingEditor = true }
+                    .oledToolButton()
+                    .accessibilityIdentifier("oled-roster-add")
+            }
 
             if locked {
                 if let date = studio.nextMatrixRotationDate {
@@ -171,6 +180,9 @@ struct OledTimedReplacement: View {
                         .oledToolButton(.primary).disabled(timerBlocker != nil)
                 }
             }
+        }
+        .sheet(isPresented: $showingEditor) {
+            OledRotationRosterSheet(studio: studio)
         }
     }
 

@@ -7,6 +7,7 @@ import SwiftUI
 enum OledAssetWorkspaceSection: String, CaseIterable, Identifiable {
     case pairs = "配对"
     case library = "全部素材"
+    case rotation = "轮播"
 
     var id: Self { self }
 
@@ -25,7 +26,6 @@ struct OledAssetWorkspace: View {
 
     @State private var preferredSection: OledAssetWorkspaceSection = .pairs
     @State private var confirmDiscard = false
-    @State private var showingRotationRoster = false
 
     @AppStorage("luthier.oledAutoplayPreviews") private var autoplayPreviews = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -54,16 +54,19 @@ struct OledAssetWorkspace: View {
             HStack(spacing: 12) {
                 if availableSections.count > 1 {
                     OledToolSegments(options: availableSections, selection: $preferredSection) { $0.rawValue }
-                        .frame(width: 232, alignment: .leading)
+                        .frame(width: 304, alignment: .leading)
                         .accessibilityLabel("素材管理视图")
                         .disabled(draft != nil)
                         .accessibilityIdentifier("oled-assets-section")
                 }
                 Spacer(minLength: 0)
-                OledPreviewAutoplayToggle(enabled: $autoplayPreviews)
+                if section != .rotation { OledPreviewAutoplayToggle(enabled: $autoplayPreviews) }
             }
             if section == .pairs {
                 pairMatrix
+            } else if section == .rotation {
+                OledTimedReplacement(studio: studio, editsRoster: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 OledAssetGrid(studio: studio, spec: spec, expanded: true, onEditAsset: onEditAsset)
                     .padding(1)
@@ -72,12 +75,12 @@ struct OledAssetWorkspace: View {
                     Text(message).font(.caption).foregroundStyle(theme.muted).lineLimit(2)
                 }
             }
-            if !studio.currentOledSyncSlotIDs.isEmpty {
+            if (section != .rotation || studio.isUploading) && !studio.currentOledSyncSlotIDs.isEmpty {
                 OledSyncProgressRows(studio: studio)
                     .padding(10).inspectorCard(theme)
             }
             OledRecoveryControls(studio: studio)
-            if studio.capability((any OledSlots).self) != nil, !spec.slots.isEmpty {
+            if section != .rotation, studio.capability((any OledSlots).self) != nil, !spec.slots.isEmpty {
                 HStack(spacing: 12) {
                     ForEach(spec.slots, id: \.id) { slot in
                         slotSummary(slot.id, color: slot.id.uppercased() == "A" ? theme.accentText : theme.emphasisText)
@@ -89,13 +92,11 @@ struct OledAssetWorkspace: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .font(.callout).foregroundStyle(theme.text).background(theme.background)
         .accessibilityIdentifier("oled-assets-workspace")
-        .modifier(OledMediaDropTarget(studio: studio, enabled: draft == nil))
+        .modifier(OledMediaDropTarget(studio: studio, enabled: draft == nil && section != .rotation))
         .onChange(of: section) { hoveringPairPreview = nil }
-        .sheet(isPresented: $showingRotationRoster) {
-            OledRotationRosterSheet(studio: studio)
-        }
         .onExitCommand {
             if draft != nil { draft = nil }
+            else if section == .rotation { preferredSection = .pairs }
             else if section == .pairs, !selection.ids.isEmpty { selection = .init() }
             else { close() }
         }
@@ -180,7 +181,7 @@ struct OledAssetWorkspace: View {
         .onChange(of: visibleIDs) { _, ids in selection.retain(Set(ids)) }
         .background {
             WindowKeyMonitor { event in
-                guard draft == nil, !visibleIDs.isEmpty,
+                guard draft == nil, !searchFocused, !visibleIDs.isEmpty,
                       event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
                       Int(event.keyCode) == kVK_ANSI_A else { return false }
                 selection.selectAll(visibleIDs)
@@ -197,12 +198,6 @@ struct OledAssetWorkspace: View {
             Spacer()
             Label(studio.connectionTitle, systemImage: "keyboard")
                 .font(.caption).foregroundStyle(theme.muted).lineLimit(1)
-            if studio.matrixSlots != nil {
-                Button("定时换片", systemImage: "list.number") {
-                    showingRotationRoster = true
-                }
-                .oledToolButton().disabled(draft != nil)
-            }
             Button {
                 if draft != nil { confirmDiscard = true }
                 else { close() }
