@@ -9,12 +9,14 @@ struct OledQueueCards: View {
     let spec: OledSpec
     let standby: String
     let trigger: String
+    var stacked = false
     @State private var focusedSlot: String?
     @State private var showingQueue = false
     @State private var clearingSlot: String?
 
     var body: some View {
-        HStack(spacing: 10) {
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+        layout {
             card(standby, icon: "moon")
             card(trigger, icon: "bolt")
         }
@@ -105,7 +107,24 @@ struct OledRotationScopePicker: View {
     let studio: StudioModel
 
     var body: some View {
-        if let running = studio.matrixRotationSettings {
+        if let id = studio.effectiveRotationSlot(for: studio.visibleMatrixRotationPlan),
+           let slots = studio.template?.oled?.slots, let target = slots.first(where: { $0.id == id }) {
+            let title = "换片目标：\(target.label ?? id)"
+            if slots.count > 1 && !studio.matrixRotating {
+                Menu {
+                    ForEach(slots, id: \.id) { slot in
+                        Button { studio.matrixRotationDraft.slot = slot.id } label: {
+                            if slot.id == id { Label(slot.label ?? slot.id, systemImage: "checkmark") }
+                            else { Text(slot.label ?? slot.id) }
+                        }
+                    }
+                } label: {
+                    OledToolMenuLabel(title: title, icon: "display")
+                }.oledToolMenu()
+            } else {
+                Label(title, systemImage: "display").font(.caption.weight(.semibold)).lineLimit(1)
+            }
+        } else if let running = studio.matrixRotationSettings {
             Label("运行中 · \(running.scope.title)", systemImage: "timer")
                 .font(.caption.weight(.semibold)).foregroundStyle(theme.accentText)
                 .lineLimit(1).frame(minHeight: 28)
@@ -137,9 +156,9 @@ struct OledTimedReplacement: View {
     var body: some View {
         let running = studio.matrixRotationSettings
         let plan = studio.visibleMatrixRotationPlan
-        let count = studio.rotationCandidateCount(for: plan.scope)
+        let count = studio.rotationCandidateCount(for: plan)
         let locked = running != nil
-        let timerBlocker = OledMatrixRotationSettings.timerBlocker(candidateCount: count, canWrite: studio.canApplyMatrix)
+        let timerBlocker = OledMatrixRotationSettings.timerBlocker(candidateCount: count, canWrite: studio.canApplyRotation)
         VStack(alignment: .leading, spacing: 8) {
             if editsRoster {
                 OledRotationRoster(studio: studio, scope: plan.scope, locked: locked || studio.isUploading, showsScope: true)
@@ -188,14 +207,14 @@ struct OledTimedReplacement: View {
                         }
                         .oledToolMenu()
                     }
-                    Text(timerBlocker ?? (plan.random ? "随机不连着重复 · 开启后先换一次" : "按名单顺序 · 开启后先换一次"))
+                    Text(timerBlocker ?? (plan.random ? "每次独立真随机 · 开启后立即抽取" : "按名单顺序 · 开启后先换一次"))
                         .font(.caption).foregroundStyle(theme.muted)
                         .lineLimit(editsRoster ? 2 : nil)
                         .accessibilityIdentifier("oled-rotation-start-hint")
                     if editsRoster { Spacer(minLength: 0) }
                     HStack(spacing: 6) {
                         Button("换一次") { studio.runVisibleMatrixRotationPlan(timed: false) }
-                            .oledToolButton().disabled(!studio.canApplyMatrix || count == 0)
+                            .oledToolButton().disabled(!studio.canApplyRotation || count == 0)
                         Button("开始轮播", systemImage: "timer") { studio.runVisibleMatrixRotationPlan(timed: true) }
                             .oledToolButton(.primary).disabled(timerBlocker != nil)
                     }.fixedSize(horizontal: true, vertical: false)

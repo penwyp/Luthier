@@ -5,8 +5,35 @@ import OledStudio
 import Testing
 @testable import LuthierApp
 
+struct FixedRotationRNG: RandomNumberGenerator {
+    let value: UInt64
+    mutating func next() -> UInt64 { value }
+}
+
 @MainActor
 struct OledAssetMatrixTests {
+    @Test func automaticDrawsCanRepeatAndManualDrawsSkipOnlyCurrent() throws {
+        let json = Data(#"{"scope":"a","random":true,"minutes":5}"#.utf8)
+        let legacy = try JSONDecoder().decode(OledMatrixRotationSettings.self, from: json)
+        #expect(legacy == .init(scope: .a, random: true))
+        for count in [2, 3] {
+            let items = Array(0..<count)
+            let choices = items.map { OledRotationChoice.standby(String($0)) }
+            for index in items {
+                // Sample the midpoint of each equal interval in the generator's range.
+                var rng = FixedRotationRNG(value: (UInt64.max / UInt64(2 * count)) * UInt64(2 * index + 1))
+                let draw = TrueRandomPicker.pick(from: items, currentIndex: index, random: true,
+                                                 avoidCurrent: false, using: &rng)
+                #expect(draw == index)
+                for avoid in [false, true] {
+                    let next = OledRotationChoice.choose(choices, slots: ("A", "B"), current: ["A": String(index)],
+                                                         random: true, avoidCurrent: avoid, using: &rng)
+                    #expect(avoid ? next != choices[index] : next == choices[index])
+                }
+            }
+        }
+    }
+
     @Test func visibleRotationPlanUsesRunningSnapshotAndExplainsBlockedStart() throws {
         let draft = OledMatrixRotationSettings(scope: .a, random: true, minutes: 15)
         let active = OledMatrixRotationSettings(scope: .pair, random: false, minutes: 10)
@@ -51,7 +78,7 @@ struct OledAssetMatrixTests {
         #expect(OledRotationChoice.clips(["b2", "b1"], scope: .b, eligible: eligible) == [.trigger("b2"), .trigger("b1")])
         var rng = SystemRandomNumberGenerator()
         func choose(_ choices: [OledRotationChoice], _ current: [String: String], random: Bool = false) -> OledRotationChoice? {
-            OledRotationChoice.choose(choices, slots: slots, current: current, random: random, using: &rng)
+            OledRotationChoice.choose(choices, slots: slots, current: current, random: random, avoidCurrent: true, using: &rng)
         }
         #expect(choose([], [:]) == nil)
         #expect(choose(pairs, [:]) == .pair(first))

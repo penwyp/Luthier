@@ -12,7 +12,7 @@ extension StudioModel {
         guard canCleanDuplicates else { message = "请等素材保存、导入和同步完成后重试"; return }
         let targetIDs = Set(pairs.map { $0.copy.id })
         if let plan = matrixRotationSettings,
-           !targetIDs.isDisjoint(with: rotationAssetIDs(for: plan.scope)) {
+           !targetIDs.isDisjoint(with: rotationAssetIDs(for: plan)) {
             message = "所选素材正在轮换。停止定时后再清理。"
             return
         }
@@ -29,7 +29,7 @@ extension StudioModel {
         if !replacements.isEmpty {
             // A timer may have started while the disk operation was suspended.
             if let plan = matrixRotationSettings,
-               !Set(replacements.keys).isDisjoint(with: rotationAssetIDs(for: plan.scope)) {
+               !Set(replacements.keys).isDisjoint(with: rotationAssetIDs(for: plan)) {
                 stopMatrixRotation()
             }
             // Keep every playlist occurrence, including deliberate repeats. Hardware receipts
@@ -39,6 +39,7 @@ extension StudioModel {
             oledPlaylists = oledPlaylists.mapValues { playlist in
                 var updated = playlist
                 updated.assetIDs = playlist.assetIDs.map { replacements[$0] ?? $0 }
+                if updated.assetIDs != playlist.assetIDs { updated.lastSyncedAssetIDs = nil }
                 return updated
             }
             assets.removeAll { replacements[$0.id] != nil }

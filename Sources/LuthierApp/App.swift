@@ -29,7 +29,7 @@ struct LuthierApplication: App {
             }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: (studio.isRotating || studio.matrixRotating) ? "repeat" : "keyboard")
+                Image(systemName: (studio.isRotating || studio.matrixRotating || studio.lightingRotating) ? "repeat" : "keyboard")
                 if menuBattery, let battery = studio.status.battery { Text("\(battery.percent)%") }
             }
             .accessibilityLabel("Luthier · \(studio.connectionTitle)")

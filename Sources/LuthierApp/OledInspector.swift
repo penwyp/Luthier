@@ -270,21 +270,26 @@ struct OledInspector: View {
     let spec: OledSpec
     @State private var draggingBrightness = false
     @State private var hardwareBrightness: Double = 100
-    @State private var timedReplacementExpanded = true
+    @State private var timedReplacementExpanded: Bool
+
+    init(studio: StudioModel, spec: OledSpec) {
+        self.studio = studio
+        self.spec = spec
+        _timedReplacementExpanded = State(initialValue: spec.kind != .dotMatrix || studio.matrixRotating)
+    }
 
     private var supportsSlots: Bool { studio.capability((any OledSlots).self) != nil }
     private var hasEvents: Bool { studio.capability((any KeyEventSource).self) != nil }
 
     var body: some View {
         if supportsSlots && !spec.slots.isEmpty {
-            if studio.matrixSlots != nil {
-                ThemedCollapsibleSection("定时换片", icon: "timer",
-                                         status: studio.matrixRotationSettings == nil ? nil : "已开启",
-                                         active: studio.matrixRotationSettings != nil,
-                                         isExpanded: $timedReplacementExpanded) {
-                    OledTimedReplacement(studio: studio)
-                }
-            } else {
+            ThemedCollapsibleSection("定时换片", icon: "timer",
+                                     status: studio.matrixRotating ? "已开启" : nil,
+                                     active: studio.matrixRotating,
+                                     isExpanded: $timedReplacementExpanded) {
+                OledTimedReplacement(studio: studio)
+            }
+            if studio.matrixSlots == nil {
                 OledPlaybackSection(studio: studio, spec: spec).id(studio.selection)
             }
         }

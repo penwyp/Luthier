@@ -196,6 +196,7 @@ final class StudioModel {
     var liveColors: [String: RGB] = [:]
     var directState: LightingScheduler.Status = .stopped {
         didSet {
+            if oldValue == .running && directState != .running { stopLightingRotation() }
             if directState == .restoring {
                 if oldValue != .restoring { restorationStartedAt = .now }
             } else {
@@ -205,6 +206,15 @@ final class StudioModel {
     }
     private(set) var restorationStartedAt: Date?
     var directBrightness = 1.0
+    var lightingRotationDrafts: [String: MacLightingRotationSettings] {
+        didSet { defaults.set(try? JSONEncoder().encode(lightingRotationDrafts), forKey: "luthier.lightingRotationDrafts") }
+    }
+    var lightingRotationSettings: MacLightingRotationSettings?
+    var lightingRotationTask: Task<Void, Never>?
+    var nextLightingRotationDate: Date?
+    var lightingRotating: Bool { lightingRotationSettings != nil }
+    var lightingRotationSpeed = 1.0
+    var lightingRotationBrightness = 0.8
     var oledMode: DualSlotInteractionEngine.Mode?
     var uploadProgress: OledUploadProgress?
     var isUploading: Bool { uploadTask != nil }
@@ -381,6 +391,9 @@ final class StudioModel {
         } ?? []
         oledPairQueues = defaults.data(forKey: "luthier.oledPairQueues").flatMap {
             try? JSONDecoder().decode([String: [UUID]].self, from: $0)
+        } ?? [:]
+        lightingRotationDrafts = defaults.data(forKey: "luthier.lightingRotationDrafts").flatMap {
+            try? JSONDecoder().decode([String: MacLightingRotationSettings].self, from: $0)
         } ?? [:]
         matrixRotationDrafts = defaults.data(forKey: "luthier.oledRotationDrafts").flatMap {
             try? JSONDecoder().decode([String: OledMatrixRotationSettings].self, from: $0)
@@ -637,6 +650,7 @@ final class StudioModel {
 
     private func stopForLifecycle() -> Task<Void, Never> {
         stopMatrixRotation()
+        stopLightingRotation()
         if let liveCleanupTask { return liveCleanupTask }
         cancelEffectPreview()
         cancelLiveEffect()
@@ -653,6 +667,7 @@ final class StudioModel {
     }
 
     isolated deinit {
+        lightingRotationTask?.cancel()
         eventTask?.cancel()
         statusTask?.cancel()
         permissionPoll?.cancel()

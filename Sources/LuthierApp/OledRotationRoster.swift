@@ -157,22 +157,24 @@ struct OledRotationRoster: View {
         .onChange(of: locked) { dragSession = UUID() }
     }
 
+    private var paired: Bool { scope == .pair && studio.matrixSlots != nil }
     private var slot: String? {
-        scope == .a ? studio.matrixSlots?.a : scope == .b ? studio.matrixSlots?.b : nil
+        guard let roles = studio.matrixSlots else { return studio.effectiveRotationSlot(for: studio.visibleMatrixRotationPlan) }
+        return scope == .a ? roles.a : scope == .b ? roles.b : nil
     }
     private var queueIDs: [String] {
-        if scope == .pair { return studio.pairRotationQueue.map { $0.id.uuidString } }
+        if paired { return studio.pairRotationQueue.map { $0.id.uuidString } }
         guard let slot else { return [] }
         return studio.playlist(for: slot).assetIDs
     }
     private var canEdit: Bool {
-        !locked && !studio.matrixRotating && !studio.isUploading && studio.matrixSlots != nil
+        !locked && !studio.matrixRotating && !studio.isUploading && studio.hasRotationSlots
     }
 
     private func sourceTiles(queue: [String]) -> [Tile] {
         let assets = sort.sorted(studio.displayAssets)
         let lookup = Dictionary(assets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        if scope == .pair {
+        if paired {
             let pairs = studio.oledAssetPairs
             let eligible = studio.matrixEligibleAssets(Set(pairs.flatMap { [$0.a, $0.b] }))
             let paired = Set(pairs.flatMap { [$0.a, $0.b] })
@@ -213,20 +215,20 @@ struct OledRotationRoster: View {
             .accessibilityLabel(included ? "从轮播移除 \(tile.title)，\(order)" : "加入轮播 \(tile.title)")
             .help(included ? "\(order)；取消勾选只修改名单" : tile.available
                   ? "勾选加入轮播，不写入键盘"
-                  : tile.missing || tile.paired || scope != .pair ? "素材不可用" : "单段素材可用于仅待机或仅触发")
+                  : tile.missing || tile.paired || !paired ? "素材不可用" : "单段素材可用于仅待机或仅触发")
         }
     }
 
     private func add(_ ids: [String]) {
         guard canEdit else { return }
         let valid = OledRotationRosterFilter.additions(ids, queued: Set(queueIDs))
-        if scope == .pair { studio.addToPairRotationQueue(valid.compactMap { UUID(uuidString: $0) }) }
+        if paired { studio.addToPairRotationQueue(valid.compactMap { UUID(uuidString: $0) }) }
         else if let slot { studio.appendToPlaylist(valid, slot: slot) }
     }
 
     private func remove(_ id: String) {
         guard canEdit else { return }
-        if scope == .pair, let uuid = UUID(uuidString: id) {
+        if paired, let uuid = UUID(uuidString: id) {
             studio.removeFromPairRotationQueue([uuid])
         } else if let slot {
             let ids = queueIDs
@@ -236,7 +238,7 @@ struct OledRotationRoster: View {
 
     private func move(from: Int, to: Int) {
         guard canEdit else { return }
-        if scope == .pair { studio.movePairRotationQueueItem(at: from, by: to - from) }
+        if paired { studio.movePairRotationQueueItem(at: from, by: to - from) }
         else if let slot { studio.movePlaylistItem(at: from, by: to - from, slot: slot) }
     }
 

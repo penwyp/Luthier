@@ -580,12 +580,24 @@ extension StudioModel {
     }
 
     func syncOledPlaylist() {
-        guard let spec = template?.oled, displayPreferenceKey != nil else { return }
-        let plan = playbackPlan(for: spec)
-        guard plan.excess == 0 else { message = "播放列表超出 \(plan.excess) 帧，请缩短动画或移除素材"; return }
-        guard plan.receipt != nil else { message = "请先加入播放素材"; return }
+        guard let spec = template?.oled, canApplyRotation else { return }
+        let basePlan = playbackPlan(for: spec)
+        guard basePlan.excess == 0 else { message = "播放列表超出 \(basePlan.excess) 帧，请缩短动画或移除素材"; return }
+        guard basePlan.receipt != nil else { message = "请先加入播放素材"; return }
         stopMatrixRotation()
-        startOledSync([(oledPlaylist.slot, plan)], showAfterSync: true, playingPlaylist: true)
+        var list = oledPlaylist
+        let plan: OledPlaybackPlan
+        if list.random, basePlan.assets.count > 1 {
+            var rng = SystemRandomNumberGenerator()
+            let drawn = basePlan.assets.shuffled(using: &rng)
+            list.lastSyncedAssetIDs = drawn.map(\.id)
+            plan = OledPlaybackPlan(drawn, spec: spec, stillSeconds: list.stillSeconds)
+        } else {
+            list.lastSyncedAssetIDs = nil
+            plan = basePlan
+        }
+        if list != oledPlaylist { oledPlaylist = list }
+        startOledSync([(list.slot, plan)], showAfterSync: true, playingPlaylist: true)
     }
 
     func canResetInterruptedSlot(_ slot: String) -> Bool {
@@ -599,7 +611,7 @@ extension StudioModel {
         let playlist = attempt.assetID.hasPrefix(OledPlaybackPlan.receiptPrefix)
         let plan: OledPlaybackPlan
         if playlist {
-            plan = playbackPlan(for: spec, slot: slot)
+            plan = syncedPlaybackPlan(for: spec, slot: slot)
         } else {
             guard let asset = displayAssets.first(where: { $0.id == attempt.assetID }) else { return nil }
             plan = OledPlaybackPlan([asset], spec: spec)
@@ -975,7 +987,7 @@ extension StudioModel {
         if let asset = assignedAsset(slot) { return hasUploadReceipt(for: asset, in: slot) }
         guard isPlaylistSlot(slot), slotAssignments[slot] == mirror?.oledReceipts[slot]?.assetID,
               let spec = template?.oled else { return false }
-        return hasUploadReceipt(for: playbackPlan(for: spec, slot: slot), in: slot)
+        return hasUploadReceipt(for: syncedPlaybackPlan(for: spec, slot: slot), in: slot)
     }
 
     private func hasUploadReceipt(for asset: OledAssetSummary, in slot: String) -> Bool {
@@ -1063,7 +1075,7 @@ extension StudioModel {
         guard canDeleteAssets else { message = "请等保存、导入或同步完成后再删除"; return }
         let targets = assets.filter { ids.contains($0.id) }
         guard !targets.isEmpty else { return }
-        if let plan = matrixRotationSettings, !ids.isDisjoint(with: rotationAssetIDs(for: plan.scope)) {
+        if let plan = matrixRotationSettings, !ids.isDisjoint(with: rotationAssetIDs(for: plan)) {
             stopMatrixRotation()
         }
         deletingAssetsTask = Task {
@@ -1106,6 +1118,7 @@ extension StudioModel {
         oledPlaylists = oledPlaylists.mapValues { playlist in
             var updated = playlist
             updated.assetIDs.removeAll { removed.contains($0) }
+            if updated.assetIDs != playlist.assetIDs { updated.lastSyncedAssetIDs = nil }
             return updated
         }
         oledAssignments = oledAssignments.mapValues { $0.filter { !removed.contains($0.value) } }

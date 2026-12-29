@@ -86,7 +86,7 @@ extension StudioModel {
            let item = syncJob?.items.first(where: { $0.slotID == slot }) { return item.assetName }
         if let asset = assignedAsset(slot) { return asset.name }
         if isPlaylistSlot(slot), let spec = template?.oled {
-            let plan = playbackPlan(for: spec, slot: slot)
+            let plan = syncedPlaybackPlan(for: spec, slot: slot)
             if let first = plan.assets.first, hasUploadReceipt(for: plan, in: slot) {
                 return plan.assets.count == 1 ? first.name : "\(first.name) 等 \(plan.assets.count) 段"
             }

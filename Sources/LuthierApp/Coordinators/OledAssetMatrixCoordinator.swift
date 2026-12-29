@@ -11,13 +11,23 @@ extension StudioModel {
         return (roles.idle, roles.active)
     }
 
-    var canApplyMatrix: Bool {
-        matrixSlots != nil && displayPreferenceKey != nil && canWriteHardware && deletingAssetsTask == nil
-            && capability((any OledSlots).self) != nil && Self.switchable.contains(hardwareActivity)
-            && !sleeping && !quitting
+    var hasRotationSlots: Bool {
+        capability((any OledSlots).self) != nil && template?.oled?.slots.isEmpty == false
     }
 
-    var pairRotationLocked: Bool { matrixRotationSettings?.scope == .pair }
+    var canApplyRotation: Bool {
+        hasRotationSlots && displayPreferenceKey != nil && canWriteHardware && deletingAssetsTask == nil
+            && Self.switchable.contains(hardwareActivity) && !sleeping && !quitting
+    }
+
+    var canApplyMatrix: Bool { matrixSlots != nil && canApplyRotation }
+    var pairRotationLocked: Bool { matrixSlots != nil && matrixRotationSettings?.scope == .pair }
+
+    func effectiveRotationSlot(for plan: OledMatrixRotationSettings) -> String? {
+        guard matrixSlots == nil, let slots = template?.oled?.slots, !slots.isEmpty else { return nil }
+        if let slot = plan.slot, slots.contains(where: { $0.id == slot }) { return slot }
+        return selectedPlaylistSlot
+    }
 
     func pairDefinitionLocked(_ id: UUID) -> Bool {
         guard pairRotationLocked, let key = displayPreferenceKey else { return false }
@@ -25,14 +35,15 @@ extension StudioModel {
     }
 
     func playlistLockedForRotation(_ slot: String) -> Bool {
-        guard let running = matrixRotationSettings, let roles = matrixSlots else { return false }
+        guard let running = matrixRotationSettings else { return false }
+        guard let roles = matrixSlots else { return slot == effectiveRotationSlot(for: running) }
         return (running.scope == .a && slot == roles.a) || (running.scope == .b && slot == roles.b)
     }
 
     var matrixRotationDraft: OledMatrixRotationSettings {
         get { (displayPreferenceKey.flatMap { matrixRotationDrafts[$0] } ?? .init()).normalized }
         set {
-            guard !matrixRotating, let key = displayPreferenceKey, matrixSlots != nil else { return }
+            guard !matrixRotating, let key = displayPreferenceKey, hasRotationSlots else { return }
             let draft = newValue.normalized
             if matrixRotationDrafts[key] != draft { matrixRotationDrafts[key] = draft }
         }
@@ -43,9 +54,9 @@ extension StudioModel {
     }
 
     func runVisibleMatrixRotationPlan(timed: Bool) {
-        guard !matrixRotating, canApplyMatrix else { return }
+        guard !matrixRotating, canApplyRotation else { return }
         let draft = matrixRotationDraft
-        let count = rotationCandidateCount(for: draft.scope)
+        let count = rotationCandidateCount(for: draft)
         guard count >= (timed ? 2 : 1) else { return }
         changeMatrix(scope: draft.scope, random: draft.random, every: timed ? draft.minutes : nil)
     }
@@ -113,7 +124,7 @@ extension StudioModel {
     }
 
     private func matrixAssetIsEligible(_ asset: OledAssetSummary, spec: DisplaySpec) -> Bool {
-        guard asset.assetKind == .rasterMedia,
+        guard asset.assetKind == (spec.kind == .dotMatrix ? .pixelMatrix : .rasterMedia),
               unsavedPixels[asset.id] == nil, recipeSaveTasks[asset.id] == nil else { return false }
         let plan = OledPlaybackPlan([asset], spec: spec)
         return plan.receipt != nil && plan.excess == 0
@@ -122,14 +133,15 @@ extension StudioModel {
     /// Evaluate each distinct referenced asset once, rather than building a playback plan for
     /// every row and every button. A write still revalidates its exact targets at execution.
     func matrixEligibleAssets(_ ids: Set<String>) -> Set<String> {
-        guard !ids.isEmpty, matrixSlots != nil, let spec = template?.oled else { return [] }
+        guard !ids.isEmpty, hasRotationSlots, let spec = template?.oled else { return [] }
         return Set(assets.lazy.filter { ids.contains($0.id) && self.matrixAssetIsEligible($0, spec: spec) }.map(\.id))
     }
 
     private func matrixItems(_ choice: OledRotationChoice) -> [(slot: String, asset: OledAssetSummary)]? {
-        guard let slots = matrixSlots, let spec = template?.oled else { return nil }
+        let targets = choice.targets(matrixSlots: matrixSlots)
+        guard !targets.isEmpty, let spec = template?.oled else { return nil }
         var result: [(slot: String, asset: OledAssetSummary)] = []
-        for (slot, id) in choice.targets(slots) {
+        for (slot, id) in targets {
             guard let asset = assets.first(where: { $0.id == id }),
                   matrixAssetIsEligible(asset, spec: spec) else { return nil }
             result.append((slot, asset))
@@ -139,6 +151,21 @@ extension StudioModel {
 
     func matrixEligible(_ row: OledAssetPair, scope: OledMatrixScope) -> Bool {
         matrixItems(.init(row, scope: scope)) != nil
+    }
+
+    func rotationAssetIDs(for plan: OledMatrixRotationSettings) -> [String] {
+        if let slot = effectiveRotationSlot(for: plan) { return playlist(for: slot).assetIDs }
+        return rotationAssetIDs(for: plan.scope)
+    }
+
+    func rotationChoices(for plan: OledMatrixRotationSettings) -> [OledRotationChoice] {
+        guard let slot = effectiveRotationSlot(for: plan) else { return rotationChoices(for: plan.scope) }
+        let ids = playlist(for: slot).assetIDs
+        return OledRotationChoice.slotClips(ids, slot: slot, eligible: matrixEligibleAssets(Set(ids)))
+    }
+
+    func rotationCandidateCount(for plan: OledMatrixRotationSettings) -> Int {
+        rotationChoices(for: plan).count
     }
 
     func rotationAssetIDs(for scope: OledMatrixScope) -> [String] {
@@ -176,7 +203,7 @@ extension StudioModel {
     }
 
     private func applyMatrix(_ target: OledRotationChoice, scope: OledMatrixScope, showAfterSync: Bool) async -> Bool {
-        guard canApplyMatrix, let items = matrixItems(target) else {
+        guard canApplyRotation, let items = matrixItems(target) else {
             message = "无法应用：键盘不可写，或素材缺失、正在保存、超出帧上限"
             return false
         }
@@ -193,11 +220,17 @@ extension StudioModel {
             await uploadTask?.value
         } else {
             currentOledSyncSlotIDs.removeAll()
+            if showAfterSync, case let .single(slot, _) = target, activeOledSlot != slot {
+                showSlot(slot)
+                await operationTask?.value
+            }
         }
         guard !Task.isCancelled, choice == selection, key == displayPreferenceKey,
               !sleeping, !quitting else { return false }
         guard items.allSatisfy({ slotAssignments[$0.slot] == $0.asset.id && isOledSynced($0.slot) }) else {
-            if message == nil { message = "换片未完成 · 请检查\(scope.title)的同步结果" }
+            if message == nil {
+                message = matrixSlots == nil ? "换片未完成 · 请检查同步结果" : "换片未完成 · 请检查\(scope.title)的同步结果"
+            }
             return false
         }
         if case let .pair(row) = target {
@@ -211,11 +244,12 @@ extension StudioModel {
 
     func changeMatrix(scope: OledMatrixScope, random: Bool, every minutes: Int? = nil) {
         stopMatrixRotation()
-        guard canApplyMatrix, let key = displayPreferenceKey else { return }
+        guard canApplyRotation, let key = displayPreferenceKey else { return }
         let choice = selection
-        let interval = minutes.map { max(2, min(60, $0)) }
-        if let interval {
-            let plan = OledMatrixRotationSettings(scope: scope, random: random, minutes: interval)
+        let slot = effectiveRotationSlot(for: matrixRotationDraft)
+        let plan = OledMatrixRotationSettings(scope: scope, random: random, minutes: minutes ?? 5, slot: slot).normalized
+        let interval = minutes == nil ? nil : plan.minutes
+        if interval != nil {
             matrixRotationDraft = plan
             matrixRotationSettings = plan
         }
@@ -223,8 +257,8 @@ extension StudioModel {
             while !Task.isCancelled {
                 guard let self, key == displayPreferenceKey, choice == selection, !sleeping, !quitting else { break }
                 nextMatrixRotationDate = nil
-                if canApplyMatrix, let slots = matrixSlots {
-                    let choices = rotationChoices(for: scope)
+                if canApplyRotation {
+                    let choices = rotationChoices(for: plan)
                     if interval != nil && choices.count < 2 {
                         message = "定时换片至少需要两个不同的可用候选"
                         break
@@ -233,12 +267,14 @@ extension StudioModel {
                     let current = (mirror?.oledReceipts ?? [:]).filter { !interruptedSlots.contains($0.key) }
                         .mapValues(\.assetID)
                     var generator = SystemRandomNumberGenerator()
-                    guard let target = OledRotationChoice.choose(choices, slots: slots, current: current,
-                                                                 random: random, using: &generator) else {
-                        message = scope == .pair ? "两边一起的队列没有可用配对" : "所选队列没有可用动画"
+                    guard let target = OledRotationChoice.choose(choices, slots: matrixSlots, current: current,
+                                                                 random: random, avoidCurrent: interval == nil,
+                                                                 using: &generator) else {
+                        message = slot == nil && scope == .pair ? "两边一起的队列没有可用配对" : "所选队列没有可用动画"
                         break
                     }
-                    guard await applyMatrix(target, scope: scope, showAfterSync: false) else { break }
+                    let show = slot != nil && !isInteractionActive && !isRotating
+                    guard await applyMatrix(target, scope: scope, showAfterSync: show) else { break }
                 } else if device == nil || interval == nil {
                     break
                 }

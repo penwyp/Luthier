@@ -85,8 +85,12 @@ struct LightingWorkspace: View {
         .init(mode: page == .frames ? .keyframeClip : shader, primary: studio.lightPrimary,
               secondary: studio.lightSecondary, speed: speed, clip: clip, brightness: brightness)
     }
+    private var showsRotation: Bool {
+        studio.lightingRotating && (page != .frames || canvasPlayback)
+    }
+
     private var canvasBrightness: Binding<Double> {
-        if studio.playback == .playing(PlaybackSource(liveSettings)) {
+        if showsRotation || studio.playback == .playing(PlaybackSource(liveSettings)) {
             return Binding(get: { studio.directBrightness }, set: { studio.setDirectBrightness($0) })
         }
         return $brightness
@@ -106,13 +110,8 @@ struct LightingWorkspace: View {
         StudioWorkspace {
             toolbar(template)
         } stage: {
-            VStack(spacing: 10) {
-                if page == .oled, let spec = template.oled, let roles = studio.matrixSlots {
-                    OledQueueCards(studio: studio, spec: spec, standby: roles.a, trigger: roles.b)
-                }
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animatesCanvas)) { timeline in
-                    KeyboardStage(studio: studio, template: template, canvas: canvas(template, now: timeline.date))
-                }
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animatesCanvas)) { timeline in
+                KeyboardStage(studio: studio, template: template, canvas: canvas(template, now: timeline.date))
             }
         } workbench: {
             if page == .oled, let spec = template.oled, spec.kind != .dotMatrix {
@@ -122,6 +121,9 @@ struct LightingWorkspace: View {
         } inspector: {
             if page == .oled, let spec = template.oled {
                 VStack(alignment: .leading, spacing: 12) {
+                    if let roles = studio.matrixSlots {
+                        OledQueueCards(studio: studio, spec: spec, standby: roles.a, trigger: roles.b, stacked: true)
+                    }
                     OledInspector(studio: studio, spec: spec)
                 }
                 .modifier(OledPreviewBinding(studio: studio, spec: spec))
@@ -223,7 +225,7 @@ struct LightingWorkspace: View {
     }
 
     private var animatesCanvas: Bool {
-        guard workspaceVisible, studio.shouldAnimateUI else { return false }
+        guard workspaceVisible, studio.shouldAnimateUI, !showsRotation else { return false }
         if page == .onboard { return effect?.descriptor.hasSpeed == true }
         if studio.playback == .playing(PlaybackSource(liveSettings)) { return false }
         return page == .live || (page == .frames && canvasPlayback)
@@ -232,7 +234,9 @@ struct LightingWorkspace: View {
     private func canvas(_ template: KeyboardTemplate, now: Date) -> KeycapCanvas {
         let settings = liveSettings
         let colors: [String: RGB]
-        if page == .frames && clip == nil {
+        if showsRotation {
+            colors = studio.liveColors
+        } else if page == .frames && clip == nil {
             colors = PerKeyShader.render(time: 0, layout: template.layout, events: [], mode: shader,
                                          primary: settings.primary, secondary: settings.secondary, speed: speed, brightness: brightness)
         } else if page == .frames && !canvasPlayback {
@@ -651,8 +655,106 @@ struct LightingWorkspace: View {
                     }
                 }
             }
+            if studio.directMaxFPS != nil {
+                LightingRotationControls(studio: studio, speed: speed, brightness: brightness)
+            }
             if page == .frames { patterns(template.layout) }
         }
+    }
+}
+
+private struct LightingRotationControls: View {
+    @Environment(\.studioTheme) private var theme
+    @State private var editing = false
+    @Bindable var studio: StudioModel
+    let speed: Double
+    let brightness: Double
+
+    var body: some View {
+        let running = studio.lightingRotating
+        let count = studio.lightingRotationChoices.count
+        let plan = studio.visibleLightingRotationPlan
+        let blocker = MacLightingRotationSettings.timerBlocker(candidateCount: count, canPlayDirect: studio.canPlayDirect)
+        ThemedCollapsibleSection("动画轮播", icon: "repeat", status: running ? "已开启" : nil, active: running) {
+            Button("管理轮播 · \(count) 项", systemImage: "list.number") { editing = true }
+                .oledToolButton().disabled(running)
+            if running {
+                HStack {
+                    if let date = studio.nextLightingRotationDate {
+                        Text("下次切换").font(.caption)
+                        Text(date, style: .time).font(.caption.monospacedDigit())
+                    }
+                    Spacer()
+                    Button("停止轮播", systemImage: "stop.fill") { studio.stopLightingRotation() }
+                        .oledToolButton()
+                }
+            } else {
+                HStack {
+                    OledToolSegments(options: [false, true], selection: $studio.lightingRotationDraft.random) {
+                        $0 ? "随机" : "顺序"
+                    }.frame(width: 107)
+                    Spacer(minLength: 0)
+                    Menu {
+                        ForEach(MacLightingRotationSettings.intervals, id: \.self) { seconds in
+                            Button(interval(seconds)) { studio.lightingRotationDraft.seconds = seconds }
+                        }
+                    } label: {
+                        OledToolMenuLabel(title: interval(plan.seconds), icon: "clock")
+                    }.oledToolMenu()
+                }
+                Text(blocker ?? (plan.random ? "每次独立真随机 · 开启后立即抽取" : "按名单顺序 · 开启后先换一次"))
+                    .font(.caption).foregroundStyle(theme.muted)
+                HStack {
+                    Button("换一次") { studio.runLightingRotation(timed: false, speed: speed, brightness: brightness) }
+                        .oledToolButton().disabled(!studio.canPlayDirect || count == 0)
+                    Button("开始轮播", systemImage: "timer") {
+                        studio.runLightingRotation(timed: true, speed: speed, brightness: brightness)
+                    }.oledToolButton(.primary).disabled(blocker != nil)
+                }
+            }
+        }
+        .sheet(isPresented: $editing) { roster }
+    }
+
+    private func interval(_ seconds: Int) -> String {
+        seconds.isMultiple(of: 60) ? "每 \(seconds / 60) 分钟" : "每 \(seconds) 秒"
+    }
+
+    private var roster: some View {
+        let selected = studio.lightingRotationChoices
+        let others = studio.availableLightingRotationSources.filter { !selected.contains($0) }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("灯光轮播 · \(selected.count) 项").font(.headline)
+                Spacer()
+                Button("完成") { editing = false }.oledToolButton(.primary).keyboardShortcut(.defaultAction)
+            }
+            Text("勾选动画加入名单，使用箭头调整顺序。").font(.caption).foregroundStyle(theme.muted)
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(selected + others) { source in
+                        let index = selected.firstIndex(of: source)
+                        HStack {
+                            Toggle(studio.playbackName(source), isOn: Binding(
+                                get: { index != nil }, set: { _ in studio.toggleLightingRotationItem(source) }
+                            )).toggleStyle(.checkbox).lineLimit(1)
+                            Spacer()
+                            if let index {
+                                ForEach([-1, 1], id: \.self) { offset in
+                                    StudioChip(title: "", icon: offset < 0 ? "arrow.up" : "arrow.down", compact: true) {
+                                        studio.moveLightingRotationItem(at: index, by: offset)
+                                    }
+                                    .disabled(!selected.indices.contains(index + offset))
+                                    .accessibilityLabel(offset < 0 ? "上移" : "下移")
+                                }
+                            }
+                        }.padding(8).inspectorCard(theme, selected: index != nil)
+                    }
+                }
+            }
+        }
+        .padding(18).frame(width: 420, height: 430)
+        .foregroundStyle(theme.text).background(theme.surface)
     }
 }
 
@@ -723,7 +825,9 @@ private struct LightingSyncBindings: ViewModifier {
     }
 
     private func syncLive() {
-        if page == .live { studio.updateLighting(liveSettings) }
+        guard page == .live else { return }
+        if studio.lightingRotating { studio.updateLightingRotationParameters(speed: speed) }
+        else { studio.updateLighting(liveSettings) }
     }
 }
 

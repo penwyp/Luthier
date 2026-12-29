@@ -5,6 +5,25 @@ struct OledPlaylist: Codable, Equatable {
     var assetIDs: [String] = []
     var stillSeconds = 3
     var slot = ""
+    var random = false
+    var lastSyncedAssetIDs: [String]? = nil
+
+    static func nextPreviewIndex<R: RandomNumberGenerator>(current: Int, count: Int, random: Bool,
+                                                          using rng: inout R) -> Int {
+        TrueRandomPicker.pick(from: Array(0..<count), currentIndex: current, random: random,
+                              avoidCurrent: false, using: &rng) ?? 0
+    }
+}
+
+extension OledPlaylist {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        assetIDs = try values.decodeIfPresent([String].self, forKey: .assetIDs) ?? []
+        stillSeconds = try values.decodeIfPresent(Int.self, forKey: .stillSeconds) ?? 3
+        slot = try values.decodeIfPresent(String.self, forKey: .slot) ?? ""
+        random = try values.decodeIfPresent(Bool.self, forKey: .random) ?? false
+        lastSyncedAssetIDs = try values.decodeIfPresent([String].self, forKey: .lastSyncedAssetIDs)
+    }
 }
 
 enum OledQueueOrder {
@@ -78,7 +97,12 @@ extension StudioModel {
         guard let key = displayPreferenceKey, template?.oled?.slots.contains(where: { $0.id == list.slot }) == true else {
             return
         }
-        if playlistLockedForRotation(list.slot), list != storedPlaylist(for: list.slot) {
+        let stored = storedPlaylist(for: list.slot)
+        var list = list
+        if list.assetIDs != stored.assetIDs || list.stillSeconds != stored.stillSeconds || list.random != stored.random {
+            list.lastSyncedAssetIDs = nil
+        }
+        if playlistLockedForRotation(list.slot), list != stored {
             message = "这条队列正在轮换。停止定时后再修改。"
             return
         }
@@ -136,7 +160,18 @@ extension StudioModel {
     }
 
     func playbackPlan(for spec: DisplaySpec, slot: String? = nil) -> OledPlaybackPlan {
-        let list = storedPlaylist(for: slot ?? selectedPlaylistSlot)
+        playbackPlan(storedPlaylist(for: slot ?? selectedPlaylistSlot), spec: spec)
+    }
+
+    func syncedPlaybackPlan(for spec: DisplaySpec, slot: String? = nil) -> OledPlaybackPlan {
+        var list = storedPlaylist(for: slot ?? selectedPlaylistSlot)
+        if list.random, let order = list.lastSyncedAssetIDs, order.sorted() == list.assetIDs.sorted() {
+            list.assetIDs = order
+        }
+        return playbackPlan(list, spec: spec)
+    }
+
+    private func playbackPlan(_ list: OledPlaylist, spec: DisplaySpec) -> OledPlaybackPlan {
         let lookup = Dictionary(uniqueKeysWithValues: displayAssets.map { ($0.id, $0) })
         return .init(list.assetIDs.compactMap { lookup[$0] }, spec: spec, stillSeconds: list.stillSeconds)
     }

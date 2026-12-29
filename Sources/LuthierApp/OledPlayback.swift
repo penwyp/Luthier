@@ -20,6 +20,7 @@ struct OledPlaybackSection: View {
                     .font(.caption).foregroundStyle(theme.muted)
             } else {
                 PlaybackControls(studio: studio, plan: plan)
+                    .disabled(studio.playlistLockedForRotation(studio.selectedPlaylistSlot))
             }
         }
     }
@@ -51,8 +52,11 @@ private struct PlaybackControls: View {
     var body: some View {
         @Bindable var studio = studio
         let slot = studio.oledPlaylist.slot
-        let synced = studio.hasUploadReceipt(for: plan, in: slot)
-        let receipt = plan.receipt
+        let written = studio.syncedPlaybackPlan(for: plan.spec, slot: slot)
+        let synced = studio.hasUploadReceipt(for: written, in: slot)
+        let random = studio.oledPlaylist.random && plan.assets.count > 1
+        let title = random ? (synced ? "重新随机同步并显示" : "随机整列同步并显示") : (synced ? "播放已同步队列" : "整列同步并显示")
+        let receipt = written.receipt
         let job = studio.syncJob?.items.first { $0.slotID == slot && $0.assetID == receipt?.assetID }
         let saving = plan.assets.contains { studio.unsavedPixels[$0.id] != nil || studio.recipeSaveTasks[$0.id] != nil }
         VStack(alignment: .leading, spacing: 8) {
@@ -66,7 +70,13 @@ private struct PlaybackControls: View {
                             .labelsHidden().controlSize(.small)
                     }
                 }
-                Text("按序循环 · 每段动画播放一轮").foregroundStyle(theme.muted)
+                HStack(spacing: 4) {
+                    Text(random ? "真随机重排写入" : "按序循环 · 每段一轮").foregroundStyle(theme.muted)
+                    Spacer(minLength: 0)
+                    OledToolSegments(options: [false, true], selection: $studio.oledPlaylist.random) {
+                        $0 ? "随机" : "顺序"
+                    }.frame(width: 96)
+                }
             } else {
                 Text(plan.frameCount == 1 ? "单图持续显示" : "单段动画循环播放").foregroundStyle(theme.muted)
             }
@@ -91,7 +101,7 @@ private struct PlaybackControls: View {
             } else if studio.isUploading, job != nil {
                 Text("正在同步\(studio.playbackRoleTitle(slot))…").foregroundStyle(theme.accentText)
             } else if synced {
-                Text((studio.demo ? "演示已同步" : "已同步") + " · 可直接显示，无需上传")
+                Text((studio.demo ? "演示已同步" : "已同步") + (random ? " · 再次同步将重新抽取顺序" : " · 可直接显示，无需上传"))
                     .foregroundStyle(theme.accentText)
             } else {
                 let state = studio.interruptedSlots.contains(slot) ? "中断需重传" : status(job?.state)
@@ -100,7 +110,7 @@ private struct PlaybackControls: View {
             if studio.isRotating || studio.isInteractionActive || (studio.dualSlotEnabled && plan.spec.slots.count > 1) {
                 Text("整列同步并显示会退出按键触发或交替显示").foregroundStyle(theme.muted)
             }
-            Button(synced ? "播放已同步队列" : "整列同步并显示", systemImage: "play.fill") {
+            Button(title, systemImage: "play.fill") {
                 studio.syncOledPlaylist()
                 onPlay()
             }
@@ -200,7 +210,10 @@ struct OledPlaylistSheet: View {
                               steps: plan.timelines[index],
                               playing: playing && studio.shouldAnimateUI && plan.frameCount > 1,
                               loop: plan.assets.count == 1, image: $image) {
-                    current = (index + 1) % plan.assets.count
+                    var rng = SystemRandomNumberGenerator()
+                    current = OledPlaylist.nextPreviewIndex(current: index, count: plan.assets.count,
+                                                            random: studio.oledPlaylist.random, using: &rng)
+                    revision = UUID()
                 }.id(index).id(revision)
             } else {
                 Text("等待素材").foregroundStyle(.white.opacity(0.65))

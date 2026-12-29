@@ -1,7 +1,7 @@
 import Foundation
 import KeyboardKit
 
-public enum PerKeyShaderMode: String, Sendable, CaseIterable {
+public enum PerKeyShaderMode: String, Codable, Sendable, CaseIterable {
     case paint, auroraWave, prismRainbow, breathingGlow, typingRipple, cyberRain, keyframeClip
 }
 

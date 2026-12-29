@@ -1,5 +1,18 @@
 import Foundation
 
+enum TrueRandomPicker {
+    static func pick<Item, R: RandomNumberGenerator>(from items: [Item], currentIndex: Int?, random: Bool,
+                                                      avoidCurrent: Bool, using rng: inout R) -> Item? {
+        guard items.count > 1 else { return items.first }
+        if !random { return items[currentIndex.map { ($0 + 1) % items.count } ?? 0] }
+        if avoidCurrent, let index = currentIndex {
+            let pick = Int.random(in: 0..<(items.count - 1), using: &rng)
+            return items[pick < index ? pick : pick + 1]
+        }
+        return items.randomElement(using: &rng)
+    }
+}
+
 enum OledMatrixScope: String, Codable, CaseIterable, Identifiable {
     case a, b, pair
     var id: Self { self }
@@ -25,6 +38,7 @@ struct OledMatrixRotationSettings: Codable, Equatable {
     var scope: OledMatrixScope = .pair
     var random = false
     var minutes = 5
+    var slot: String? = nil
 
     var normalized: Self {
         var plan = self
@@ -104,6 +118,7 @@ enum OledMatrixSelection {
 /// A single clip has no partner and does not need a synthetic matrix row.
 /// A pair never draws its two clips independently.
 enum OledRotationChoice: Equatable {
+    case single(slot: String, assetID: String)
     case standby(String)
     case trigger(String)
     case pair(OledAssetPair)
@@ -117,7 +132,16 @@ enum OledRotationChoice: Equatable {
     }
 
     func targets(_ slots: (a: String, b: String)) -> [(slot: String, id: String)] {
-        switch self {
+        targets(matrixSlots: slots)
+    }
+
+    func targets(matrixSlots slots: (a: String, b: String)?) -> [(slot: String, id: String)] {
+        guard let slots else {
+            if case let .single(slot, id) = self { return [(slot, id)] }
+            return []
+        }
+        return switch self {
+        case let .single(slot, id): [(slot, id)]
         case .standby(let id): [(slots.a, id)]
         case .trigger(let id): [(slots.b, id)]
         case .pair(let row): [(slots.a, row.a), (slots.b, row.b)]
@@ -127,11 +151,16 @@ enum OledRotationChoice: Equatable {
     /// Keep the first occurrence for timed changes. A stitched playlist still plays its repeats.
     static func clips(_ ids: [String], scope: OledMatrixScope, eligible: Set<String>) -> [Self] {
         guard scope != .pair else { return [] }
+        return distinct(ids, eligible: eligible).map { scope == .a ? .standby($0) : .trigger($0) }
+    }
+
+    static func slotClips(_ ids: [String], slot: String, eligible: Set<String>) -> [Self] {
+        distinct(ids, eligible: eligible).map { .single(slot: slot, assetID: $0) }
+    }
+
+    private static func distinct(_ ids: [String], eligible: Set<String>) -> [String] {
         var seen = Set<String>()
-        return ids.compactMap { id in
-            guard eligible.contains(id), seen.insert(id).inserted else { return nil }
-            return scope == .a ? .standby(id) : .trigger(id)
-        }
+        return ids.filter { eligible.contains($0) && seen.insert($0).inserted }
     }
 
     static func pairs(_ rows: [OledAssetPair], eligible: Set<String>) -> [Self] {
@@ -144,16 +173,14 @@ enum OledRotationChoice: Equatable {
         }
     }
 
-    static func choose<R: RandomNumberGenerator>(_ choices: [Self], slots: (a: String, b: String),
-                                                  current: [String: String], random: Bool, using rng: inout R) -> Self? {
-        guard choices.count > 1 else { return choices.first }
+    static func choose<R: RandomNumberGenerator>(_ choices: [Self], slots: (a: String, b: String)?,
+                                                  current: [String: String], random: Bool, avoidCurrent: Bool = false,
+                                                  using rng: inout R) -> Self? {
         let index = choices.firstIndex { choice in
-            choice.targets(slots).allSatisfy { current[$0.slot] == $0.id }
+            let targets = choice.targets(matrixSlots: slots)
+            return !targets.isEmpty && targets.allSatisfy { current[$0.slot] == $0.id }
         }
-        if !random { return choices[index.map { ($0 + 1) % choices.count } ?? 0] }
-        // Uniform sampling without rejection: omit only the item currently on the keyboard.
-        guard let index else { return choices.randomElement(using: &rng) }
-        let pick = Int.random(in: 0..<(choices.count - 1), using: &rng)
-        return choices[pick < index ? pick : pick + 1]
+        return TrueRandomPicker.pick(from: choices, currentIndex: index, random: random,
+                                     avoidCurrent: avoidCurrent, using: &rng)
     }
 }

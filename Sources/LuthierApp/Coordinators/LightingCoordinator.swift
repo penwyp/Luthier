@@ -2,12 +2,53 @@ import Foundation
 import KeyboardKit
 import LightingEngine
 
-enum PlaybackSource: Equatable {
+enum PlaybackSource: Codable, Hashable, Identifiable {
     case shader(PerKeyShaderMode), clip(UUID)
+
+    var id: String {
+        switch self {
+        case let .shader(mode): "shader:\(mode.rawValue)"
+        case let .clip(uuid): "clip:\(uuid.uuidString)"
+        }
+    }
 
     init(_ settings: LightingScheduler.Settings) {
         if settings.mode == .keyframeClip, let clip = settings.clip { self = .clip(clip.id) }
         else { self = .shader(settings.mode) }
+    }
+}
+
+struct MacLightingRotationSettings: Codable, Equatable {
+    static let intervals = [10, 30, 60, 180, 300, 600]
+    var items: [PlaybackSource] = []
+    var random = false
+    var seconds = 60
+
+    var normalized: Self {
+        var plan = self
+        plan.seconds = max(10, min(600, seconds))
+        return plan
+    }
+
+    static func choose<R: RandomNumberGenerator>(_ choices: [PlaybackSource], current: PlaybackSource?,
+                                                  random: Bool, avoidCurrent: Bool, using rng: inout R) -> PlaybackSource? {
+        TrueRandomPicker.pick(from: choices, currentIndex: current.flatMap { choices.firstIndex(of: $0) },
+                              random: random, avoidCurrent: avoidCurrent, using: &rng)
+    }
+
+    static func timerBlocker(candidateCount: Int, canPlayDirect: Bool) -> String? {
+        if !canPlayDirect { return "键盘暂不可播放，请检查连接或等待当前操作完成。" }
+        if candidateCount < 2 { return "至少加入两项动画才能开启轮播。" }
+        return nil
+    }
+}
+
+extension MacLightingRotationSettings {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        items = try values.decodeIfPresent([PlaybackSource].self, forKey: .items) ?? []
+        random = try values.decodeIfPresent(Bool.self, forKey: .random) ?? false
+        seconds = try values.decodeIfPresent(Int.self, forKey: .seconds) ?? 60
     }
 }
 
@@ -518,10 +559,12 @@ extension StudioModel {
     func setDirectBrightness(_ value: Double) {
         guard directState == .running else { return }
         directBrightness = min(1, max(0, value))
+        if lightingRotating { lightingRotationBrightness = directBrightness }
         Task { await lighting.setBrightness(directBrightness) }
     }
 
     func stopLighting() {
+        stopLightingRotation()
         perform(allowed: [.directLighting, .restoringLighting]) {
             try await self.returnLighting()
             await self.refreshStatus()
@@ -529,6 +572,7 @@ extension StudioModel {
     }
 
     func returnLighting() async throws {
+        stopLightingRotation()
         guard isDirect else { return }
         // Ignore late frames and the scheduler's stopped readback. The caller
         // owns the next HID operation and refreshes the resulting state.
@@ -584,7 +628,13 @@ extension StudioModel {
     }
 
     func deleteClip(_ id: UUID) {
+        guard let clip = clips.first(where: { $0.id == id }) else { return }
         clips.removeAll { $0.id == id }
+        lightingRotationDrafts[clip.templateID]?.items.removeAll { $0 == .clip(id) }
+        if lightingRotating {
+            if playback == .playing(.clip(id)) { stopLighting() }
+            else if lightingRotationChoices.count < 2 { stopLightingRotation() }
+        }
         scheduleClipSave()
     }
 
@@ -627,5 +677,131 @@ extension StudioModel {
                 if !Task.isCancelled { effectReadPending = false }
             } catch { return }
         }
+    }
+}
+
+@MainActor
+extension StudioModel {
+    var canPlayDirect: Bool {
+        canWriteHardware && directMaxFPS != nil && (directState == .stopped || directState == .running)
+    }
+
+    var lightingRotationDraft: MacLightingRotationSettings {
+        get { (template.flatMap { lightingRotationDrafts[$0.id] } ?? .init()).normalized }
+        set {
+            guard !lightingRotating, let id = template?.id else { return }
+            lightingRotationDrafts[id] = newValue.normalized
+        }
+    }
+
+    var visibleLightingRotationPlan: MacLightingRotationSettings {
+        lightingRotationSettings ?? lightingRotationDraft
+    }
+
+    var availableLightingRotationSources: [PlaybackSource] {
+        let shaders = PerKeyShaderMode.allCases.filter { $0 != .paint && $0 != .keyframeClip }
+        return shaders.map(PlaybackSource.shader) + clips.filter { $0.templateID == template?.id }.map { .clip($0.id) }
+    }
+
+    private func validLightingSources(_ items: [PlaybackSource]) -> [PlaybackSource] {
+        var available = Set(availableLightingRotationSources)
+        return items.filter { available.remove($0) != nil }
+    }
+
+    var lightingRotationChoices: [PlaybackSource] {
+        validLightingSources(visibleLightingRotationPlan.items)
+    }
+
+    func toggleLightingRotationItem(_ source: PlaybackSource) {
+        guard !lightingRotating, availableLightingRotationSources.contains(source) else { return }
+        var items = lightingRotationChoices
+        if let index = items.firstIndex(of: source) { items.remove(at: index) }
+        else { items.append(source) }
+        lightingRotationDraft.items = items
+    }
+
+    func moveLightingRotationItem(at index: Int, by offset: Int) {
+        guard !lightingRotating else { return }
+        var items = lightingRotationChoices
+        if OledQueueOrder.move(&items, at: index, by: offset) { lightingRotationDraft.items = items }
+    }
+
+    private func rotationSettings(for source: PlaybackSource) -> LightingScheduler.Settings? {
+        var settings = LightingScheduler.Settings(mode: .keyframeClip, primary: lightPrimary, secondary: lightSecondary,
+                                                  speed: lightingRotationSpeed, brightness: lightingRotationBrightness)
+        switch source {
+        case let .shader(mode): settings.mode = mode
+        case let .clip(id):
+            guard let clip = clips.first(where: { $0.id == id && $0.templateID == template?.id }) else { return nil }
+            settings.clip = clip
+        }
+        return settings
+    }
+
+    func updateLightingRotationParameters(speed: Double) {
+        guard lightingRotating else { return }
+        lightingRotationSpeed = speed
+        guard case let .playing(source) = playback, let settings = rotationSettings(for: source) else { return }
+        updateLighting(settings)
+    }
+
+    func runLightingRotation(timed: Bool, speed: Double, brightness: Double) {
+        guard !lightingRotating else { return }
+        let draft = lightingRotationDraft
+        changeLightingRotation(items: draft.items, random: draft.random, every: timed ? draft.seconds : nil,
+                               speed: speed, brightness: brightness)
+    }
+
+    func changeLightingRotation(items: [PlaybackSource], random: Bool, every seconds: Int?,
+                                speed: Double, brightness: Double) {
+        let choices = validLightingSources(items)
+        guard canPlayDirect, choices.count >= (seconds == nil ? 1 : 2), let id = template?.id else { return }
+        stopLightingRotation()
+        let selected = selection
+        let plan = MacLightingRotationSettings(items: choices, random: random, seconds: seconds ?? 60).normalized
+        lightingRotationSpeed = speed
+        lightingRotationBrightness = directState == .running ? directBrightness : brightness
+        if seconds != nil {
+            lightingRotationDraft = plan
+            lightingRotationSettings = plan
+        }
+        lightingRotationTask = Task { [weak self] in
+            while !Task.isCancelled, self?.selection == selected, self?.template?.id == id {
+                self?.nextLightingRotationDate = nil
+                guard await self?.playNextLightingItem(plan, timed: seconds != nil) == true,
+                      !Task.isCancelled, seconds != nil else { break }
+                self?.nextLightingRotationDate = Date().addingTimeInterval(Double(plan.seconds))
+                do { try await Task.sleep(for: .seconds(plan.seconds)) } catch { break }
+                guard self?.directState == .running else { break }
+            }
+            if !Task.isCancelled { self?.stopLightingRotation() }
+        }
+    }
+
+    private func playNextLightingItem(_ plan: MacLightingRotationSettings, timed: Bool) async -> Bool {
+        let choices = validLightingSources(plan.items)
+        guard canPlayDirect, !timed || choices.count >= 2 else { return false }
+        let current: PlaybackSource? = if case let .playing(source) = playback { source } else { nil }
+        var rng = SystemRandomNumberGenerator()
+        guard let target = MacLightingRotationSettings.choose(choices, current: current, random: plan.random,
+                                                              avoidCurrent: !timed, using: &rng),
+              let settings = rotationSettings(for: target) else { return false }
+        if directState == .running {
+            let token = lightingToken
+            await lighting.update(settings, preservingBrightness: true)
+            guard lightingToken == token, directState == .running else { return false }
+            playback = .playing(target)
+        } else {
+            startLighting(settings)
+            await operationTask?.value
+        }
+        return directState == .running && playback == .playing(target)
+    }
+
+    func stopLightingRotation() {
+        lightingRotationTask?.cancel()
+        lightingRotationTask = nil
+        lightingRotationSettings = nil
+        nextLightingRotationDate = nil
     }
 }

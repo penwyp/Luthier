@@ -7,6 +7,8 @@ import SwiftUI
 import Testing
 @testable import LuthierApp
 
+// AppKit snapshots share the main run loop with the simulated device timers.
+@Suite(.serialized)
 @MainActor
 struct AdaptiveWorkspaceRenderTests {
     @Test(.serialized, arguments: AppTheme.allCases)
@@ -87,6 +89,11 @@ struct AdaptiveWorkspaceRenderTests {
             for asset in studio.displayAssets { _ = try await studio.posters.poster(asset, spec: spec) }
             try await check(OledPlaybackSection(studio: studio, spec: spec), theme, "屏幕播放-\(title)", 306, 296)
             try await check(OledPlaylistSheet(studio: studio, spec: spec), theme, "播放列表-\(title)", 708, 524)
+            studio.oledPlaylist.random = true
+            try await check(OledPlaybackSection(studio: studio, spec: spec), theme, "随机播放-\(title)", 306, 296)
+            if spec.kind == .dotMatrix {
+                try await check(OledTimedReplacement(studio: studio, editsRoster: true), theme, "点阵轮播", 760, 490)
+            }
         }
     }
 
@@ -184,7 +191,7 @@ struct AdaptiveWorkspaceRenderTests {
         #expect(studio.slotAssignments == ["A": a.id])
         #expect(studio.matrixRotationTask == nil)
         #expect(after.flashSaves == before.flashSaves)
-        #expect(OledAssetWorkspaceSection.available(hasPairSlots: studio.matrixSlots != nil) == [.library, .rotation])
+        #expect(OledAssetWorkspaceSection.available(hasRotationSlots: studio.hasRotationSlots) == [.library, .rotation])
         studio.requestOledAssetManager()
         #expect(studio.consumeOledAssetManagerRequest())
         #expect(!studio.consumeOledAssetManagerRequest())
@@ -195,7 +202,10 @@ struct AdaptiveWorkspaceRenderTests {
         let singleChoice = StudioModel.DeviceChoice(id: UUID(), device: try SimulatedDevice(template: single))
         studio.choices = [singleChoice]
         studio.selection = singleChoice.id
-        #expect(OledAssetWorkspaceSection.available(hasPairSlots: studio.matrixSlots != nil) == [.library])
+        #expect(studio.matrixSlots == nil && studio.hasRotationSlots)
+        #expect(OledAssetWorkspaceSection.available(hasRotationSlots: studio.hasRotationSlots) == [.library, .rotation])
+        #expect(OledAssetWorkspaceSection.available(hasRotationSlots: false) == [.library])
+        try await check(OledTimedReplacement(studio: studio, editsRoster: true), theme, "OLED 单槽轮播", 760, 490)
         let singleSpec = try #require(single.oled)
         try await check(OledAssetWorkspace(studio: studio, spec: singleSpec, close: {}),
                         theme, "OLED 单槽素材库", 1110, 660)

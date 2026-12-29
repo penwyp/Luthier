@@ -27,6 +27,84 @@ struct OledPlaylistTests {
         try await test(studio, device, spec)
     }
 
+    @Test func legacyOrderAndIndependentPreviewDraws() throws {
+        let data = Data(#"{"slot":"A","assetIDs":["x","y"],"stillSeconds":2}"#.utf8)
+        let list = try JSONDecoder().decode(OledPlaylist.self, from: data)
+        #expect(list == .init(assetIDs: ["x", "y"], stillSeconds: 2, slot: "A"))
+        var rng = FixedRotationRNG(value: .max)
+        #expect(OledPlaylist.nextPreviewIndex(current: 1, count: 2, random: false, using: &rng) == 0)
+        #expect(OledPlaylist.nextPreviewIndex(current: 1, count: 2, random: true, using: &rng) == 1)
+    }
+
+    @Test func randomizedUploadPreservesRosterAndFrameCount() async throws {
+        try await withDevice("sim.qmk-8layer-mono") { studio, device, spec in
+            let slot = studio.selectedPlaylistSlot
+            let ids = [studio.assets[0].id, studio.assets[1].id, studio.assets[0].id]
+            studio.oledPlaylist = .init(assetIDs: ids, slot: slot, random: true)
+            for _ in 0..<2 {
+                studio.syncOledPlaylist()
+                await studio.uploadTask?.value
+                let drawn = try #require(studio.oledPlaylist.lastSyncedAssetIDs)
+                #expect(drawn.sorted() == ids.sorted())
+                let plan = studio.syncedPlaybackPlan(for: spec)
+                #expect(plan.assets.map(\.id) == drawn)
+                #expect(studio.playbackPlan(for: spec).assets.map(\.id) == ids)
+                let uploaded = try #require(await device.snapshot().oledSlots[slot])
+                #expect(uploaded.frames.count == studio.playbackPlan(for: spec).frameCount)
+                #expect(uploaded.receipt == plan.receipt && studio.isOledSynced(slot))
+            }
+            studio.oledPlaylist.stillSeconds += 1
+            #expect(studio.oledPlaylist.lastSyncedAssetIDs == nil && !studio.isOledSynced(slot))
+        }
+    }
+
+    @Test(arguments: ["sim.qmk-8layer-mono", "vgn.v98pro-v4-1k.ansi"])
+    func independentSlotRotation(_ id: String) async throws {
+        try await withDevice(id) { studio, device, spec in
+            defer { studio.stopMatrixRotation() }
+            let slot = try #require(spec.slots.last?.id)
+            let ids = Array(studio.displayAssets.prefix(2).map(\.id))
+            try #require(ids.count == 2)
+            studio.appendToPlaylist(ids + [ids[0]], slot: slot)
+            studio.matrixRotationDraft.slot = slot
+            #expect(studio.matrixSlots == nil && studio.canApplyRotation && !studio.canApplyMatrix)
+            #expect(studio.rotationChoices(for: studio.matrixRotationDraft) == ids.map { .single(slot: slot, assetID: $0) })
+            for random in [false, true] {
+                studio.matrixRotationDraft.random = random
+                studio.runVisibleMatrixRotationPlan(timed: true)
+                #expect(studio.matrixRotationSettings?.slot == slot && studio.playlistLockedForRotation(slot))
+                studio.removeFromPlaylist(at: 0, slot: slot)
+                #expect(studio.playlist(for: slot).assetIDs == ids + [ids[0]])
+                let deadline = ContinuousClock.now + .seconds(5)
+                while studio.matrixRotating && studio.nextMatrixRotationDate == nil && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                try #require(studio.nextMatrixRotationDate != nil)
+                #expect(studio.activeOledSlot == slot && studio.isOledSynced(slot))
+                let current = try #require(await device.snapshot().oledSlots[slot]?.receipt?.assetID)
+                #expect(random ? ids.contains(current) : current == ids[0])
+                studio.stopMatrixRotation()
+                #expect(!studio.playlistLockedForRotation(slot))
+                studio.runVisibleMatrixRotationPlan(timed: false)
+                await studio.matrixRotationTask?.value
+                let next = try #require(await device.snapshot().oledSlots[slot]?.receipt?.assetID)
+                #expect(ids.contains(next) && next != current)
+            }
+            if spec.nativePresets > 0 {
+                let before = await device.snapshot()
+                studio.showNative(0)
+                await studio.operationTask?.value
+                #expect(studio.activeOledSlot == nil)
+                let current = try #require(before.oledSlots[slot]?.receipt?.assetID)
+                studio.oledPlaylist = .init(assetIDs: [current], slot: slot)
+                studio.runVisibleMatrixRotationPlan(timed: false)
+                await studio.matrixRotationTask?.value
+                #expect(studio.activeOledSlot == slot && studio.currentOledSyncSlotIDs.isEmpty)
+                #expect(await device.snapshot().oledSlots == before.oledSlots)
+            }
+        }
+    }
+
     @Test func useAnimationNowDoesNotWriteFlashOrChangeQueues() async throws {
         try await withDevice("asus.rog.azoth-extreme-se.ansi") { studio, device, _ in
             await studio.refreshStatus()

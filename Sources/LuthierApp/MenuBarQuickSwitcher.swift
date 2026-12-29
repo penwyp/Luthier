@@ -23,6 +23,13 @@ struct MenuBarQuickSwitcher: View {
                 group {
                     if !studio.dynamicEffectDescriptors.isEmpty { effectMenu }
                     backlight
+                    if studio.lightingRotating {
+                        HStack {
+                            Label("灯光轮播中", systemImage: "repeat").foregroundStyle(theme.accentText)
+                            Spacer()
+                            StudioChip(title: "停止", icon: "stop.fill", compact: true) { studio.stopLightingRotation() }
+                        }
+                    }
                 }
             }
             if let oled = studio.template?.oled, studio.capability((any OledSlots).self) != nil {

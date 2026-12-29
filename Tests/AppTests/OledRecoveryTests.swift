@@ -88,6 +88,24 @@ struct OledRecoveryTests {
         }
     }
 
+    @Test func retryReusesRandomOrderWithoutDrawingAgain() async throws {
+        try await withDevice { studio, simulator, spec in
+            let ids = studio.assets.prefix(3).map(\.id)
+            studio.oledPlaylist = .init(assetIDs: ids, slot: "B", random: true)
+            studio.syncOledPlaylist()
+            let order = try #require(studio.oledPlaylist.lastSyncedAssetIDs)
+            let receipt = try #require(studio.syncedPlaybackPlan(for: spec).receipt)
+            try await cancelInFlight(studio, slot: "B")
+            studio.selectPlaylist("A")
+            try #require(studio.canRetryInterruptedSlot("B"))
+            studio.retryInterruptedSlot("B")
+            await studio.uploadTask?.value
+            #expect(studio.playlist(for: "B").lastSyncedAssetIDs == order)
+            #expect(await simulator.snapshot().oledSlots["B"]?.receipt == receipt)
+            #expect(studio.isOledSynced("B") && studio.interruptedSlots.isEmpty)
+        }
+    }
+
     @Test func reopenedModelRetriesRecordedQueueEvenWhenAnotherQueueIsSelected() async throws {
         try await withDevice { studio, simulator, spec in
             let still = studio.assets[0], other = studio.assets[1]

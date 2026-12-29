@@ -9,8 +9,8 @@ enum OledAssetWorkspaceSection: String, CaseIterable, Identifiable {
 
     var id: Self { self }
 
-    static func available(hasPairSlots: Bool) -> [Self] {
-        hasPairSlots ? allCases : [.library]
+    static func available(hasRotationSlots: Bool) -> [Self] {
+        hasRotationSlots ? allCases : [.library]
     }
 }
 
@@ -23,7 +23,7 @@ struct OledAssetWorkspace: View {
     @State private var preferredSection: OledAssetWorkspaceSection = .library
 
     private var sections: [OledAssetWorkspaceSection] {
-        OledAssetWorkspaceSection.available(hasPairSlots: studio.matrixSlots != nil)
+        OledAssetWorkspaceSection.available(hasRotationSlots: studio.hasRotationSlots)
     }
     private var section: OledAssetWorkspaceSection {
         sections.contains(preferredSection) ? preferredSection : .library
