@@ -100,6 +100,34 @@ struct OledQueueCards: View {
     }
 }
 
+struct OledRotationScopePicker: View {
+    @Environment(\.studioTheme) private var theme
+    let studio: StudioModel
+
+    var body: some View {
+        if let running = studio.matrixRotationSettings {
+            Label("运行中 · \(running.scope.title)", systemImage: "timer")
+                .font(.caption.weight(.semibold)).foregroundStyle(theme.accentText)
+                .lineLimit(1).frame(minHeight: 28)
+                .help("\(running.random ? "随机" : "顺序") · 每 \(running.minutes) 分钟")
+                .accessibilityIdentifier("oled-running-rotation")
+        } else {
+            Menu {
+                Picker("换哪些画面", selection: Binding(
+                    get: { studio.visibleMatrixRotationPlan.scope },
+                    set: { studio.matrixRotationDraft.scope = $0 }
+                )) {
+                    Text("两边一起").tag(OledMatrixScope.pair)
+                    Text("仅待机").tag(OledMatrixScope.a)
+                    Text("仅触发").tag(OledMatrixScope.b)
+                }
+            } label: {
+                OledToolMenuLabel(title: "换片范围：\(studio.visibleMatrixRotationPlan.scope.title)", icon: "rectangle.split.2x1")
+            }.oledToolMenu().accessibilityLabel("换哪些画面")
+        }
+    }
+}
+
 struct OledTimedReplacement: View {
     @Environment(\.studioTheme) private var theme
     let studio: StudioModel
@@ -113,76 +141,64 @@ struct OledTimedReplacement: View {
         let locked = running != nil
         let timerBlocker = OledMatrixRotationSettings.timerBlocker(candidateCount: count, canWrite: studio.canApplyMatrix)
         VStack(alignment: .leading, spacing: 8) {
-            if let running {
-                HStack {
-                    Label("正在运行 · \(running.scope.title)", systemImage: "timer")
-                        .font(.caption.weight(.semibold)).foregroundStyle(theme.accentText)
-                    Spacer(minLength: 4)
-                    Text("\(running.random ? "随机" : "顺序") · 每 \(running.minutes) 分钟")
-                        .font(.caption).foregroundStyle(theme.muted)
-                }
-                .accessibilityIdentifier("oled-running-rotation")
-            } else {
-                Menu {
-                    Picker("换哪些画面", selection: draftBinding(\.scope)) {
-                        Text("两边一起").tag(OledMatrixScope.pair)
-                        Text("仅待机").tag(OledMatrixScope.a)
-                        Text("仅触发").tag(OledMatrixScope.b)
-                    }
-                } label: { OledToolMenuLabel(title: "换片范围：\(plan.scope.title)", icon: "rectangle.split.2x1") }
-                .oledToolMenu().accessibilityLabel("换哪些画面")
-            }
-
             if editsRoster {
-                OledRotationRoster(studio: studio, scope: plan.scope, locked: locked || studio.isUploading)
+                OledRotationRoster(studio: studio, scope: plan.scope, locked: locked || studio.isUploading, showsScope: true)
                 Divider()
             } else {
+                OledRotationScopePicker(studio: studio)
                 Button("管理轮播 · \(count) 项可用", systemImage: "list.number") { showingEditor = true }
                     .oledToolButton()
                     .accessibilityIdentifier("oled-roster-add")
             }
 
+            let controls = editsRoster
+                ? AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
             if locked {
-                if let date = studio.nextMatrixRotationDate {
-                    HStack(spacing: 4) {
-                        Text("下次换片")
-                        Text(date, style: .time).monospacedDigit()
-                    }
-                    .font(.caption).foregroundStyle(theme.muted)
-                }
-                Button("停止轮播", systemImage: "stop.fill") { studio.stopMatrixRotation() }
-                    .oledToolButton()
-            } else {
-                HStack(spacing: 6) {
-                    OledToolSegments(options: [false, true], selection: draftBinding(\.random)) { $0 ? "随机" : "顺序" }
-                        .frame(width: 107)
-                        .accessibilityLabel("选择换片顺序")
-                    Spacer(minLength: 0)
-                    Menu {
-                        ForEach(OledMatrixRotationSettings.intervals, id: \.self) { value in
-                            Button {
-                                studio.matrixRotationDraft.minutes = value
-                            } label: {
-                                if plan.minutes == value { Label("每 \(value) 分钟", systemImage: "checkmark") }
-                                else { Text("每 \(value) 分钟") }
-                            }
+                controls {
+                    if let date = studio.nextMatrixRotationDate {
+                        HStack(spacing: 4) {
+                            Text("下次换片")
+                            Text(date, style: .time).monospacedDigit()
                         }
-                    } label: {
-                        OledToolMenuLabel(title: "每 \(plan.minutes) 分钟", icon: "clock")
+                        .font(.caption).foregroundStyle(theme.muted)
                     }
-                    .oledToolMenu()
+                    if editsRoster { Spacer(minLength: 0) }
+                    Button("停止轮播", systemImage: "stop.fill") { studio.stopMatrixRotation() }
+                        .oledToolButton()
                 }
-                Text(timerBlocker ?? (plan.random
-                     ? "从名单随机取；有其他候选时不连着重复。开启后先换一次。"
-                     : "按名单顺序换片。开启后先换一次。"))
-                    .font(.caption).foregroundStyle(theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("oled-rotation-start-hint")
-                HStack(spacing: 6) {
-                    Button("换一次") { studio.runVisibleMatrixRotationPlan(timed: false) }
-                        .oledToolButton().disabled(!studio.canApplyMatrix || count == 0)
-                    Button("开始轮播", systemImage: "timer") { studio.runVisibleMatrixRotationPlan(timed: true) }
-                        .oledToolButton(.primary).disabled(timerBlocker != nil)
+            } else {
+                controls {
+                    HStack(spacing: 6) {
+                        OledToolSegments(options: [false, true], selection: draftBinding(\.random)) { $0 ? "随机" : "顺序" }
+                            .frame(width: 107)
+                            .accessibilityLabel("选择换片顺序")
+                        if !editsRoster { Spacer(minLength: 0) }
+                        Menu {
+                            ForEach(OledMatrixRotationSettings.intervals, id: \.self) { value in
+                                Button {
+                                    studio.matrixRotationDraft.minutes = value
+                                } label: {
+                                    if plan.minutes == value { Label("每 \(value) 分钟", systemImage: "checkmark") }
+                                    else { Text("每 \(value) 分钟") }
+                                }
+                            }
+                        } label: {
+                            OledToolMenuLabel(title: "每 \(plan.minutes) 分钟", icon: "clock")
+                        }
+                        .oledToolMenu()
+                    }
+                    Text(timerBlocker ?? (plan.random ? "随机不连着重复 · 开启后先换一次" : "按名单顺序 · 开启后先换一次"))
+                        .font(.caption).foregroundStyle(theme.muted)
+                        .lineLimit(editsRoster ? 2 : nil)
+                        .accessibilityIdentifier("oled-rotation-start-hint")
+                    if editsRoster { Spacer(minLength: 0) }
+                    HStack(spacing: 6) {
+                        Button("换一次") { studio.runVisibleMatrixRotationPlan(timed: false) }
+                            .oledToolButton().disabled(!studio.canApplyMatrix || count == 0)
+                        Button("开始轮播", systemImage: "timer") { studio.runVisibleMatrixRotationPlan(timed: true) }
+                            .oledToolButton(.primary).disabled(timerBlocker != nil)
+                    }.fixedSize(horizontal: true, vertical: false)
                 }
             }
         }
