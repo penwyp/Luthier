@@ -6,6 +6,17 @@ permissions:
   contents: read
 jobs:
   verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - candidate: baseline-debug
+            ref: c3533c48f70dba3bbc89adfc9cb24c6bae0e6fec
+            flags: ''
+          - candidate: drawer-optimized
+            ref: 51458b643e3ed04dddb6f021f171b760323997ff
+            flags: '-Xswiftc -O'
+    name: ${{ matrix.candidate }}
     runs-on: macos-15-intel
     timeout-minutes: 18
     env:
@@ -13,11 +24,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 51458b643e3ed04dddb6f021f171b760323997ff
+          ref: ${{ matrix.ref }}
           persist-credentials: false
       - name: Record exact checkout and compiler
         run: |
-          test "$(git rev-parse HEAD)" = "51458b643e3ed04dddb6f021f171b760323997ff"
+          test "$(git rev-parse HEAD)" = "${{ matrix.ref }}"
           xcodebuild -version
           swift --version
       - name: Work around two pre-existing type inference blockers (CI checkout only)
@@ -42,6 +53,7 @@ jobs:
           git diff --check
           git diff --exit-code -- Sources/LuthierApp Tests/AppTests
       - name: Build App target
-        run: swift build --target LuthierApp
+        run: swift build ${{ matrix.flags }} --target LuthierApp
       - name: Run OLED regressions and native AppKit render checks
-        run: swift test --filter 'OledRotationRosterTests|OledAssetMatrixTests|OledPlaylistTests|AdaptiveWorkspaceRenderTests'
+        if: matrix.candidate == 'drawer-optimized'
+        run: swift test ${{ matrix.flags }} --filter 'OledRotationRosterTests|OledAssetMatrixTests|OledPlaylistTests|AdaptiveWorkspaceRenderTests'
