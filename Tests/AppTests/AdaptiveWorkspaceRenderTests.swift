@@ -127,8 +127,28 @@ struct AdaptiveWorkspaceRenderTests {
         studio.slotAssignments = ["A": a.id]
         #expect(studio.oledBoardStartupDescription == "板载默认：未确认")
         try await check(view, theme, "OLED 统一素材库", 1110, 660)
-        try await check(OledLiveSelectionPreview(studio: studio, spec: spec, assets: [a, b], roles: ["待机", "触发"]),
-                        theme, "配对双预览", 350, 158)
+        let libraryTile = OledGalleryTile(studio: studio, spec: spec, asset: a, title: "夜间推进 · A/B",
+                                          badge: "双画面", focused: true, animating: false, open: {}) {
+            OledGalleryFocusMarker(selected: true)
+        }
+        let rotationTile = OledGalleryTile(studio: studio, spec: spec, asset: a, title: "夜间推进 · A/B",
+                                           badge: "双画面", focused: true, animating: false, open: {}) {
+            Toggle("加入轮播", isOn: .constant(true)).labelsHidden().toggleStyle(.checkbox).controlSize(.small)
+        }
+        let librarySize = NSHostingView(rootView: libraryTile.frame(width: 172)).fittingSize
+        let rotationSize = NSHostingView(rootView: rotationTile.frame(width: 172)).fittingSize
+        #expect(librarySize == rotationSize)
+        let drawer = OledGalleryDrawer(title: "夜间推进 · A/B", studio: studio, spec: spec, assets: [a, b],
+                                       roles: ["待机", "触发"], close: {}) {
+            Button("现在使用") {}.oledToolButton(.primary)
+        }
+        let drawerSize = NSHostingView(rootView: drawer.frame(width: 720)).fittingSize
+        #expect(drawerSize.width == 720)
+        #expect(drawerSize.height < 200)
+        try await check(drawer, theme, "底部抽屉双动画", 910, 174)
+        try await check(OledGalleryDrawer(title: b.name, studio: studio, spec: spec, assets: [b], close: {}) {
+            EmptyView()
+        }, theme, "底部抽屉单动画", 740, 164)
         try await check(view, theme, "OLED 矩阵宽视图", 1440, 810)
         try await check(LightingWorkspace(studio: studio, initialPage: .oled,
                                           onOpenOledAssets: studio.requestOledAssetManager),

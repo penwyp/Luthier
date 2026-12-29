@@ -1,38 +1,47 @@
-name: Intel macOS OLED workspace checks
+name: macOS OLED drawer verification
 on:
   push:
     branches: [ci-oled-rotation-workspace]
 permissions:
   contents: read
 jobs:
-  validate:
+  verify:
     runs-on: macos-15-intel
-    timeout-minutes: 20
+    timeout-minutes: 18
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: c3533c48f70dba3bbc89adfc9cb24c6bae0e6fec
+          ref: 6eb010c9f37d9cc52327112a8f31a67523857760
           persist-credentials: false
-      - name: Verify exact candidate and toolchain
+      - name: Record exact checkout and compiler
         run: |
-          test "$(git rev-parse HEAD)" = "c3533c48f70dba3bbc89adfc9cb24c6bae0e6fec"
-          uname -m
+          test "$(git rev-parse HEAD)" = "6eb010c9f37d9cc52327112a8f31a67523857760"
           xcodebuild -version
           swift --version
-      - name: Build Luthier App
-        id: build
+      - name: Work around two pre-existing type inference blockers (CI checkout only)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('Sources/DriverASUSRog/RogWirePolicy.swift')
+          s = p.read_text()
+          old = 'static let blocked: [(prefix: [UInt8], reason: String)] = ['
+          assert s.count(old) == 1
+          s = s.replace(old, 'private static let baseBlocked: [(prefix: [UInt8], reason: String)] = [')
+          old = '] + ([0x21'
+          assert s.count(old) == 1
+          s = s.replace(old, ']\n\n    static let blocked = baseBlocked + ([0x21')
+          p.write_text(s)
+          p = Path('Tests/TemplateTests/VgnAndBoundaryTemplateTests.swift')
+          s = p.read_text()
+          old = r'#expect(rates.map(\.hz) == expected)'
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, 'let actual: [Int] = rates.map { $0.hz }\n        #expect(actual == expected)'))
+          PY
+          git diff --check
+          git diff --exit-code -- Sources/LuthierApp Tests/AppTests
+      - name: Build App target
         run: swift build --target LuthierApp
-      - name: Run OLED regressions
+      - name: Run OLED regressions and native AppKit render checks
         run: swift test --filter 'OledRotationRosterTests|OledAssetMatrixTests|OledPlaylistTests|AdaptiveWorkspaceRenderTests'
-      - uses: actions/checkout@v4
-        if: failure() && steps.build.outcome == 'failure'
-        with:
-          ref: f774de12813cef848769ccabd16f347c739e2e66
-          path: baseline
-          persist-credentials: false
-      - name: Build previous master on the same toolchain
-        if: failure() && steps.build.outcome == 'failure'
-        working-directory: baseline
-        run: swift build --target LuthierApp

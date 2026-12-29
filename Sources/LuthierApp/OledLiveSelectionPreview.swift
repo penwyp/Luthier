@@ -18,7 +18,114 @@ struct OledGalleryArtwork: View {
             Rectangle().fill(theme.surface)
                 .aspectRatio(Double(spec.width) / Double(spec.height), contentMode: .fit)
                 .overlay { Image(systemName: "photo").foregroundStyle(theme.muted) }
+                .clipShape(.rect(cornerRadius: 7))
         }
+    }
+}
+
+
+enum OledGalleryLayout {
+    static var columns: [GridItem] { [GridItem(.adaptive(minimum: 172), spacing: 12)] }
+    static let rowSpacing: CGFloat = 10
+    static let workspaceSpacing: CGFloat = 10
+    static let markerWidth: CGFloat = 22
+}
+
+struct OledGallerySearch: View {
+    @Environment(\.studioTheme) private var theme
+    let title: String
+    @Binding var query: String
+    @FocusState.Binding var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(theme.muted).accessibilityHidden(true)
+            TextField(title, text: $query).textFieldStyle(.plain).focused($focused)
+            if !query.isEmpty {
+                Button("清空搜索", systemImage: "xmark.circle.fill") { query = "" }
+                    .labelStyle(.iconOnly).buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10).frame(height: 28)
+        .inspectorCard(theme, radius: 7).frame(maxWidth: 410)
+    }
+}
+
+/// Shared cover, title baseline, marker slot, and hit target. Enrollment is a separate control.
+struct OledGalleryTile<Marker: View>: View {
+    @Environment(\.studioTheme) private var theme
+    let studio: StudioModel
+    let spec: OledSpec
+    let asset: OledAssetSummary?
+    let title: String
+    var badge: String? = nil
+    let focused: Bool
+    let animating: Bool
+    let open: () -> Void
+    @ViewBuilder let marker: () -> Marker
+
+    var body: some View {
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: 6) {
+                OledGalleryArtwork(studio: studio, spec: spec, asset: asset, animating: animating)
+                HStack(spacing: 4) {
+                    Color.clear.frame(width: OledGalleryLayout.markerWidth, height: 22)
+                        .accessibilityHidden(true)
+                    Text(title).font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1).truncationMode(.middle).foregroundStyle(theme.text).help(title)
+                    Spacer(minLength: 3)
+                    if let badge { Text(badge).font(.caption2).foregroundStyle(theme.muted).fixedSize() }
+                }.frame(height: 22)
+            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(focused ? .isSelected : [])
+        .accessibilityHint("打开底部预览")
+        .overlay(alignment: .bottomLeading) {
+            marker().frame(width: OledGalleryLayout.markerWidth, height: 22)
+        }
+        .padding(7).inspectorCard(theme, selected: focused)
+    }
+}
+
+struct OledGalleryFocusMarker: View {
+    @Environment(\.studioTheme) private var theme
+    let selected: Bool
+    var body: some View {
+        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+            .foregroundStyle(selected ? theme.accentText : theme.muted)
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct OledGalleryDrawer<Actions: View>: View {
+    @Environment(\.studioTheme) private var theme
+    let title: String
+    let studio: StudioModel
+    let spec: OledSpec
+    let assets: [OledAssetSummary?]
+    var roles: [String] = []
+    let close: () -> Void
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(title).font(.headline).lineLimit(1).help(title)
+                    .layoutPriority(1)
+                Spacer(minLength: 8)
+                actions()
+                Button("关闭预览", systemImage: "xmark") { close() }
+                    .labelStyle(.iconOnly).oledToolButton(.icon)
+                    .accessibilityLabel("关闭预览")
+            }.frame(minHeight: 28)
+            OledLiveSelectionPreview(studio: studio, spec: spec, assets: assets, roles: roles, compact: true)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .inspectorCard(theme, radius: 9)
+        .accessibilityIdentifier("oled-gallery-preview-drawer")
     }
 }
 
@@ -30,6 +137,7 @@ struct OledLiveSelectionPreview: View {
     let spec: OledSpec
     let assets: [OledAssetSummary?]
     let roles: [String]
+    var compact = false
     @State private var playWithReducedMotion = false
 
     var body: some View {
@@ -45,7 +153,7 @@ struct OledLiveSelectionPreview: View {
                             .accessibilityIdentifier("oled-selection-preview-\(index)")
                         Text(asset?.name ?? "素材缺失").font(.caption2).foregroundStyle(theme.muted)
                             .lineLimit(1).help(asset?.name ?? "素材缺失")
-                    }.frame(maxWidth: .infinity, alignment: .topLeading)
+                    }.frame(maxWidth: compact ? 184 : .infinity, alignment: .topLeading)
                 }
             }
             if reduceMotion && assets.contains(where: { ($0?.frameCount ?? 0) > 1 }) {

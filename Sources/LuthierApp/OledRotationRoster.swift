@@ -1,3 +1,4 @@
+import Carbon
 import Foundation
 import KeyboardKit
 import OledStudio
@@ -26,9 +27,15 @@ enum OledRotationRosterFilter {
 /// One gallery: click a tile to preview, use its selection control to change queue membership.
 struct OledRotationRoster: View {
     @Environment(\.studioTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let studio: StudioModel
     let scope: OledMatrixScope
     let locked: Bool
+    var showsScope = false
+    @AppStorage("luthier.oledAssetSort") private var sort = OledAssetSort.newest
+    @AppStorage("luthier.oledAutoplayPreviews") private var autoplayPreviews = false
+    @FocusState private var searchFocused: Bool
+    @State private var hoverID: String?
     @State private var query = ""
     @State private var onlyQueued = false
     @State private var focusedID: String?
@@ -41,6 +48,8 @@ struct OledRotationRoster: View {
         let assets: [OledAssetSummary?]
         let available: Bool
 
+        var paired: Bool { assets.count == 2 }
+        var missing: Bool { assets.contains { $0 == nil } }
         var cover: OledAssetSummary? { assets.compactMap { $0 }.first }
     }
 
@@ -54,76 +63,93 @@ struct OledRotationRoster: View {
             .filter { OledRotationRosterFilter.matches(query, names: [$0.title, $0.detail]) }
         let additions = visible.filter { $0.available && positions[$0.id] == nil }.map(\.id)
         let reorderable = onlyQueued && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && positions.count == queue.count && !locked
+            && positions.count == queue.count && canEdit
 
-        return VStack(alignment: .leading, spacing: 10) {
+        let focused = visible.first(where: { $0.id == focusedID })
+        let playCovers = autoplayPreviews && focused == nil
+
+        return VStack(alignment: .leading, spacing: OledGalleryLayout.workspaceSpacing) {
             HStack(spacing: 10) {
-                TextField("搜索动画或配对", text: $query).textFieldStyle(ThemedTextFieldStyle())
-                    .frame(maxWidth: 340).accessibilityIdentifier("oled-rotation-search")
-                Toggle("仅已选（\(positions.count)）", isOn: $onlyQueued)
-                    .toggleStyle(.checkbox)
-                    .accessibilityIdentifier("oled-rotation-selected-filter")
+                OledGallerySearch(title: "搜索动画或配对", query: $query, focused: $searchFocused)
+                    .accessibilityIdentifier("oled-rotation-search")
+                Text(visible.count == tiles.count ? "\(tiles.count) 项" : "\(visible.count) / \(tiles.count) 项")
+                    .font(.caption.monospacedDigit()).foregroundStyle(theme.muted)
                 Spacer(minLength: 0)
                 if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !additions.isEmpty {
                     Button("勾选这 \(additions.count) 项") { add(additions) }
-                        .oledToolButton().disabled(locked)
+                        .oledToolButton().disabled(!canEdit)
                         .accessibilityIdentifier("oled-rotation-add-visible")
                 }
+                Button("仅已选（\(positions.count)）", systemImage: onlyQueued ? "checkmark.circle.fill" : "circle") {
+                    onlyQueued.toggle()
+                }.oledToolButton(onlyQueued ? .primary : .secondary)
+                    .accessibilityAddTraits(onlyQueued ? .isSelected : [])
+                    .accessibilityIdentifier("oled-rotation-selected-filter")
+                    .help(reorderable ? "拖动卡片排序" : "只显示已勾选项；无搜索和重复项时可拖动排序")
+                if showsScope { OledRotationScopePicker(studio: studio) }
             }
-            if onlyQueued && !locked && queue.count > 1 {
-                Text(reorderable ? "拖动勾选的卡片排序。" : (positions.count != queue.count
-                    ? "旧队列含重复项，保留原顺序。" : "清空搜索后可拖动排序。"))
-                    .font(.caption).foregroundStyle(theme.muted)
-            }
-            HStack(alignment: .top, spacing: 12) {
-                if visible.isEmpty {
-                    ContentUnavailableView(onlyQueued ? "没有符合条件的已选项" : "没有找到动画", systemImage: "photo.on.rectangle")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 172), spacing: 12)], spacing: 10) {
-                            ForEach(visible) { tile in
-                                let cell = card(tile, orders: positions[tile.id] ?? [])
-                                if reorderable {
-                                    cell
-                                        .onDrag { NSItemProvider(object: token(tile.id) as NSString) }
-                                        .dropDestination(for: String.self) { received, _ in
-                                            guard canEdit, queue == queueIDs, received.count == 1,
-                                                  let key = queue.first(where: { token($0) == received[0] }),
-                                                  let source = positions[key]?.first,
-                                                  let target = positions[tile.id]?.first, source != target else { return false }
-                                            move(from: source, to: target)
-                                            return true
-                                        }
-                                } else {
-                                    cell
+            if visible.isEmpty {
+                ContentUnavailableView(onlyQueued ? "没有符合条件的已选项" : "没有匹配的素材",
+                                       systemImage: "magnifyingglass")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let spec = studio.template?.oled {
+                OledPreviewViewport(keys: playCovers ? visible.map(\.id) : [], autoplay: playCovers) { space, height, autoplayIDs in
+                    LazyVGrid(columns: OledGalleryLayout.columns, spacing: OledGalleryLayout.rowSpacing) {
+                        ForEach(visible) { tile in
+                            let cell = card(tile, spec: spec, orders: positions[tile.id] ?? [],
+                                            animating: focused == nil && studio.shouldAnimateUI && !reduceMotion
+                                                && (autoplayPreviews ? autoplayIDs.contains(tile.id) : hoverID == tile.id))
+                                .oledPreviewVisibility(tile.id, space: space, height: height, track: playCovers)
+                                .onHover { inside in
+                                    if inside { hoverID = tile.id }
+                                    else if hoverID == tile.id { hoverID = nil }
                                 }
+                            if reorderable {
+                                cell
+                                    .onDrag { NSItemProvider(object: token(tile.id) as NSString) }
+                                    .dropDestination(for: String.self) { received, _ in
+                                        guard canEdit, queue == queueIDs, received.count == 1,
+                                              let key = queue.first(where: { token($0) == received[0] }),
+                                              let source = positions[key]?.first,
+                                              let target = positions[tile.id]?.first, source != target else { return false }
+                                        move(from: source, to: target)
+                                        return true
+                                    }
+                            } else {
+                                cell
                             }
-                        }.padding(1)
-                    }.accessibilityIdentifier("oled-active-rotation-roster")
+                        }
+                    }
                 }
-                if let focused = visible.first(where: { $0.id == focusedID }), let spec = studio.template?.oled {
-                    Divider()
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(focused.title).font(.headline).lineLimit(2)
-                            OledLiveSelectionPreview(studio: studio, spec: spec, assets: focused.assets,
-                                roles: scope == .pair ? ["待机", "触发"] : [])
-                                .id(focused.id)
-                            if reorderable, let index = positions[focused.id]?.first {
-                                HStack {
-                                    Button("上移", systemImage: "chevron.up") { move(from: index, to: index - 1) }
-                                        .oledToolButton().disabled(index == 0)
-                                    Button("下移", systemImage: "chevron.down") { move(from: index, to: index + 1) }
-                                        .oledToolButton().disabled(index == queue.count - 1)
-                                }
-                            }
-                        }.padding(8)
-                    }.frame(width: 254)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("oled-active-rotation-roster")
+
+                if let focused {
+                    OledGalleryDrawer(title: focused.title, studio: studio, spec: spec, assets: focused.assets,
+                                      roles: focused.paired ? ["待机", "触发"] : [], close: { focusedID = nil }) {
+                        if reorderable, let index = positions[focused.id]?.first {
+                            Button("上移", systemImage: "chevron.up") { move(from: index, to: index - 1) }
+                                .oledToolButton().disabled(index == 0)
+                            Button("下移", systemImage: "chevron.down") { move(from: index, to: index + 1) }
+                                .oledToolButton().disabled(index == queue.count - 1)
+                        }
+                    }.id(focused.id)
                 }
             }
         }
-        .frame(minHeight: 240, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 240, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            WindowKeyMonitor { event in
+                guard !searchFocused, focused != nil, Int(event.keyCode) == kVK_Escape,
+                      event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
+                focusedID = nil
+                return true
+            }
+        }
+        .onChange(of: visible.map(\.id)) { _, ids in
+            if let focusedID, !ids.contains(focusedID) { self.focusedID = nil }
+            hoverID = nil
+        }
         .onChange(of: scope) { clearFocus() }
         .onChange(of: studio.selection) { clearFocus() }
         .onChange(of: slot) { clearFocus() }
@@ -143,16 +169,21 @@ struct OledRotationRoster: View {
     }
 
     private func sourceTiles(queue: [String]) -> [Tile] {
-        let assets = studio.displayAssets
+        let assets = sort.sorted(studio.displayAssets)
         let lookup = Dictionary(assets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         if scope == .pair {
             let pairs = studio.oledAssetPairs
             let eligible = studio.matrixEligibleAssets(Set(pairs.flatMap { [$0.a, $0.b] }))
-            return pairs.map { pair in
+            let paired = Set(pairs.flatMap { [$0.a, $0.b] })
+            let groups = pairs.map { pair in
                 let a = lookup[pair.a], b = lookup[pair.b]
                 return Tile(id: pair.id.uuidString, title: pair.name,
                             detail: "待机：\(a?.name ?? "缺失") · 触发：\(b?.name ?? "缺失")",
                             assets: [a, b], available: scope.includes(pair, in: eligible))
+            }
+            // Single originals remain visible like the library; only a complete pair can join this queue.
+            return groups + assets.filter { !paired.contains($0.id) }.map { asset in
+                Tile(id: "original:\(asset.id)", title: asset.name, detail: "", assets: [asset], available: false)
             }
         }
         let eligible = studio.matrixEligibleAssets(Set(lookup.keys))
@@ -164,42 +195,25 @@ struct OledRotationRoster: View {
         }
     }
 
-    private func card(_ tile: Tile, orders: [Int]) -> some View {
+    private func card(_ tile: Tile, spec: OledSpec, orders: [Int], animating: Bool) -> some View {
         let included = !orders.isEmpty
-        let focused = focusedID == tile.id
-        return VStack(alignment: .leading, spacing: 5) {
-            Button { focusedID = tile.id } label: {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let spec = studio.template?.oled {
-                        OledGalleryArtwork(studio: studio, spec: spec, asset: tile.cover)
-                    }
-                    HStack(spacing: 4) {
-                        Text(tile.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).help(tile.title)
-                        Spacer(minLength: 3)
-                        if !tile.available {
-                            Text("不可用").font(.caption2).foregroundStyle(theme.emphasisText)
-                        } else if scope == .pair {
-                            Text("双画面").font(.caption2).foregroundStyle(theme.muted)
-                        }
-                    }
-                }.contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(focused ? .isSelected : [])
-            .accessibilityHint("打开右侧预览，不修改轮播")
-
+        let order = orders.count == 1 ? "第 \(orders[0] + 1) 项" : "出现 \(orders.count) 次"
+        return OledGalleryTile(studio: studio, spec: spec, asset: tile.cover, title: tile.title,
+                               badge: tile.missing ? "缺素材" : tile.paired ? "双画面" : nil,
+                               focused: focusedID == tile.id, animating: animating, open: {
+                                   searchFocused = false
+                                   focusedID = tile.id
+                               }) {
             Toggle(isOn: Binding(get: { included }, set: { value in
-                if value { focusedID = tile.id; add([tile.id]) } else { remove(tile.id) }
-            })) {
-                Text(included ? (orders.count == 1 ? "已选 · \(orders[0] + 1)" : "已选 · \(orders.count) 次") : "加入轮播")
-                    .font(.caption)
-            }
-            .toggleStyle(.checkbox)
-            .disabled(locked || (!included && !tile.available))
-            .accessibilityLabel(included ? "从轮播移除 \(tile.title)" : "加入轮播 \(tile.title)")
-            .help("只改轮播名单，不写入键盘")
+                if value { add([tile.id]) } else { remove(tile.id) }
+            })) { Text("加入轮播") }
+            .labelsHidden().toggleStyle(.checkbox).controlSize(.small)
+            .disabled(!canEdit || (!included && !tile.available))
+            .accessibilityLabel(included ? "从轮播移除 \(tile.title)，\(order)" : "加入轮播 \(tile.title)")
+            .help(included ? "\(order)；取消勾选只修改名单" : tile.available
+                  ? "勾选加入轮播，不写入键盘"
+                  : tile.missing || tile.paired || scope != .pair ? "素材不可用" : "单段素材可用于仅待机或仅触发")
         }
-        .padding(7).inspectorCard(theme, selected: focused)
     }
 
     private func add(_ ids: [String]) {
@@ -230,7 +244,7 @@ struct OledRotationRoster: View {
     }
 
     private func clearFocus() {
-        query = ""; focusedID = nil; dragSession = UUID()
+        query = ""; focusedID = nil; hoverID = nil; dragSession = UUID()
     }
 }
 
