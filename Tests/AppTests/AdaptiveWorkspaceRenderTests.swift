@@ -132,12 +132,18 @@ struct AdaptiveWorkspaceRenderTests {
             OledGalleryFocusMarker(selected: true)
         }
         let rotationTile = OledGalleryTile(studio: studio, spec: spec, asset: a, title: "夜间推进 · A/B",
-                                           badge: "双画面", focused: true, animating: false, open: {}) {
-            Toggle("加入轮播", isOn: .constant(true)).labelsHidden().toggleStyle(.checkbox).controlSize(.small)
+                                           badge: "双画面", focused: false, selected: true, animating: false, open: {}) {
+            Toggle("加入轮播", isOn: .constant(true)).toggleStyle(OledGallerySelectionStyle())
         }
         let librarySize = NSHostingView(rootView: libraryTile.frame(width: 172)).fittingSize
         let rotationSize = NSHostingView(rootView: rotationTile.frame(width: 172)).fittingSize
         #expect(librarySize == rotationSize)
+        let libraryMarked = try await check(libraryTile.frame(width: 172).padding(8), theme, "素材库选中描边", 188, 142)
+        let rotationMarked = try await check(rotationTile.frame(width: 172).padding(8), theme, "轮播已选描边", 188, 142)
+        try comparePixels(libraryMarked, rotationMarked, width: 188, regions: [
+            CGRect(x: 8, y: 25, width: 3, height: 85),
+            CGRect(x: 177, y: 25, width: 3, height: 85),
+        ])
         let drawer = OledGalleryDrawer(title: "夜间推进 · A/B", studio: studio, spec: spec, assets: [a, b],
                                        roles: ["待机", "触发"], close: {}) {
             Button("现在使用") {}.oledToolButton(.primary)
@@ -417,6 +423,37 @@ struct AdaptiveWorkspaceRenderTests {
     }
 
     // At this viewport the capped chassis spans (112,155)–(1034,573).
+    @Test(.serialized, arguments: AppTheme.allCases)
+    func oledFloatingDrawerKeepsViewportSize(theme: AppTheme) async throws {
+        for height in [CGFloat(230), CGFloat(570)] {
+            var closedViewport: CGSize?
+            var openViewport: CGSize?
+            for open in [false, true] {
+                let gallery = OledGalleryViewport(keys: [], autoplay: false, showsDrawer: open) { _, viewportHeight, _ in
+                    LazyVGrid(columns: OledGalleryLayout.columns, spacing: OledGalleryLayout.rowSpacing) {
+                        ForEach(0..<16) { i in
+                            Text("素材 \(i)").frame(maxWidth: .infinity).frame(height: 74)
+                                .background(theme.accent, in: .rect(cornerRadius: 7))
+                        }
+                    }
+                    .onGeometryChange(for: CGSize.self, of: {
+                        CGSize(width: $0.size.width, height: viewportHeight)
+                    }, action: {
+                        if open { openViewport = $0 } else { closedViewport = $0 }
+                    })
+                } drawer: {
+                    Text("预览").frame(maxWidth: .infinity).frame(height: 178)
+                        .background(theme.surface)
+                }
+                try await check(gallery, theme, "网格-\(Int(height))-\(open)", 800, height)
+            }
+            let before = try #require(closedViewport)
+            let after = try #require(openViewport)
+            #expect(before == after)
+            #expect(after.height == height)
+        }
+    }
+
     private func compareChassis(_ lhs: NSBitmapImageRep, _ rhs: NSBitmapImageRep, width: CGFloat) throws {
         try comparePixels(lhs, rhs, width: width, regions: [
             CGRect(x: 92, y: 144, width: 64, height: 60),

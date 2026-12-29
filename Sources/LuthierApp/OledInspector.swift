@@ -887,18 +887,21 @@ struct OledAssetGrid: View {
                     selectionBar(ids: ids, current: current)
                 }
                 let playCovers = autoplayPreviews && focusedID == nil
-                OledPreviewViewport(keys: playCovers ? ids : [], autoplay: playCovers) { space, height, autoplayIDs in
+                OledGalleryViewport(keys: playCovers ? ids : [], autoplay: playCovers,
+                                    supportsDrawer: groupedGallery, showsDrawer: focusedID != nil) { space, height, autoplayIDs in
                     cards(visible, pairs: visiblePairs, assets: byID, ids: ids, current: current,
                           space: space, height: height, autoplayIDs: autoplayIDs, previewing: focusedID != nil)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityIdentifier("oled-library-gallery")
-                if let id = focusedID {
-                    if let pair = chosenPairs.first {
-                        pairInspector(pair, assets: byID).id(id)
-                    } else if let asset = byID[id] {
-                        singleInspector(asset).id(id)
+                } drawer: {
+                    if let id = focusedID {
+                        if let pair = chosenPairs.first {
+                            pairInspector(pair, assets: byID).id(id)
+                        } else if let asset = byID[id] {
+                            singleInspector(asset).id(id)
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("oled-library-gallery")
             }
         }
         .disabled(studio.deletingAssetsTask != nil)

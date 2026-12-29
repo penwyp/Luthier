@@ -93,7 +93,8 @@ struct OledRotationRoster: View {
                                        systemImage: "magnifyingglass")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let spec = studio.template?.oled {
-                OledPreviewViewport(keys: playCovers ? visible.map(\.id) : [], autoplay: playCovers) { space, height, autoplayIDs in
+                OledGalleryViewport(keys: playCovers ? visible.map(\.id) : [], autoplay: playCovers,
+                                    showsDrawer: focused != nil) { space, height, autoplayIDs in
                     LazyVGrid(columns: OledGalleryLayout.columns, spacing: OledGalleryLayout.rowSpacing) {
                         ForEach(visible) { tile in
                             let cell = card(tile, spec: spec, orders: positions[tile.id] ?? [],
@@ -120,21 +121,21 @@ struct OledRotationRoster: View {
                             }
                         }
                     }
+                } drawer: {
+                    if let focused {
+                        OledGalleryDrawer(title: focused.title, studio: studio, spec: spec, assets: focused.assets,
+                                          roles: focused.paired ? ["待机", "触发"] : [], close: { focusedID = nil }) {
+                            if reorderable, let index = positions[focused.id]?.first {
+                                Button("上移", systemImage: "chevron.up") { move(from: index, to: index - 1) }
+                                    .oledToolButton().disabled(index == 0)
+                                Button("下移", systemImage: "chevron.down") { move(from: index, to: index + 1) }
+                                    .oledToolButton().disabled(index == queue.count - 1)
+                            }
+                        }.id(focused.id)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityIdentifier("oled-active-rotation-roster")
-
-                if let focused {
-                    OledGalleryDrawer(title: focused.title, studio: studio, spec: spec, assets: focused.assets,
-                                      roles: focused.paired ? ["待机", "触发"] : [], close: { focusedID = nil }) {
-                        if reorderable, let index = positions[focused.id]?.first {
-                            Button("上移", systemImage: "chevron.up") { move(from: index, to: index - 1) }
-                                .oledToolButton().disabled(index == 0)
-                            Button("下移", systemImage: "chevron.down") { move(from: index, to: index + 1) }
-                                .oledToolButton().disabled(index == queue.count - 1)
-                        }
-                    }.id(focused.id)
-                }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 240, maxHeight: .infinity, alignment: .topLeading)
@@ -200,14 +201,14 @@ struct OledRotationRoster: View {
         let order = orders.count == 1 ? "第 \(orders[0] + 1) 项" : "出现 \(orders.count) 次"
         return OledGalleryTile(studio: studio, spec: spec, asset: tile.cover, title: tile.title,
                                badge: tile.missing ? "缺素材" : tile.paired ? "双画面" : nil,
-                               focused: focusedID == tile.id, animating: animating, open: {
+                               focused: focusedID == tile.id, selected: included, animating: animating, open: {
                                    searchFocused = false
                                    focusedID = tile.id
                                }) {
             Toggle(isOn: Binding(get: { included }, set: { value in
                 if value { add([tile.id]) } else { remove(tile.id) }
             })) { Text("加入轮播") }
-            .labelsHidden().toggleStyle(.checkbox).controlSize(.small)
+            .toggleStyle(OledGallerySelectionStyle())
             .disabled(!canEdit || (!included && !tile.available))
             .accessibilityLabel(included ? "从轮播移除 \(tile.title)，\(order)" : "加入轮播 \(tile.title)")
             .help(included ? "\(order)；取消勾选只修改名单" : tile.available

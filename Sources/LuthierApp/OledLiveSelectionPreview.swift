@@ -60,6 +60,8 @@ struct OledGalleryTile<Marker: View>: View {
     let title: String
     var badge: String? = nil
     let focused: Bool
+    // In rotation, a preview can be open without enrolling that card.
+    var selected: Bool? = nil
     let animating: Bool
     let open: () -> Void
     @ViewBuilder let marker: () -> Marker
@@ -85,7 +87,16 @@ struct OledGalleryTile<Marker: View>: View {
         .overlay(alignment: .bottomLeading) {
             marker().frame(width: OledGalleryLayout.markerWidth, height: 22)
         }
-        .padding(7).inspectorCard(theme, selected: focused)
+        .padding(7)
+        .inspectorCard(theme, selected: selected ?? focused)
+        .overlay {
+            if selected ?? focused {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(theme.accentText, lineWidth: 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 }
 
@@ -96,6 +107,54 @@ struct OledGalleryFocusMarker: View {
         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
             .foregroundStyle(selected ? theme.accentText : theme.muted)
             .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+/// Keep the same control and visual footprint as the library marker; only this action enrolls the card.
+struct OledGallerySelectionStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            OledGalleryFocusMarker(selected: configuration.isOn)
+                .frame(width: OledGalleryLayout.markerWidth, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("加入轮播")
+        .accessibilityValue(configuration.isOn ? "已选择" : "未选择")
+    }
+}
+
+/// The drawer floats over the scroll view; selecting a card cannot resize or re-create that view.
+/// Keep the same end clearance in both states so even the last row can scroll above the drawer.
+struct OledGalleryViewport<Content: View, Drawer: View>: View {
+    @Environment(\.studioTheme) private var theme
+    let keys: [String]
+    let autoplay: Bool
+    var supportsDrawer = true
+    let showsDrawer: Bool
+    @ViewBuilder let content: (UUID, CGFloat, Set<String>) -> Content
+    @ViewBuilder let drawer: () -> Drawer
+
+    var body: some View {
+        GeometryReader { viewport in
+            let limit = min(210, max(0, viewport.size.height * 0.6))
+            OledPreviewViewport(keys: keys, autoplay: autoplay) { space, height, ids in
+                content(space, height, ids)
+                    .padding(.bottom, supportsDrawer ? limit + OledGalleryLayout.workspaceSpacing : 0)
+            }
+            .overlay(alignment: .bottom) {
+                if supportsDrawer && showsDrawer && limit > 0 {
+                    ViewThatFits(in: .vertical) {
+                        drawer().fixedSize(horizontal: false, vertical: true)
+                        ScrollView { drawer() }
+                            .frame(height: limit)
+                            .background(theme.surface, in: .rect(cornerRadius: 9))
+                            .clipShape(.rect(cornerRadius: 9))
+                    }
+                    .frame(maxHeight: limit, alignment: .bottom)
+                }
+            }
+        }
     }
 }
 
@@ -125,6 +184,7 @@ struct OledGalleryDrawer<Actions: View>: View {
         .padding(.horizontal, 10).padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .inspectorCard(theme, radius: 9)
+        .background(theme.surface, in: .rect(cornerRadius: 9))
         .accessibilityIdentifier("oled-gallery-preview-drawer")
     }
 }
