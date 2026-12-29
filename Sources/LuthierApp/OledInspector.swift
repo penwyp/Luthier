@@ -421,7 +421,7 @@ struct OledInteractionControls: View {
             .accessibilityLabel("切换已同步画面的方式")
             .disabled(studio.busy || studio.isUploading)
             HStack {
-                Text(studio.isRotating ? "正在显示 · \(studio.activeOledSlot.map(studio.playbackRoleTitle) ?? "…")" :
+                Text(studio.isRotating ? "正在显示 · \(studio.activeOledSlot.map { studio.playbackRoleTitle($0) } ?? "…")" :
                      studio.isInteractionActive ? "运行中" : "自动启用")
                 Spacer()
                 Toggle(studio.rotation.selected ? "交替显示" : "按键触发",
@@ -435,7 +435,7 @@ struct OledInteractionControls: View {
             } else if studio.isInteractionActive || studio.isRotating {
                 Text("关闭后可修改设置").foregroundStyle(theme.muted)
             } else if mode == nil {
-                let pending = [idle, active].filter { !studio.isOledSynced($0) }.map(studio.playbackRoleTitle).joined(separator: "、")
+                let pending = [idle, active].filter { !studio.isOledSynced($0) }.map { studio.playbackRoleTitle($0) }.joined(separator: "、")
                 Text("待同步：\(pending)" + (studio.dualSlotEnabled ? " · 同步后自动开启" : ""))
                     .foregroundStyle(theme.muted)
             } else if studio.dualSlotRecoveryPending {
@@ -932,7 +932,7 @@ struct OledAssetGrid: View {
                presenting: pendingUnpair) { pending in
             Button("拆散配对", role: .destructive) {
                 let ids = Set(pending.map(\.id))
-                guard !studio.isUploading, !ids.contains(where: studio.pairDefinitionLocked) else { return }
+                guard !studio.isUploading, !ids.contains(where: { studio.pairDefinitionLocked($0) }) else { return }
                 studio.oledAssetPairs.removeAll { ids.contains($0.id) }
                 pendingUnpair = []
             }

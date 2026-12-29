@@ -13,11 +13,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6eb010c9f37d9cc52327112a8f31a67523857760
+          ref: 51458b643e3ed04dddb6f021f171b760323997ff
           persist-credentials: false
       - name: Record exact checkout and compiler
         run: |
-          test "$(git rev-parse HEAD)" = "6eb010c9f37d9cc52327112a8f31a67523857760"
+          test "$(git rev-parse HEAD)" = "51458b643e3ed04dddb6f021f171b760323997ff"
           xcodebuild -version
           swift --version
       - name: Work around two pre-existing type inference blockers (CI checkout only)
