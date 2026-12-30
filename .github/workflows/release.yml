@@ -48,8 +48,10 @@ jobs:
         run: |
           make templates
           make verify
-          # Both guards fail on DisplayStudioCoordinator.swift and Typing in baseline b89cb67.
-          swift test --disable-sandbox --cache-path .build/spm-cache --config-path .build/spm-config --security-path .build/spm-security -Xswiftc -warnings-as-errors --skip NoHardcodingTests --skip ArchitectureGuardTests
+          # Both guards fail on DisplayStudioCoordinator.swift and Typing in baseline b89cb67;
+          # AdaptiveWorkspaceRenderTests requires a GUI display for AppKit pixel snapshots.
+          # --no-parallel avoids timer starvation on 3-vCPU virtualized macOS runners.
+          swift test --disable-sandbox --cache-path .build/spm-cache --config-path .build/spm-config --security-path .build/spm-security -Xswiftc -warnings-as-errors --no-parallel --skip NoHardcodingTests --skip ArchitectureGuardTests --skip AdaptiveWorkspaceRenderTests
       - name: Package and verify
         run: |
           LUTHIER_ADHOC_SIGN=1 LUTHIER_GIT_TAG="$TAG" LUTHIER_VERSION="$VERSION" LUTHIER_BUILD="$BUILD" LUTHIER_GITHUB_REPO="$GITHUB_REPOSITORY" ./scripts/bundle.sh
