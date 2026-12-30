@@ -8,11 +8,31 @@ Luthier 是一款原生 macOS 键盘工作台。你可以在键盘布局上编�
 
 ## 下载与安装（推荐，无需源码）
 
-1. 在 [GitHub Releases](https://github.com/penwyp/Luthier/releases) 下载 `Luthier-<version>-macos-arm64.dmg`。适用于搭载 Apple Silicon 的 Mac，需 macOS 14 或更高版本。
+适用于搭载 Apple Silicon 的 Mac，需 macOS 14 或更高版本。
+
+### 方式一：终端一行命令安装（推荐，免源码、直接打开无安全弹窗）
+
+打开「终端」，粘贴以下命令并按回车。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/penwyp/Luthier/master/scripts/install-release.sh | bash
+```
+
+无需下载源码或安装 Xcode。脚本会从 [GitHub Releases](https://github.com/penwyp/Luthier/releases) 下载最新的 Apple Silicon 编译成品，校验 SHA-256 和应用签名，安装到 `/Applications/Luthier.app`，然后自动打开并进入权限引导向导。若没有写入权限，会安装到 `~/Applications/Luthier.app`。
+
+默认优先安装正式版，暂无正式版时自动选择测试版。要包含测试版，把命令末尾的 `| bash` 换成 `| bash -s -- --prerelease`。要指定版本，可换成 `| bash -s -- --tag v0.1.0-rc.1`。
+
+### 方式二：图形化 DMG 拖拽安装
+
+1. 在 [GitHub Releases](https://github.com/penwyp/Luthier/releases) 下载 `Luthier-<version>-macos-arm64.dmg`。
 2. 双击打开磁盘映像，把 **Luthier** 拖入 **Applications（应用程序）**，然后从「应用程序」打开 Luthier。
 3. 开源版采用临时签名，未使用 Apple Developer ID。首次启动若提示无法验证开发者，请前往「系统设置 → 隐私与安全性」点击「仍要打开」。确认来自上述官方发布页后，也可以在终端执行一次 `xattr -dr com.apple.quarantine /Applications/Luthier.app`。
-4. 按初始化向导依次开启「辅助功能」和「输入监控」，看到两个绿色对勾后点击「开始使用 Luthier」。若系统提示「退出并重新打开」，直接确认即可。以后可从「Luthier → 权限与初始化向导…」重新进入。
-5. 后续在「设备设置 → 检查更新」或「Luthier → 检查更新…」中下载并安装更新，通常无需再次确认安全提示。若更新后需要重新授权，向导会自动打开。
+
+### 首次授权与后续更新
+
+按初始化向导依次开启「辅助功能」和「输入监控」，看到两个绿色对勾后点击「开始使用 Luthier」。若系统提示「退出并重新打开」，直接确认即可。以后可从「Luthier → 权限与初始化向导…」重新进入。
+
+后续在「设备设置 → 检查更新」或「Luthier → 检查更新…」中下载并安装更新，通常无需再次确认安全提示。若更新后需要重新授权，向导会自动打开。
 
 应用图标默认为 23 号「猫耳键帽」。点击主窗口左上角的齿轮，选择「应用图标」，可按编号、名称或主题查找 120 款图标，也可切回原版声波。选择后立即更新 Dock 图标，重启后保留。Finder 和应用退出后的 Dock 固定项使用打包图标。图标资源位于 [AppIcons](Sources/LuthierApp/Resources/AppIcons)，运行 `swift scripts/generate-icon.swift` 可从 023.png 重新生成默认 PNG 和 ICNS。
 

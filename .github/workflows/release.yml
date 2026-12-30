@@ -83,6 +83,15 @@ jobs:
           notes="$RUNNER_TEMP/install.md"
           cat > "$notes" <<EOF
           ### 安装 Luthier（Apple Silicon，macOS 14+）
+
+          **方式一：终端一行命令安装（推荐，免安全弹窗）**
+
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/penwyp/Luthier/master/scripts/install-release.sh | bash -s -- --tag $(printf '%q' "$TAG")
+          \`\`\`
+
+          **方式二：DMG 拖拽安装**
+
           下载 \`$base.dmg\`，双击打开，将 \`Luthier.app\` 拖入 Applications（应用程序）。
 
           开源版未使用 Apple Developer ID 签名。首次打开若被拦截，请前往「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行一次 \`xattr -dr com.apple.quarantine /Applications/Luthier.app\`。
