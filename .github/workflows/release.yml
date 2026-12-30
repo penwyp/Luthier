@@ -16,7 +16,7 @@ permissions:
   contents: write
 jobs:
   release:
-    runs-on: macos-15
+    runs-on: macos-26
     env:
       CLANG_MODULE_CACHE_PATH: ${{ github.workspace }}/.build/cache
     steps:
