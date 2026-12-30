@@ -18,6 +18,9 @@ struct LuthierApplication: App {
         if CommandLine.arguments.contains("--apply-update") {
             exit(SelfUpdateApplier.run(arguments: CommandLine.arguments))
         }
+        if CommandLine.arguments.contains("--relaunch") {
+            exit(SelfUpdateApplier.runRelaunch(arguments: CommandLine.arguments))
+        }
         if CommandLine.arguments.contains("--check-permissions") {
             print("Accessibility=\(accessibilityTrusted()) ListenEvent=\(inputMonitoringTrusted()) PostEvent=\(CGPreflightPostEventAccess())")
             exit(0)
@@ -85,6 +88,7 @@ enum DockVisibility: String, CaseIterable {
 
 @MainActor
 final class StudioLifecycle: NSObject, NSApplicationDelegate {
+    private static weak var shared: StudioLifecycle?
     let studio = StudioModel(demoKeymapDirectory: TemplateRegistry.applicationSupport
         .appendingPathComponent("DemoKeymaps", isDirectory: true))
     private var signals: [any DispatchSourceSignal] = []
@@ -164,12 +168,42 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
     // terminateLater runs a nested AppKit loop. Enter it outside the main dispatch
     // queue so prepareToQuit can still resume on the main actor.
     static func requestQuit() {
+        quitAfterDismissingSheets(until: .now + .seconds(2))
+    }
+
+    private static func quitAfterDismissingSheets(until deadline: ContinuousClock.Instant) {
         RunLoop.main.perform {
-            MainActor.assumeIsolated { NSApp.terminate(nil) }
+            MainActor.assumeIsolated {
+                guard shared?.terminating != true else { return }
+                if let studio = shared?.studio {
+                    studio.onboarding.isPresented = false
+                    studio.showingUpdateSheet = false
+                    studio.showingIconPicker = false
+                }
+                var hadSheets = false
+                let windows = NSApp.windows
+                for window in windows {
+                    // A SwiftUI sheet can report its parent before attachedSheet is populated.
+                    guard let sheet = window.attachedSheet ?? windows.first(where: { $0.sheetParent === window }) else { continue }
+                    hadSheets = true
+                    window.endSheet(sheet)
+                    sheet.orderOut(nil)
+                }
+                // AppKit may detach a sheet asynchronously. Allow its run loop to advance.
+                if hadSheets && ContinuousClock.now < deadline {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(50))
+                        quitAfterDismissingSheets(until: deadline)
+                    }
+                } else {
+                    NSApp.terminate(nil)
+                }
+            }
         }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.shared = self
         for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
                      NSApplication.didHideNotification, NSApplication.didUnhideNotification,
                      NSApplication.didChangeScreenParametersNotification] {

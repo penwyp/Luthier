@@ -56,6 +56,7 @@ struct OnboardingWizardView: View {
         .task { await wizard.pollWhilePresented() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             wizard.refreshPermissions()
+            Task { await wizard.probeLivePermissionsIfNeeded() }
         }
         .alert("重置 Luthier 的两项授权？", isPresented: $confirmReset) {
             Button("取消", role: .cancel) {}
@@ -70,7 +71,7 @@ struct OnboardingWizardView: View {
             Text("完成授权以解锁完整体验").font(.caption).foregroundStyle(theme.muted).padding(.bottom, 18)
             ForEach(Array(wizard.activeSteps.enumerated()), id: \.element) { index, step in
                 let active = wizard.currentStep == step
-                let done = wizard.isComplete(step)
+                let done = wizard.isComplete(step) || (step == .inputMonitoring && wizard.inputMonitoringGrantedPendingRestart)
                 Button { wizard.currentStep = step } label: {
                     HStack(spacing: 10) {
                         ZStack {
@@ -105,14 +106,15 @@ struct OnboardingWizardView: View {
         }
     }
 
-    private func permissionCard(_ title: String, granted: Bool, degraded: Bool = false) -> some View {
-        let color = granted ? Color.green : degraded ? .orange : theme.accentText
+    private func permissionCard(_ title: String, granted: Bool, subtitle: String? = nil) -> some View {
+        let color = granted ? Color.green : theme.accentText
         return HStack {
             if granted {
                 Image(systemName: "checkmark.circle.fill").transition(.scale)
-                Text("\(title)已授权 ✓")
-            } else if degraded {
-                Label("系统已勾选但需重启应用生效", systemImage: "exclamationmark.circle.fill")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(title)已授权 ✓")
+                    if let subtitle { Text(subtitle).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                }
             } else {
                 Image(systemName: "circle.fill").symbolEffect(.pulse, options: .repeating)
                 Text("等待系统授权…")
@@ -145,22 +147,23 @@ struct OnboardingWizardView: View {
     @ViewBuilder private var monitoring: some View {
         heading("keyboard", "步骤 2 · 输入监控授权",
                 "用于按键触发 OLED 互动、实时音频与打字频谱、实键测试，以及在打字练习中识别键盘。")
-        permissionCard("输入监控", granted: wizard.inputReady, degraded: wizard.inputMonitoringDegraded && wizard.inputMonitoringGranted)
-        if !wizard.inputReady {
+        permissionCard("输入监控", granted: wizard.inputDetectedBySystem,
+                       subtitle: wizard.inputMonitoringGrantedPendingRestart ? "macOS 需要重启 Luthier 使输入监控在当前会话生效" : nil)
+        if !wizard.inputDetectedBySystem {
             Text("在系统设置中打开 Luthier 开关后，若系统弹出「退出并重新打开」，请直接点击；重启后会自动回到此向导确认完成。")
                 .font(.callout).lineSpacing(3).padding(12).inspectorCard(theme)
-        }
-        if wizard.openedInputSettings || wizard.inputMonitoringDegraded {
-            ThemedSecondaryButton("重启 Luthier 使权限生效", icon: "arrow.clockwise") {
-                wizard.relaunchToApplyPermissions(relaunch: studio.relaunchApp)
+            if wizard.openedInputSettings || wizard.inputMonitoringDegraded {
+                ThemedSecondaryButton("重启 Luthier 使权限生效", icon: "arrow.clockwise") {
+                    wizard.relaunchToApplyPermissions(relaunch: studio.relaunchApp)
+                }
             }
+            DisclosureGroup("已勾选开关，但这里仍未打勾？", isExpanded: $troubleshooting) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("临时签名版本更新后，macOS 可能还保留旧版授权。请先尝试重启，仍未生效再重置两项权限。")
+                    Button("重置旧授权记录") { confirmReset = true }
+                }.padding(.top, 6)
+            }.font(.callout).foregroundStyle(theme.muted)
         }
-        DisclosureGroup("已勾选开关，但这里仍未打勾？", isExpanded: $troubleshooting) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("临时签名版本更新后，macOS 可能还保留旧版授权。请先尝试重启，仍未生效再重置两项权限。")
-                Button("重置旧授权记录") { confirmReset = true }
-            }.padding(.top, 6)
-        }.font(.callout).foregroundStyle(theme.muted)
     }
 
     @ViewBuilder private var ready: some View {
@@ -191,6 +194,10 @@ struct OnboardingWizardView: View {
         case .inputMonitoring:
             if wizard.inputReady {
                 ThemedPrimaryButton("下一步：完成设置 →") { wizard.currentStep = .ready }
+            } else if wizard.inputMonitoringGrantedPendingRestart {
+                ThemedPrimaryButton("重启 Luthier 并完成设置", icon: "arrow.clockwise") {
+                    wizard.relaunchToApplyPermissions(relaunch: studio.relaunchApp)
+                }
             } else { ThemedPrimaryButton("打开输入监控设置", action: wizard.requestInputMonitoring) }
         case .ready:
             if studio.device == nil {

@@ -65,6 +65,54 @@ struct OnboardingCoordinatorTests {
         #expect(!wizard.isPresented)
     }
 
+    @Test func liveGrantRequiresRestartWhileProcessStillReportsDenied() async {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var listening = false
+        let wizard = OnboardingCoordinator(defaults: defaults, bundleURL: installed, trustCheck: { _ in true },
+            listenCheck: { listening }, tapHealthCheck: { .healthy }, liveListenProbe: { true })
+        wizard.presentWizard()
+        var changes = 0
+        wizard.onPermissionChanged = { changes += 1 }
+        await wizard.probeLivePermissionsIfNeeded()
+        wizard.refreshPermissions()
+        await wizard.probeLivePermissionsIfNeeded()
+        #expect(wizard.inputMonitoringGrantedPendingRestart && wizard.inputDetectedBySystem)
+        #expect(!wizard.inputMonitoringGranted && !wizard.inputReady && !wizard.isFullyReady)
+        #expect(wizard.currentStep == .inputMonitoring && wizard.firstIncomplete == .inputMonitoring)
+        #expect(changes == 1)
+
+        listening = true
+        wizard.refreshPermissions()
+        #expect(!wizard.inputMonitoringGrantedPendingRestart && wizard.inputReady && wizard.isFullyReady)
+        #expect(changes == 2)
+    }
+
+    @Test func resetClearsAndBlocksLiveGrantUntilRelaunch() async {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let wizard = OnboardingCoordinator(defaults: defaults, bundleURL: installed, trustCheck: { _ in true },
+            listenCheck: { false }, tapHealthCheck: { .healthy }, liveListenProbe: { true })
+        wizard.presentWizard()
+        await wizard.probeLivePermissionsIfNeeded()
+        #expect(wizard.inputMonitoringGrantedPendingRestart)
+        await wizard.resetPermissionsAndGuide { _ in }
+        #expect(!wizard.inputMonitoringGrantedPendingRestart)
+        wizard.currentStep = .inputMonitoring
+        await wizard.probeLivePermissionsIfNeeded()
+        #expect(wizard.needsRelaunchAfterReset && !wizard.inputDetectedBySystem)
+        #expect(wizard.firstIncomplete == .accessibility)
+    }
+
+    @Test func relaunchRejectsMissingOrInvalidArguments() {
+        let missingApp = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).app")
+        for arguments in [[], ["--wait-pid", "1"], ["--target", installed.path, "--wait-pid"],
+                          ["--target", installed.path, "--wait-pid", "0"],
+                          ["--target", installed.path, "--wait-pid", "-1"],
+                          ["--target", installed.path, "--wait-pid", "invalid"],
+                          ["--target", missingApp.path, "--wait-pid", String(getpid())]] {
+            #expect(SelfUpdateApplier.runRelaunch(arguments: ["Luthier", "--relaunch"] + arguments) == 1)
+        }
+    }
+
     @Test func resetIgnoresCachedGrantsUntilRelaunch() async {
         defer { defaults.removePersistentDomain(forName: suite) }
         func coordinator() -> OnboardingCoordinator {

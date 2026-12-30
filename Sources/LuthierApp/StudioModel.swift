@@ -623,16 +623,18 @@ final class StudioModel {
         }
         guard !quitting, !relaunching else { return }
         relaunching = true
-        Task {
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.createsNewApplicationInstance = true
-            do {
-                _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
-                StudioLifecycle.requestQuit()
-            } catch {
-                relaunching = false
-                present(error)
-            }
+        let helper = Process()
+        helper.executableURL = url.appendingPathComponent("Contents/MacOS/Luthier")
+        helper.arguments = ["--relaunch", "--wait-pid", String(getpid()), "--target", url.path]
+        helper.standardInput = FileHandle.nullDevice
+        helper.standardOutput = FileHandle.nullDevice
+        helper.standardError = FileHandle.nullDevice
+        do {
+            try helper.run()
+            StudioLifecycle.requestQuit()
+        } catch {
+            relaunching = false
+            present(error)
         }
     }
 

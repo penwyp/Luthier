@@ -93,13 +93,43 @@ enum SelfUpdateApplier {
         }
     }
 
-    private static func apply(_ arguments: [String]) throws {
-        func value(_ name: String) -> String? {
-            guard let i = arguments.firstIndex(of: name), i + 1 < arguments.count else { return nil }
-            return arguments[i + 1]
+    static func runRelaunch(arguments: [String]) -> Int32 {
+        do {
+            guard let path = value("--target", in: arguments), !path.isEmpty,
+                  let pid = value("--wait-pid", in: arguments).flatMap(pid_t.init), pid > 0 else {
+                throw InstallError("重启参数无效")
+            }
+            let target = URL(fileURLWithPath: path)
+            try StagedInstallation.validate(target)
+            try waitForExit(pid, timeout: .seconds(20))
+            try runUtility("/usr/bin/open", ["-n", target.path])
+            return 0
+        } catch {
+            log("重启失败：\(error.localizedDescription)")
+            return 1
         }
-        guard let sourcePath = value("--source"), let targetPath = value("--target"),
-              let pid = value("--wait-pid").flatMap(pid_t.init), pid > 0 else {
+    }
+
+    private static func value(_ name: String, in arguments: [String]) -> String? {
+        guard let i = arguments.firstIndex(of: name), i + 1 < arguments.count else { return nil }
+        return arguments[i + 1]
+    }
+
+    private static func waitForExit(_ pid: pid_t, timeout: Duration, readyFile: URL? = nil) throws {
+        log("等待进程 \(pid) 退出")
+        let deadline = ContinuousClock.now + timeout
+        while !(kill(pid, 0) != 0 && errno == ESRCH) {
+            if let readyFile, !FileManager.default.fileExists(atPath: readyFile.path) {
+                throw InstallError("更新已取消")
+            }
+            guard ContinuousClock.now < deadline else { throw InstallError("等待旧版本退出超时") }
+            usleep(100_000)
+        }
+    }
+
+    private static func apply(_ arguments: [String]) throws {
+        guard let sourcePath = value("--source", in: arguments), let targetPath = value("--target", in: arguments),
+              let pid = value("--wait-pid", in: arguments).flatMap(pid_t.init), pid > 0 else {
             throw InstallError("更新参数不完整")
         }
         let source = URL(fileURLWithPath: sourcePath)
@@ -110,7 +140,7 @@ enum SelfUpdateApplier {
         log("准备安装到 \(target.path)")
         let staged = try StagedInstallation(source: source, target: target, operation: "update")
         defer { staged.cleanup() }
-        let readyFile = value("--ready-file").map { URL(fileURLWithPath: $0) }
+        let readyFile = value("--ready-file", in: arguments).map { URL(fileURLWithPath: $0) }
         if let readyFile {
             let folder = source.deletingLastPathComponent().standardizedFileURL.path
             guard readyFile.deletingLastPathComponent().standardizedFileURL.path == folder,
@@ -118,17 +148,9 @@ enum SelfUpdateApplier {
             try Data("READY".utf8).write(to: readyFile, options: .atomic)
         }
         defer {
-            if let path = value("--cleanup-dir") { cleanupDownload(URL(fileURLWithPath: path), source: source) }
+            if let path = value("--cleanup-dir", in: arguments) { cleanupDownload(URL(fileURLWithPath: path), source: source) }
         }
-        log("等待进程 \(pid) 退出")
-        let deadline = ContinuousClock.now + .seconds(30)
-        while !(kill(pid, 0) != 0 && errno == ESRCH) {
-            if let readyFile, !FileManager.default.fileExists(atPath: readyFile.path) {
-                throw InstallError("更新已取消")
-            }
-            guard ContinuousClock.now < deadline else { throw InstallError("等待旧版本退出超时") }
-            usleep(100_000)
-        }
+        try waitForExit(pid, timeout: .seconds(30), readyFile: readyFile)
         var installed = false
         do {
             try staged.install()
