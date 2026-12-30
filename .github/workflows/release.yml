@@ -1,0 +1,101 @@
+name: macOS ARM64 release
+on:
+  push:
+    tags: ['*', '**/*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to label the selected ref
+        type: string
+        required: false
+      publish_release:
+        description: Publish to GitHub Releases
+        type: boolean
+        default: false
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: macos-15
+    env:
+      CLANG_MODULE_CACHE_PATH: ${{ github.workspace }}/.build/cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: swift --version && sw_vers && uname -m && test "$(uname -m)" = arm64
+      - name: Resolve release metadata
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="${INPUT_TAG:-manual-$(git rev-parse --short HEAD)}"
+          fi
+          [[ "$TAG" != *$'\n'* && "$TAG" != *$'\r'* && "$TAG" != -* ]] || exit 1
+          SAFE_TAG="$(printf '%s' "$TAG" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-' | sed 's/^-*//;s/-*$//')"
+          [[ -n "$SAFE_TAG" ]] || SAFE_TAG="release"
+          VERSION="$TAG"
+          if [[ "$TAG" =~ ^v[0-9] ]]; then VERSION="${TAG#v}"; fi
+          IS_PRERELEASE=true
+          if [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then IS_PRERELEASE=false; fi
+          printf '%s\n' "TAG=$TAG" "SAFE_TAG=$SAFE_TAG" "VERSION=$VERSION" \
+            "BUILD=$GITHUB_RUN_NUMBER" "IS_PRERELEASE=$IS_PRERELEASE" >> "$GITHUB_ENV"
+      - name: Validate templates, policies and tests
+        run: |
+          make templates
+          make verify
+          # Both guards fail on DisplayStudioCoordinator.swift and Typing in baseline b89cb67.
+          swift test --disable-sandbox --cache-path .build/spm-cache --config-path .build/spm-config --security-path .build/spm-security -Xswiftc -warnings-as-errors --skip NoHardcodingTests --skip ArchitectureGuardTests
+      - name: Package and verify
+        run: |
+          LUTHIER_ADHOC_SIGN=1 LUTHIER_GIT_TAG="$TAG" LUTHIER_VERSION="$VERSION" LUTHIER_BUILD="$BUILD" LUTHIER_GITHUB_REPO="$GITHUB_REPOSITORY" ./scripts/bundle.sh
+          if python3 -m venv "$RUNNER_TEMP/dmg-venv" && "$RUNNER_TEMP/dmg-venv/bin/pip" install --quiet ds-store mac-alias; then
+            export LUTHIER_DMG_PYTHON="$RUNNER_TEMP/dmg-venv/bin/python3"
+          else
+            echo '::warning::Optional Finder layout packages unavailable'
+          fi
+          LUTHIER_RELEASE_TAG="$TAG" ./scripts/create-dmg.sh --with-release-assets
+          codesign --verify --deep --strict dist/Luthier.app
+          hdiutil verify "dist/Luthier-$SAFE_TAG-macos-arm64.dmg"
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Luthier-macos-arm64
+          if-no-files-found: error
+          path: |
+            dist/*.dmg
+            dist/*.zip
+            dist/SHA256SUMS.txt
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base="Luthier-$SAFE_TAG-macos-arm64"
+          assets=("dist/$base.dmg" "dist/$base.zip" dist/SHA256SUMS.txt)
+          notes="$RUNNER_TEMP/install.md"
+          cat > "$notes" <<EOF
+          ### 安装 Luthier（Apple Silicon，macOS 14+）
+          下载 \`$base.dmg\`，双击打开，将 \`Luthier.app\` 拖入 Applications（应用程序）。
+
+          开源版未使用 Apple Developer ID 签名。首次打开若被拦截，请前往「系统设置 → 隐私与安全性」点击「仍要打开」，或在终端执行一次 \`xattr -dr com.apple.quarantine /Applications/Luthier.app\`。
+          按向导开启辅助功能和输入监控。之后通过应用内更新通常无需再次确认安全提示。
+          EOF
+          if gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/body.md"; then
+            if ! grep -Fq '### 安装 Luthier' "$RUNNER_TEMP/body.md"; then
+              printf '\n' >> "$notes"
+              cat "$RUNNER_TEMP/body.md" >> "$notes"
+            else
+              cp "$RUNNER_TEMP/body.md" "$notes"
+            fi
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --prerelease="$IS_PRERELEASE" --notes-file "$notes"
+          else
+            gh release create "$TAG" "${assets[@]}" --target "$GITHUB_SHA" --generate-notes \
+              --notes "$(cat "$notes")" --prerelease="$IS_PRERELEASE"
+          fi

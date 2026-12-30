@@ -6,11 +6,19 @@
 
 Luthier 是一款原生 macOS 键盘工作台。你可以在键盘布局上编排灯光、制作小屏动画、编辑固件键位，也可以给 Mac 配置按应用生效的快捷键。没有对应硬件时，可直接使用演示键盘库。
 
-应用使用 Swift 6、SwiftUI、AppKit、`IOKit.hid` 和 `CGEventTap`。JSON 模板描述键盘外形、连接规则和能力。驱动插件负责协议握手、报告校验和设备操作。工作台根据当前设备实际提供的能力显示控件。
+## 下载与安装（推荐，无需源码）
+
+1. 在 [GitHub Releases](https://github.com/penwyp/Luthier/releases) 下载 `Luthier-<version>-macos-arm64.dmg`。适用于搭载 Apple Silicon 的 Mac，需 macOS 14 或更高版本。
+2. 双击打开磁盘映像，把 **Luthier** 拖入 **Applications（应用程序）**，然后从「应用程序」打开 Luthier。
+3. 开源版采用临时签名，未使用 Apple Developer ID。首次启动若提示无法验证开发者，请前往「系统设置 → 隐私与安全性」点击「仍要打开」。确认来自上述官方发布页后，也可以在终端执行一次 `xattr -dr com.apple.quarantine /Applications/Luthier.app`。
+4. 按初始化向导依次开启「辅助功能」和「输入监控」，看到两个绿色对勾后点击「开始使用 Luthier」。若系统提示「退出并重新打开」，直接确认即可。以后可从「Luthier → 权限与初始化向导…」重新进入。
+5. 后续在「设备设置 → 检查更新」或「Luthier → 检查更新…」中下载并安装更新，通常无需再次确认安全提示。若更新后需要重新授权，向导会自动打开。
 
 应用图标默认为 23 号「猫耳键帽」。点击主窗口左上角的齿轮，选择「应用图标」，可按编号、名称或主题查找 120 款图标，也可切回原版声波。选择后立即更新 Dock 图标，重启后保留。Finder 和应用退出后的 Dock 固定项使用打包图标。图标资源位于 [AppIcons](Sources/LuthierApp/Resources/AppIcons)，运行 `swift scripts/generate-icon.swift` 可从 023.png 重新生成默认 PNG 和 ICNS。
 
-## 快速体验
+## 从源码运行与开发
+
+应用使用 Swift 6、SwiftUI、AppKit、`IOKit.hid` 和 `CGEventTap`。JSON 模板描述键盘外形、连接规则和能力。驱动插件负责协议握手、报告校验和设备操作。工作台根据当前设备实际提供的能力显示控件。
 
 需要 macOS 14 或更高版本，以及支持本仓库 Swift 6 语法与 macOS SDK 的 Xcode 工具链。部署目标与包依赖见 [Package.swift](Package.swift)。
 
@@ -93,6 +101,8 @@ swift run --disable-sandbox kbctl probe --json --emit-match-json
 ```
 
 ## 打包与本机数据
+
+`make dmg` 会在 `dist/` 生成 Apple Silicon 安装镜像。`make dist-release` 还会生成应用内更新所需的 ZIP 和 `SHA256SUMS.txt`。CI 默认使用临时签名，本地可设置 `LUTHIER_ADHOC_SIGN=1` 复现。推送标签会发布 GitHub Release，手动运行工作流默认只上传构建产物。
 
 运行 `make release` 会打包、请求旧版正常退出，安装或替换 `/Applications/Luthier.app`，随后重置辅助功能和输入监控权限并打开系统设置。全部成功后会删除 `dist/Luthier.app`。请在两处重新授权 `/Applications/Luthier.app`，再打开它。若要保留打包产物，使用 `make bundle`。
 

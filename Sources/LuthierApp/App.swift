@@ -15,6 +15,9 @@ struct LuthierApplication: App {
     @State private var page: StudioPage = .lighting
 
     init() {
+        if CommandLine.arguments.contains("--apply-update") {
+            exit(SelfUpdateApplier.run(arguments: CommandLine.arguments))
+        }
         if CommandLine.arguments.contains("--check-permissions") {
             print("Accessibility=\(accessibilityTrusted()) ListenEvent=\(inputMonitoringTrusted()) PostEvent=\(CGPreflightPostEventAccess())")
             exit(0)
@@ -45,6 +48,19 @@ struct LuthierApplication: App {
         .defaultSize(width: 1330, height: 820)
         .windowStyle(.hiddenTitleBar)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") {
+                    lifecycle.showStudio(from: "updates", using: openWindow)
+                    studio.showingUpdateSheet = true
+                    Task { await studio.updater.checkForUpdates(manual: true) }
+                }
+                .disabled(studio.onboarding.isPresented)
+                Button("权限与初始化向导…") {
+                    lifecycle.showStudio(from: "permissions", using: openWindow)
+                    studio.onboarding.presentWizard()
+                }
+                .disabled(studio.showingUpdateSheet)
+            }
             CommandGroup(after: .newItem) {
                 Button(StudioPage.typing.rawValue) {
                     page = .typing
@@ -74,6 +90,7 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
     private var signals: [any DispatchSourceSignal] = []
     private var terminating = false
     var startInBackground = UserDefaults.standard.bool(forKey: "luthier.startInBackground")
+    var evaluatedOnboarding = false
     var windowOpen = false { didSet { updateDock() } }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -179,6 +196,10 @@ final class StudioLifecycle: NSObject, NSApplicationDelegate {
         }
         TypingBriefService.shared.start()
         Task { await studio.start() }
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            await studio.updater.checkIfDue(demo: studio.demo || CommandLine.arguments.contains("--demo"))
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -331,18 +352,24 @@ private struct StudioWindow: View {
     }
 
     var body: some View {
+        @Bindable var onboarding = studio.onboarding
         workspace
         .background { studio.theme.background.ignoresSafeArea() }
         .background { WindowVisibilityObserver(studio: studio, lifecycle: lifecycle) }
         .onAppear {
             lifecycle.openStudioWindow = openWindow
-            if lifecycle.startInBackground {
+            if !lifecycle.evaluatedOnboarding {
+                lifecycle.evaluatedOnboarding = true
+                onboarding.evaluateOnLaunch(demo: studio.demo, isRunningTests: AppBuildInfo.isRunningTests)
+            }
+            if lifecycle.startInBackground && !onboarding.isPresented {
                 lifecycle.logWindow("backgroundLaunch")
-                lifecycle.startInBackground = false
                 Task { @MainActor in dismiss() }
             } else {
                 lifecycle.windowOpen = true
+                if onboarding.isPresented { NSApp.activate(ignoringOtherApps: true) }
             }
+            lifecycle.startInBackground = false
         }
         .onChange(of: studio.dockVisibility) { lifecycle.updateDock() }
         .onChange(of: studio.openOledWorkspace, initial: true) { _, opened in
@@ -382,6 +409,16 @@ private struct StudioWindow: View {
             if studio.device == nil { Button("重新发现设备") { studio.reload() } }
             Button("好", role: .cancel) { studio.errorMessage = nil }
         } message: { Text(studio.errorMessage ?? "") }
+        .sheet(isPresented: $onboarding.isPresented) {
+            OnboardingWizardView(studio: studio)
+                .environment(\.studioTheme, studio.theme)
+                .preferredColorScheme(studio.theme.scheme)
+        }
+        .sheet(isPresented: $studio.showingUpdateSheet) {
+            UpdateSheet(updater: studio.updater)
+                .environment(\.studioTheme, studio.theme)
+                .preferredColorScheme(studio.theme.scheme)
+        }
         .sheet(isPresented: $studio.showingIconPicker) {
             AppIconPicker(studio: studio)
                 .environment(\.studioTheme, studio.theme)
@@ -493,6 +530,11 @@ private struct StudioWindow: View {
             .padding(.leading, 9).padding(.trailing, 3).padding(.vertical, 3)
             .background(studio.theme.surface.opacity(0.8), in: Capsule())
             .overlay { Capsule().strokeBorder(studio.theme.line) }
+            if let update = studio.updater.availableUpdate {
+                StudioChip(title: "更新 \(update.tagName)", selected: true, compact: true) {
+                    studio.showingUpdateSheet = true
+                }.frame(maxWidth: 115)
+            }
 
             Spacer(minLength: 0)
             HStack(spacing: 4) {

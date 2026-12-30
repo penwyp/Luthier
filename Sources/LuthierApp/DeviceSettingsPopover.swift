@@ -31,6 +31,8 @@ struct DeviceSettingsPopover: View {
                     .inspectorCard(theme)
                 }
                 .buttonStyle(.plain)
+                permissionCard
+                updateCard
                 if let template = studio.template {
                     InspectorFormGrid {
                         FormRow("键盘") { Text(template.model).fontWeight(.semibold) }
@@ -79,6 +81,56 @@ struct DeviceSettingsPopover: View {
         .frame(maxHeight: 560)
         .fixedSize(horizontal: false, vertical: true)
         .background(theme.surface)
+    }
+
+    private var permissionCard: some View {
+        let wizard = studio.onboarding
+        return VStack(alignment: .leading, spacing: 8) {
+            StudioSectionTitle(title: "系统权限", icon: "checkmark.shield")
+            HStack {
+                permissionBadge("辅助功能", wizard.accessibilityGranted)
+                permissionBadge("输入监控", wizard.inputReady)
+                Spacer(minLength: 0)
+                StudioChip(title: "打开授权向导", selected: true, compact: true) {
+                    dismiss()
+                    wizard.presentWizard()
+                }
+            }
+        }.padding(10).inspectorCard(theme).onAppear { wizard.refreshPermissions() }
+    }
+
+    private func permissionBadge(_ name: String, _ ready: Bool) -> some View {
+        Label(name, systemImage: ready ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+            .font(.caption).foregroundStyle(ready ? Color.green : .orange)
+    }
+
+    private var updateCard: some View {
+        @Bindable var updater = studio.updater
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                StudioSectionTitle(title: "版本与更新", icon: "arrow.down.circle")
+                Text(updater.buildInfo.displayVersion).font(.caption).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+                StudioChip(title: "检查更新", compact: true) {
+                    Task { await updater.checkForUpdates(manual: true) }
+                }.disabled(updater.isBusy)
+            }
+            HStack {
+                Text(updater.statusText).font(.caption).lineLimit(2).foregroundStyle(theme.muted)
+                if updater.availableUpdate != nil {
+                    Spacer(minLength: 0)
+                    StudioChip(title: "查看新版本", selected: true, compact: true) {
+                        dismiss()
+                        studio.showingUpdateSheet = true
+                    }
+                }
+            }
+            HStack {
+                Toggle("自动检查更新", isOn: $updater.autoCheckEnabled)
+                Spacer()
+                Toggle("接收测试版", isOn: $updater.includePrereleases).disabled(updater.isBusy)
+            }.toggleStyle(.switch).controlSize(.small)
+        }.padding(10).inspectorCard(theme)
     }
 
     @ViewBuilder

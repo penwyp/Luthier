@@ -279,8 +279,12 @@ struct KeymapWorkspace: View {
     @ViewBuilder private var permissionWarning: some View {
         if studio.needsMacPermissionHelp {
             VStack(alignment: .leading, spacing: 7) {
-                Label("本机增强暂未生效", systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout.weight(.semibold)).foregroundStyle(theme.isDark ? Color.orange : Color.brown)
+                HStack {
+                    Label("本机增强暂未生效", systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout.weight(.semibold)).foregroundStyle(theme.isDark ? Color.orange : Color.brown)
+                    Spacer(minLength: 0)
+                    StudioChip(title: "授权向导", emphasized: true, compact: true) { studio.onboarding.presentWizard() }
+                }
                 if !studio.axTrusted {
                     Text("请在「辅助功能」中允许 Luthier 控制键盘。")
                 }

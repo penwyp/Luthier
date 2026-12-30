@@ -6,13 +6,24 @@ root="$PWD"
 export CLANG_MODULE_CACHE_PATH="$root/.build/cache"
 mkdir -p "$CLANG_MODULE_CACHE_PATH" "$root/dist"
 
+git_tag="${LUTHIER_GIT_TAG:-$(git describe --tags --exact-match 2>/dev/null || true)}"
+version="${LUTHIER_VERSION:-}"
+if [[ -z "$version" ]]; then
+    version="${git_tag:-$(git describe --tags --always 2>/dev/null || echo 0.0.0-dev)}"
+    if [[ "$version" =~ ^v[0-9] ]]; then version="${version#v}"; fi
+fi
+build="${LUTHIER_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
+git_sha="${LUTHIER_GIT_SHA:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}"
+github_repo="${LUTHIER_GITHUB_REPO:-penwyp/Luthier}"
+
 swiftpm_options=(
-    --cache-path "$root/.build/swiftpm-cache"
-    --config-path "$root/.build/swiftpm-config"
-    --security-path "$root/.build/swiftpm-security"
+    --arch arm64
+    --cache-path "$root/.build/spm-cache"
+    --config-path "$root/.build/spm-config"
+    --security-path "$root/.build/spm-security"
     --manifest-cache local
 )
-swift build -c release --disable-sandbox "${swiftpm_options[@]}" -debug-info-format none
+swift build -c release --disable-sandbox "${swiftpm_options[@]}" -debug-info-format none -Xswiftc -warnings-as-errors
 release="$(swift build -c release --disable-sandbox "${swiftpm_options[@]}" --show-bin-path)"
 
 stage="$(mktemp -d "$root/dist/.bundle.XXXXXX")"
@@ -49,10 +60,6 @@ cat > "$contents/Info.plist" <<'PLIST'
     <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
-    <key>CFBundleVersion</key>
-    <string>1</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LuthierPermissionProbe</key>
@@ -63,6 +70,14 @@ cat > "$contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+# Let plutil encode arbitrary tag names as XML strings.
+plist="$contents/Info.plist"
+plutil -insert CFBundleShortVersionString -string "$version" "$plist"
+plutil -insert CFBundleVersion -string "$build" "$plist"
+plutil -insert LuthierGitTag -string "$git_tag" "$plist"
+plutil -insert LuthierGitSHA -string "$git_sha" "$plist"
+plutil -insert LuthierGitHubRepo -string "$github_repo" "$plist"
+
 if [[ ! -f "$root/Assets/AppIcon.icns" ]]; then
     swift "$root/scripts/generate-icon.swift" "$root"
 fi
@@ -72,7 +87,9 @@ plutil -lint "$contents/Info.plist"
 # Sign each executable so even SwiftPM's unsigned auxiliary executable is sealed.
 identity="${LUTHIER_SIGN_IDENTITY:-}"
 if [[ -z "$identity" ]]; then
-    if security find-identity -v -p codesigning | grep -F '"Luthier Local Dev"' >/dev/null; then
+    if [[ "${LUTHIER_ADHOC_SIGN:-}" == 1 || "${CI:-}" == true ]]; then
+        identity="-"
+    elif security find-identity -v -p codesigning | grep -F '"Luthier Local Dev"' >/dev/null; then
         identity="Luthier Local Dev"
     else
         identity="-"

@@ -19,6 +19,12 @@ struct MenuBarQuickSwitcher: View {
     private var panel: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
+            if let update = studio.updater.availableUpdate {
+                StudioChip(title: "更新 \(update.tagName)", icon: "arrow.down.circle", selected: true, compact: true) {
+                    openStudio()
+                    studio.showingUpdateSheet = true
+                }.disabled(studio.onboarding.isPresented)
+            }
             if studio.isDirect || !studio.dynamicEffectDescriptors.isEmpty {
                 group {
                     if !studio.dynamicEffectDescriptors.isEmpty { effectMenu }

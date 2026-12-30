@@ -3,7 +3,7 @@ SWIFTPM := --disable-sandbox --cache-path .build/spm-cache \
            --config-path .build/spm-config --security-path .build/spm-security
 KBCTL := swift run $(SWIFTPM) kbctl
 
-.PHONY: build test check templates verify demo bundle release clean help check-permission reset-permission permission permissions cert probe-bt
+.PHONY: build test check templates verify demo bundle dmg dist-release release clean help check-permission reset-permission permission permissions cert probe-bt
 
 build:
 	swift build $(SWIFTPM)
@@ -24,6 +24,12 @@ demo:
 
 bundle:
 	./scripts/bundle.sh
+
+dmg: bundle
+	./scripts/create-dmg.sh
+
+dist-release: bundle
+	./scripts/create-dmg.sh --with-release-assets
 
 release: export LUTHIER_APP := /Applications/Luthier.app
 release: bundle
@@ -63,6 +69,8 @@ help:
 	  'make verify             执行驱动策略自检' \
 	  'make demo               启动演示模式' \
 	  'make bundle             打包签名并替换 dist/Luthier.app' \
+	  'make dmg                打包并生成 Apple Silicon 安装镜像' \
+	  'make dist-release       生成 DMG、更新 ZIP 和 SHA256SUMS.txt' \
 	  'make release            打包、退出旧版、安装到 /Applications，重置权限并打开设置，成功后清理 dist/Luthier.app' \
 	  'make check-permission   核对签名身份和当前包的系统权限' \
 	  'make reset-permission   仅重置 Luthier 辅助功能和输入监控授权' \

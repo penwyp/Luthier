@@ -46,6 +46,9 @@ final class StudioModel {
     let store: StateStore
     private let workspaceNotifications: NotificationCenter
     let defaults: UserDefaults
+    let updater: AppUpdater
+    let onboarding: OnboardingCoordinator
+    var showingUpdateSheet = false
     var dockVisibility: DockVisibility {
         didSet { defaults.set(dockVisibility.rawValue, forKey: "luthier.dockVisibility") }
     }
@@ -373,7 +376,12 @@ final class StudioModel {
          remapStore: MacRemapStore = MacRemapStore(), library: OledAssetRepository = .init(),
          demoKeymapDirectory: URL? = nil, trustCheck: @escaping (Bool) -> Bool = accessibilityTrusted,
          listenCheck: @escaping () -> Bool = inputMonitoringTrusted,
-         tapHealthCheck: @escaping () -> TapHealth = { inspectProcessEventTapHealth() }) {
+         tapHealthCheck: @escaping () -> TapHealth = { inspectProcessEventTapHealth() },
+         updater: AppUpdater? = nil) {
+        let updates = updater ?? AppUpdater(defaults: defaults)
+        self.updater = updates
+        onboarding = OnboardingCoordinator(buildInfo: updates.buildInfo, defaults: defaults, trustCheck: trustCheck,
+                                           listenCheck: listenCheck, tapHealthCheck: tapHealthCheck)
         self.demoKeymapDirectory = demoKeymapDirectory
         self.trustCheck = trustCheck
         self.listenCheck = listenCheck
@@ -423,6 +431,7 @@ final class StudioModel {
             try? JSONDecoder().decode([String: [String: DisplaySlotCalibration]].self, from: $0)
         } ?? [:]
         registry = DriverRegistry(store: store)
+        onboarding.onPermissionChanged = { [weak self] in self?.refreshPermission(manual: false) }
     }
 
     func start() async {
