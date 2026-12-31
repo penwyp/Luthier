@@ -1,4 +1,4 @@
-public struct DeviceIdentity: Sendable, Equatable {
+public struct DeviceIdentity: Codable, Sendable, Equatable {
     public let link: DeviceLink
     public let vid: UInt16
     public let pid: UInt16

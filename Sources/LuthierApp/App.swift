@@ -534,9 +534,14 @@ private struct StudioWindow: View {
             }
         } else {
             ContentUnavailableView {
-                Label(studio.reconnecting ? "正在查找键盘" : "未连接键盘", systemImage: "keyboard")
+                Label(studio.waitingForReceiver ? "等待键盘连接" : studio.reconnecting ? "正在查找键盘" : "未连接键盘",
+                      systemImage: "keyboard")
             } description: {
-                Text("连接键盘后会自动发现设备。")
+                if let name = studio.waitingKeyboardName {
+                    Text("已检测到 USB 接收器。唤醒「\(name)」后会自动重连，也可以从左上角选择其他键盘。")
+                } else {
+                    Text("连接键盘后会自动发现设备。")
+                }
             } actions: {
                 StudioChip(title: "重新发现键盘", icon: "arrow.clockwise") { studio.reload() }
                     .disabled(studio.reconnecting)
@@ -607,7 +612,7 @@ private struct StudioWindow: View {
             HStack(spacing: 6) {
                 Circle().fill(studio.device == nil ? studio.theme.muted : studio.demo ? studio.theme.accent : Color.green)
                     .frame(width: 6, height: 6)
-                Text(studio.template?.model ?? "选择键盘")
+                Text(studio.template?.model ?? studio.waitingKeyboardName ?? "选择键盘")
                     .font(.system(size: 12, weight: .semibold)).lineLimit(1)
                     .frame(minWidth: 70, idealWidth: 133, maxWidth: 158, alignment: .leading)
                 if showConnection { Text(studio.connectionTitle).foregroundStyle(studio.theme.muted).lineLimit(1).fixedSize() }

@@ -114,7 +114,15 @@ final class StudioModel {
     var monitorTask: Task<Void, Never>?
     var scanTask: Task<Void, Never>?
     var scanPending = false
-    var preferredDevice: DeviceKey?
+    static let preferredDeviceKey = "luthier.preferredDevice.v1"
+    var preferredDevice: DeviceKey? {
+        didSet {
+            guard preferredDevice != oldValue else { return }
+            defaults.set(preferredDevice.flatMap { try? JSONEncoder().encode($0) }, forKey: Self.preferredDeviceKey)
+        }
+    }
+    typealias HardwareDiscovery = @Sendable (DeviceLink?) async throws -> DriverRegistry.Discovery
+    let discoverHardware: HardwareDiscovery
     var clipSaveTask: Task<Void, Never>?
     var pixelLoadTask: Task<Void, Never>?
     var pixelEditor: PixelEditor?
@@ -157,6 +165,7 @@ final class StudioModel {
     var interactionToken = UUID()
     var dualSlotRecoveryPending = false
     var receiverRetryTask: Task<Void, Never>?
+    var receiverStatusFailed = false
     var uploadToken = UUID()
 
     var showingIconPicker = false
@@ -377,7 +386,7 @@ final class StudioModel {
          demoKeymapDirectory: URL? = nil, trustCheck: @escaping (Bool) -> Bool = accessibilityTrusted,
          listenCheck: @escaping () -> Bool = inputMonitoringTrusted,
          tapHealthCheck: @escaping () -> TapHealth = { inspectProcessEventTapHealth() },
-         updater: AppUpdater? = nil) {
+         updater: AppUpdater? = nil, discoverHardware: HardwareDiscovery? = nil) {
         let updates = updater ?? AppUpdater(defaults: defaults)
         self.updater = updates
         onboarding = OnboardingCoordinator(buildInfo: updates.buildInfo, defaults: defaults, trustCheck: trustCheck,
@@ -430,7 +439,13 @@ final class StudioModel {
         localSlotCalibrations = defaults.data(forKey: "luthier.localSlotCalibrations").flatMap {
             try? JSONDecoder().decode([String: [String: DisplaySlotCalibration]].self, from: $0)
         } ?? [:]
+        preferredDevice = defaults.data(forKey: Self.preferredDeviceKey).flatMap {
+            try? JSONDecoder().decode(DeviceKey.self, from: $0)
+        }
         registry = DriverRegistry(store: store)
+        self.discoverHardware = discoverHardware ?? { [registry] link in
+            try await registry.discover(link: link, includeGeneric: link == nil)
+        }
         onboarding.onPermissionChanged = { [weak self] in self?.refreshPermission(manual: false) }
     }
 

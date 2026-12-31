@@ -55,7 +55,11 @@ HIDTransport, StateStore, LightingEngine, OledStudio, MacRemap → KeyboardKit
 | [DriverGenericMac](../Sources/DriverGenericMac/GenericMacDevice.swift) · `generic.mac.v1` | 从系统标准键盘接口读取身份和名称，使用通用布局，提供 Mac 端映射所需的身份信息。厂商能力查询返回空 |
 | [DriverSimulated](../Sources/DriverSimulated/SimulatedDevice.swift) · `sim.v1` | 用 `SimulationSnapshot` 模拟 Profile、RAM、保存、槽位与输入事件。演示库排除通用 Mac 模板，其他模板可通过插件工厂或默认模拟器预览 |
 
-[HIDDeviceMonitor](../Sources/HIDTransport/HIDDeviceMonitor.swift) 对热插拔回调做 250 ms 防抖。真实设备会话在热插拔、唤醒或事件流结束时请求重扫，繁忙和上传期间推迟执行。重连优先按模板 ID 与序列号找回设备，缺序列号时比较完整身份，多个匹配项优先有线。遇到无法确定的版本由用户选择。
+[HIDDeviceMonitor](../Sources/HIDTransport/HIDDeviceMonitor.swift) 对热插拔回调做 250 ms 防抖。热插拔、唤醒、事件流结束或接收器状态连续两次通信失败都会请求重扫，繁忙和上传期间推迟执行。
+
+[设备会话](../Sources/LuthierApp/Coordinators/DeviceSessionCoordinator.swift) 在本机保存首选键盘，自动回退到系统键盘不会覆盖首选项。重连时按模板和键盘序列号匹配，多个匹配项优先有线。缺少键盘序列号时，优先比较同一驱动读到的接收器身份，否则比较完整设备身份。遇到无法确定的版本由用户选择。
+
+接收器仍在但键盘未响应时，应用可根据模板中的 USB VID/PID 进入等待状态，每 5 秒尝试一次无线握手。系统 HID 接口与厂商协议返回的接收器序列号可能不同，不能跨来源比较。等待期间没有可写的活动设备，用户可以手动切换键盘。
 
 [命令行](../Sources/kbctl/CLI.swift) 的 `probe` 仅枚举注册表，输出经脱敏的接口信息。`info` 与 `events` 默认进入真实发现和握手，传入 `--demo` 才使用模拟器。`verify-policy` 在内存中检查命令策略。对于待验证协议，通过自检意味着拒写保护按预期工作。
 

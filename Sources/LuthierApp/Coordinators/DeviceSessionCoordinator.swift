@@ -17,27 +17,40 @@ extension StudioModel {
         let device: any KeyboardDevice
     }
 
-    struct DeviceKey: Equatable {
+    struct DeviceKey: Codable, Equatable, Sendable {
         let templateID: String
-        let serial: String?
         let fallback: DeviceIdentity
 
         init(_ device: any KeyboardDevice) {
             templateID = device.template.id
-            serial = device.identity.serial
             fallback = device.identity
         }
 
         func matches(_ device: any KeyboardDevice) -> Bool {
-            guard device.template.id == templateID else { return false }
-            if let serial { return device.identity.serial == serial }
+            guard device.template.id == templateID, device.identity.vid == fallback.vid,
+                  device.identity.isBuiltIn == fallback.isBuiltIn else { return false }
+            if let serial = fallback.serial { return device.identity.serial == serial }
+            // Only compare receiver serials from two successful vendor handshakes.
+            if fallback.link == .receiver, let serial = fallback.transportSerial {
+                let other = device.identity
+                return other.link == .receiver && other.pid == fallback.pid
+                    && other.transportSerial == serial && other.transportProductID == fallback.transportProductID
+            }
             return device.identity == fallback
         }
+    }
+
+    var waitingForReceiver: Bool { receiverRetryTask != nil }
+
+    var waitingKeyboardName: String? {
+        guard waitingForReceiver else { return nil }
+        return templates.first { $0.id == preferredDevice?.templateID }?.model ?? "无线键盘"
     }
 
     var connectionTitle: String {
         if demo { return "演示模式" }
         if reconnecting { return "重连中" }
+        if waitingForReceiver { return "等待连接" }
         guard let device else { return "未连接" }
         switch device.identity.link {
         case .wired: return "USB 有线"
@@ -89,10 +102,18 @@ extension StudioModel {
     }
 
     func selectDevice(_ id: UUID?) {
-        guard id != selection else { return }
+        guard id != selection else {
+            if !demo, let device, !isUnverifiedReceiver(device) { preferredDevice = DeviceKey(device) }
+            return
+        }
         perform(allowed: Self.switchable) {
             try await self.stopLiveModes()
             if !self.demo, let selected = self.choices.first(where: { $0.id == id }) {
+                if self.isUnverifiedReceiver(selected.device) {
+                    await self.loadDevices(demo: false, hardware: selected.device.identity)
+                    return
+                }
+                await self.stopReceiverRetry()
                 self.preferredDevice = DeviceKey(selected.device)
             }
             await self.activate(id)
@@ -101,8 +122,7 @@ extension StudioModel {
 
     func loadDevices(demo requestedDemo: Bool, reload: Bool = false, templateID: String? = nil,
                      hardware: DeviceIdentity? = nil) async {
-        receiverRetryTask?.cancel()
-        receiverRetryTask = nil
+        await stopReceiverRetry()
         let previous = requestedDemo == demo ? device.map(DeviceKey.init) : nil
         if !requestedDemo { reconnecting = true }
         defer { reconnecting = false }
@@ -150,7 +170,7 @@ extension StudioModel {
                 let before = demo ? [] : choices.map(\.device.identity)
                 await activate(nil)
                 choices = []
-                let result = try await registry.discover()
+                let result = try await discoverHardware(nil)
                 next = result.devices.map { DeviceChoice(id: UUID(), device: $0) }
                 let after = next.map(\.device.identity)
                 for id in before where !after.contains(id) { logDevice("hid.disconnected", id) }
@@ -165,7 +185,7 @@ extension StudioModel {
             updateTap(prompt: false)
             choices = next
             if requestedDemo { await activate(target); return }
-            let preferred = preferredDevice ?? previous
+            let preferred = preferredDevice
             let matched: DeviceChoice?
             if let hardware {
                 matched = next.first {
@@ -176,44 +196,73 @@ extension StudioModel {
             } else {
                 matched = Self.reboundChoice(in: next, preferred: preferred)
             }
+            let restored = matched.map { preferred?.matches($0.device) == true } ?? false
+            if hardware != nil, let matched, isUnverifiedReceiver(matched.device) {
+                if !hasPendingReceiver(for: preferred) { preferredDevice = nil }
+                watchMissingReceiver()
+                return
+            }
+            if hardware == nil, !restored {
+                if hasPendingReceiver(for: preferred) {
+                    watchMissingReceiver()
+                    return
+                }
+                if let preferred, preferred.fallback.link == .receiver, let matched,
+                   matched.device.identity.link == .receiver || matched.device.template.id == preferred.templateID {
+                    message = "已发现其他键盘，请在顶部选择要连接的设备"
+                    return
+                }
+            }
             if let matched, Self.ambiguous(matched, among: next),
-               hardware != nil || preferred?.matches(matched.device) != true {
+               hardware != nil || !restored {
                 message = "检测到多个匹配版本，请在顶部选择键盘型号"
                 await activate(nil)
             } else {
-                if let matched, preferredDevice == nil || hardware != nil || preferred?.matches(matched.device) == true {
+                // Automatic system fallbacks must never become the user's preference.
+                if let matched, hardware != nil || restored ||
+                    (preferred == nil && registry.support(for: matched.device.template) == .supported) {
                     preferredDevice = DeviceKey(matched.device)
                 }
                 await activate(matched?.id)
-                if let preferred, hardware == nil { watchMissingReceiver(preferred) }
             }
         } catch { present(error) }
     }
 
-    // A rescan while the keyboard sleeps can leave only the generic receiver.
-    // Probe the radio without repeatedly tearing down the fallback session.
-    private func watchMissingReceiver(_ preferred: DeviceKey) {
-        let id = preferred.fallback
-        guard id.link == .receiver, let serial = preferred.serial,
-              dualSlotPreferences[preferred.templateID + "." + serial] != false,
-              templates.first(where: { $0.id == preferred.templateID })?.oled?.slots.count == 2,
-              !choices.contains(where: { preferred.matches($0.device) }),
-              choices.contains(where: {
-                  let other = $0.device.identity
-                  guard other.vid == id.vid, other.pid == id.transportProductID else { return false }
-                  if let serial = id.transportSerial, let otherSerial = other.transportSerial {
-                      return serial == otherSerial
-                  }
-                  return other.locationID == id.locationID
-              }) else { return }
-        receiverRetryTask = Task { [weak self, registry] in
+    private func isUnverifiedReceiver(_ device: any KeyboardDevice) -> Bool {
+        device.identity.link == .receiver && registry.support(for: device.template) == .system
+    }
+
+    private func hasPendingReceiver(for preferred: DeviceKey?) -> Bool {
+        let receivers = choices.map(\.device).filter { isUnverifiedReceiver($0) }
+        guard !receivers.isEmpty else { return false }
+        guard let preferred else {
+            return choices.allSatisfy { registry.support(for: $0.device.template) == .system }
+        }
+        // The USB serial is not the vendor protocol serial. VID/PID only authorizes
+        // probing. The keyboard must still match the saved key after discovery.
+        return templates.first { $0.id == preferred.templateID }?.matches.contains { rule in
+            rule.link == .receiver && receivers.contains {
+                $0.identity.vid == rule.vid && $0.identity.pid == rule.pid
+            }
+        } == true
+    }
+
+    private func stopReceiverRetry() async {
+        let task = receiverRetryTask
+        receiverRetryTask = nil
+        task?.cancel()
+        await task?.value
+    }
+
+    private func watchMissingReceiver() {
+        receiverRetryTask = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                guard let self, !demo, !quitting, preferredDevice == preferred else { return }
+                guard let self, !demo, !quitting else { return }
                 guard !busy, hardwareActivity == .idle else { continue }
-                let result = try? await registry.discover(link: .receiver, includeGeneric: false)
-                guard !Task.isCancelled, preferredDevice == preferred else { return }
-                if result?.devices.contains(where: preferred.matches) == true {
+                let result = try? await discoverHardware(.receiver)
+                guard !Task.isCancelled, !busy, !demo, hardwareActivity == .idle else { continue }
+                if result?.devices.contains(where: { preferredDevice?.matches($0) ?? true }) == true {
                     requestRescan()
                     return
                 }
@@ -273,6 +322,7 @@ extension StudioModel {
         uploadProgress = nil
         mirror = nil
         status = DeviceStatus()
+        receiverStatusFailed = false
         statusError = nil
         recovering = false
         selection = id
@@ -345,7 +395,8 @@ extension StudioModel {
         statusTask?.cancel()
         statusTask = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(self?.dualSlotRecoveryPending == true ? 3 : 10)) }
+                let retrying = self?.dualSlotRecoveryPending == true || self?.receiverStatusFailed == true
+                do { try await Task.sleep(for: .seconds(retrying ? 3 : 10)) }
                 catch { return }
                 // Let a pending HID read finish before a slot upload or device switch takes over.
                 await Task { [weak self] in
@@ -465,12 +516,26 @@ extension StudioModel {
         }
     }
 
+    private func recordReceiverFailure(_ error: any Error) {
+        guard !demo, device?.identity.link == .receiver else { return }
+        switch error as? TransportError {
+        case .timeout, .disconnected, .io, .nak:
+            // A timed-out HID session may reject all later requests. Confirm
+            // the failure once before reopening it, even without a USB event.
+            if receiverStatusFailed { requestRescan() }
+            receiverStatusFailed = true
+        default:
+            receiverStatusFailed = false
+        }
+    }
+
     func refreshBasicStatus() async {
         guard let device else { return }
         let sessionID = selection
         do {
             let latest = try await device.readBasicStatus()
             guard !Task.isCancelled, sessionID == selection else { return }
+            receiverStatusFailed = false
             status.effect = latest.effect
             let profileChanged = settings.profile != latest.activeProfile
             status.activeProfile = latest.activeProfile
@@ -480,6 +545,7 @@ extension StudioModel {
         } catch {
             guard !Task.isCancelled, sessionID == selection else { return }
             statusError = String(describing: error)
+            recordReceiverFailure(error)
         }
         guard sessionID == selection else { return }
         await refreshMirror()
@@ -493,6 +559,7 @@ extension StudioModel {
             let latest = try await device.readStatus()
             guard !Task.isCancelled, sessionID == selection else { return }
             status = latest
+            receiverStatusFailed = false
             if readGeneration == lightingReadGeneration { effectReadPending = false }
             statusError = nil
             await refreshDynamicEffect()
@@ -500,10 +567,10 @@ extension StudioModel {
         } catch is CancellationError {
             return
         } catch {
-            if sessionID == selection {
-                statusError = String(describing: error)
-                settings.readError = "未能读取最新设置"
-            }
+            guard !Task.isCancelled, sessionID == selection else { return }
+            statusError = String(describing: error)
+            settings.readError = "未能读取最新设置"
+            recordReceiverFailure(error)
         }
         guard sessionID == selection else { return }
         await refreshMirror()
@@ -864,6 +931,7 @@ extension StudioModel {
             let identity = choice.device.identity
             let bound = try await store.assignLocalProfile(templateID: choice.device.template.id, vid: identity.vid,
                                                            pid: identity.pid, locationID: identity.locationID, reusing: profile)
+            await stopReceiverRetry()
             preferredDevice = DeviceKey(choice.device)
             if selection != id { await activate(id) }
             storageKey = bound

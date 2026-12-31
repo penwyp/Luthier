@@ -73,7 +73,7 @@ struct MenuBarQuickSwitcher: View {
                     .frame(width: 38, height: 38)
                     .background(theme.accent.opacity(0.12), in: .rect(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(studio.template?.model ?? "Luthier")
+                    Text(studio.template?.model ?? studio.waitingKeyboardName ?? "Luthier")
                         .font(.system(size: 14, weight: .semibold)).lineLimit(2)
                     Text(studio.connectionTitle).font(.caption).foregroundStyle(theme.muted)
                 }
