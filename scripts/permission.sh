@@ -19,7 +19,7 @@ case "${1:-}" in
         exit 0 ;;
     settings)
         swift scripts/open-permissions.swift
-        echo "请在「输入监控」和「辅助功能」（部分系统显示为「设备控制和数据访问」）中检查 $app，授权后重新打开应用。"
+        echo "请在「输入监控」和「辅助功能」（部分系统显示为「设备控制和数据访问」）中检查 ${app}，授权后重新打开应用。"
         exit 0 ;;
     check) ;;
     *) echo '用法：permission.sh check|reset|settings' >&2; exit 2 ;;

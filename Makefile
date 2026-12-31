@@ -1,3 +1,10 @@
+# SwiftUI @Entry requires the macro plugins shipped with full Xcode.
+ifeq ($(shell xcode-select -p),/Library/Developer/CommandLineTools)
+ifneq ($(wildcard /Applications/Xcode.app/Contents/Developer),)
+export DEVELOPER_DIR ?= /Applications/Xcode.app/Contents/Developer
+endif
+endif
+
 export CLANG_MODULE_CACHE_PATH := $(CURDIR)/.build/cache
 SWIFTPM := --disable-sandbox --cache-path .build/spm-cache \
            --config-path .build/spm-config --security-path .build/spm-security

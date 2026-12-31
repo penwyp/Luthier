@@ -35,6 +35,13 @@ func install() throws {
     guard renamex_np(app.path, destination.path, flags) == 0 else {
         throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
+    // tccutil needs the bundle ID registered even before the first launch.
+    let status = LSRegisterURL(destination as CFURL, true)
+    guard status == noErr else {
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [
+            NSLocalizedDescriptionKey: "应用已复制，但注册 \(destination.path) 失败（OSStatus \(status)）"
+        ])
+    }
     print("已安装 \(destination.path)")
 }
 
